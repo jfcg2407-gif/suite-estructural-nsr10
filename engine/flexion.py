@@ -147,11 +147,32 @@ def rho_max(fc: float, fy: float, factor: float = 0.75) -> float:
     return factor * rho_balanceada(fc, fy)
 
 
+def rho_eps_t(eps_t: float, fc: float, fy: float) -> float:
+    """Cuantía que produce exactamente esa deformación del acero extremo.
+
+    De c/d = εcu/(εcu + εt) y ρ = 0.85·f'c·β₁·(c/d)/fy.
+    """
+    c_d = ECU / (ECU + eps_t)
+    return 0.85 * fc / fy * beta1(fc) * c_d
+
+
 def chequeo_cuantia(As_cm2: float, b_cm: float, d_cm: float,
                     fc: float, fy: float) -> dict:
-    """Compara la cuantía necesaria contra ρmáx y dice si la sección alcanza."""
+    """¿La sección alcanza? — NSR-10 C.10.3.5: εt ≥ 0.004.
+
+    Antes esto comparaba contra ρmáx = 0.75·ρb, que es el criterio del
+    ACI 318-99. Desde el 318-02 —y la NSR-10 lo sigue— el límite de ductilidad
+    se escribe en DEFORMACIÓN, no en cuantía, y los dos no coinciden: 0.75·ρb
+    cae en εt = 0.00380, así que aprobaba secciones con εt entre 0.0038 y 0.004
+    que la norma rechaza (≈3 % de holgura en ρ).
+
+    Se conserva `rho_max` en la salida porque es la referencia con la que mucha
+    gente todavía lee un diseño, pero el veredicto lo da C.10.3.5.
+    """
     area = b_cm * d_cm
     rho = As_cm2 / area if area > 0 else float("inf")
     rmax = rho_max(fc, fy)
-    return {"rho": rho, "rho_max": rmax, "seccion_suficiente": rho <= rmax,
-            "As_max_cm2": rmax * area}
+    r_norma = rho_eps_t(EPS_T_MIN, fc, fy)
+    return {"rho": rho, "rho_max": rmax, "rho_c1035": r_norma,
+            "seccion_suficiente": rho <= r_norma,
+            "As_max_cm2": r_norma * area}

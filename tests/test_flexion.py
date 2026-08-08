@@ -252,3 +252,66 @@ class TestPhiVariable(unittest.TestCase):
             self.assertAlmostEqual(
                 flexion.as_flexion(Mu, b, d, fc, fy, phi=0.9),
                 flexion.as_flexion(Mu, b, d, fc, fy), places=6, msg=f"Mu={Mu}")
+
+
+class TestCriterioDeDuctilidad(unittest.TestCase):
+    """C.10.3.5 (εt ≥ 0.004) contra el viejo ρmáx = 0.75·ρb.
+
+    El 0.75·ρb es el criterio del **ACI 318-99**. Desde el 318-02 —y la NSR-10
+    lo sigue— el límite se escribe en DEFORMACIÓN, no en cuantía, y los dos no
+    coinciden: 0.75·ρb cae en εt = 0.00380, así que aprobaba secciones con εt
+    entre 0.0038 y 0.004 que la norma rechaza.
+
+    Tener los dos criterios conviviendo era el problema: `as_flexion` ya usaba
+    εt y `chequeo_cuantia` seguía con la cuantía, o sea dos respuestas a la
+    misma pregunta.
+    """
+
+    def test_el_viejo_rho_max_cae_en_00038(self):
+        """La medida del desacuerdo, para los cuatro f'c usuales."""
+        for fc in (210.0, 280.0, 350.0, 420.0):
+            rmax = flexion.rho_max(fc, 4200.0)
+            c_d = rmax * 4200.0 / (0.85 * fc) / flexion.beta1(fc)
+            eps = flexion.ECU * (1 - c_d) / c_d
+            self.assertAlmostEqual(eps, 0.0038, places=4, msg=f"f'c={fc}")
+            self.assertLess(eps, flexion.EPS_T_MIN)     # más permisivo que la norma
+
+    def test_el_veredicto_lo_da_la_norma(self):
+        """En la franja de desacuerdo, `chequeo_cuantia` tiene que decir NO."""
+        fc, fy, b, d = 210.0, 4200.0, 100.0, 40.0
+        r_norma = flexion.rho_eps_t(flexion.EPS_T_MIN, fc, fy)
+        rmax = flexion.rho_max(fc, fy)
+        self.assertLess(r_norma, rmax)                  # la norma es más estricta
+        medio = (r_norma + rmax) / 2                    # justo en la franja
+        chk = flexion.chequeo_cuantia(medio * b * d, b, d, fc, fy)
+        self.assertFalse(chk["seccion_suficiente"])
+        self.assertLess(chk["rho"], chk["rho_max"])     # el viejo la aprobaba
+
+    def test_rho_eps_t_es_la_inversa_de_la_deformacion(self):
+        """Comprobación cruzada: la cuantía que da εt, metida en el cálculo de
+        εt, tiene que devolver el mismo εt."""
+        for fc in (210.0, 280.0, 350.0):
+            for eps in (0.004, 0.005, 0.0075):
+                rho = flexion.rho_eps_t(eps, fc, 4200.0)
+                c_d = rho * 4200.0 / (0.85 * fc) / flexion.beta1(fc)
+                self.assertAlmostEqual(flexion.ECU * (1 - c_d) / c_d, eps,
+                                       places=9, msg=f"f'c={fc} εt={eps}")
+
+    def test_mas_deformacion_exigida_menos_cuantia(self):
+        previo = 1e9
+        for eps in (0.004, 0.005, 0.0075, 0.010):
+            rho = flexion.rho_eps_t(eps, 210.0, 4200.0)
+            self.assertLess(rho, previo, msg=f"εt={eps}")
+            previo = rho
+
+    def test_coincide_con_el_veredicto_de_as_flexion(self):
+        """Las dos puertas tienen que decir lo mismo: si `as_flexion` marca la
+        sección como no permitida, `chequeo_cuantia` tampoco puede aprobarla."""
+        for Mu, b, d, fc, fy in [(30.0, 100.0, 40.0, 210.0, 4200.0),
+                                 (60.0, 100.0, 30.0, 210.0, 4200.0),
+                                 (90.0, 100.0, 35.0, 280.0, 4200.0),
+                                 (150.0, 250.0, 82.5, 350.0, 4200.0)]:
+            det = flexion.as_flexion(Mu, b, d, fc, fy, detalle=True)
+            chk = flexion.chequeo_cuantia(det["As_cm2"], b, d, fc, fy)
+            self.assertEqual(det["permitida"], chk["seccion_suficiente"],
+                             msg=f"Mu={Mu} b={b} d={d}")
