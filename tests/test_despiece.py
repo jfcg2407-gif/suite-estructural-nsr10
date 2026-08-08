@@ -475,21 +475,109 @@ class TestResumenAcero(unittest.TestCase):
 
 
 class TestTraslapos(unittest.TestCase):
+    """Empalme por traslapo CLASE B — NSR-10 C.12.15.1.
 
-    def test_lee_el_numero_del_texto(self):
-        self.assertAlmostEqual(despiece._lap_m('4Ø5/8" (#5)'), 0.60)
-        self.assertAlmostEqual(despiece._lap_m('8Ø1" (#8)'), 1.35)
+    Acá había una tabla FIJA `{#3:0.35 … #8:1.35}`. Eso es ~36·db: el ℓd
+    SIMPLE, y encima evaluado a un f'c mayor que el del proyecto. Le faltaba el
+    factor **1.3** de la clase B, así que los traslapos salían entre 23 % y 37 %
+    cortos:
 
-    def test_sin_numero_no_inventa(self):
-        for txt in ("", "—", "4Ø5/8\"", None):
-            self.assertEqual(despiece._lap_m(txt), 0.0)
+        #3  0.35 vs 0.531 (−34 %)   #6  0.75 vs 1.065 (−30 %)
+        #4  0.45 vs 0.710 (−37 %)   #7  1.05 vs 1.534 (−32 %)
+        #5  0.60 vs 0.889 (−33 %)   #8  1.35 vs 1.755 (−23 %)
+
+    No era solo cantidad de acero: la longitud de traslapo entra en la longitud
+    de CORTE del cuadro de hierros, así que las barras se cortan cortas en obra.
+
+    La aplicación privada ya lo había corregido (Ciclo 1, `LAP-B`, marcado
+    crítico) y este espejo se había quedado con la tabla mala.
+    """
+
+    # ℓd = fy·ψt·ψe/(k·λ·√f'c)·db  con k = 2.1 (#6 y menores) o 1.7 (#7+)
+    # Transcritos aparte del módulo, a f'c = 21 MPa y fy = 414 MPa.
+    CLASE_B_21_414 = {3: 0.531, 4: 0.710, 5: 0.889, 6: 1.065,
+                      7: 1.534, 8: 1.755}
+
+    def test_coincide_con_la_formula_de_c1222(self):
+        for num, esperado in self.CLASE_B_21_414.items():
+            self.assertAlmostEqual(despiece.traslapo_clase_b(num), esperado,
+                                   places=3, msg=f"#{num}")
+
+    def test_la_tabla_vieja_se_quedaba_corta(self):
+        """El regreso del bug se cae acá: ningún traslapo puede volver a los
+        valores de la tabla fija."""
+        VIEJA = {3: 0.35, 4: 0.45, 5: 0.60, 6: 0.75, 7: 1.05, 8: 1.35}
+        for num, viejo in VIEJA.items():
+            nuevo = despiece.traslapo_clase_b(num)
+            self.assertGreater(nuevo, viejo * 1.20, msg=f"#{num}")
+
+    def test_es_13_veces_el_ld_simple(self):
+        """C.12.15.1: clase B = 1.3·ℓd. Se reconstruye el ℓd y se compara."""
+        for num in (3, 4, 5, 6, 7, 8):
+            db = despiece.NUM_DIAM_MM[num] / 1000.0
+            k = 2.1 if num <= 6 else 1.7
+            ld = 414.0 / (k * math.sqrt(21.0)) * db
+            self.assertAlmostEqual(despiece.traslapo_clase_b(num),
+                                   round(1.3 * ld, 3), places=3, msg=f"#{num}")
+
+    def test_el_salto_de_k_en_la_7(self):
+        """Tabla C.12.2.2: de la #7 en adelante el denominador baja de 2.1 a
+        1.7, así que el traslapo por unidad de diámetro SALTA."""
+        # la salida viene redondeada a 3 decimales, así que se compara con
+        # tolerancia relativa en vez de igualdad exacta
+        por_db = {n: despiece.traslapo_clase_b(n) / despiece.NUM_DIAM_MM[n]
+                  for n in (5, 6, 7, 8)}
+        self.assertLess(abs(por_db[5] / por_db[6] - 1), 0.005)
+        self.assertLess(abs(por_db[7] / por_db[8] - 1), 0.005)
+        self.assertGreater(por_db[7], por_db[6] * 1.15)
+
+    def test_concreto_mas_resistente_acorta_el_traslapo(self):
+        """ℓd va con 1/√f'c."""
+        previo = 1e9
+        for fc in (21.0, 28.0, 35.0):
+            lap = despiece.traslapo_clase_b(5, fc_MPa=fc)
+            self.assertLess(lap, previo, msg=f"f'c={fc}")
+            previo = lap
+
+    def test_acero_superior_paga_el_psi_t(self):
+        """C.12.2.4(a): con >300 mm de concreto fresco debajo, ψt = 1.3."""
+        normal = despiece.traslapo_clase_b(5)
+        arriba = despiece.traslapo_clase_b(5, superior=True)
+        self.assertLess(abs(arriba / normal - 1.3), 0.005)   # salida redondeada
+
+    def test_nunca_baja_de_300_mm(self):
+        """C.12.15.1 fija el piso; con f'c alto y barra fina lo tocaría."""
+        self.assertGreaterEqual(despiece.traslapo_clase_b(2, fc_MPa=100.0), 0.30)
+
+    def test_fc_por_debajo_del_minimo_no_infla_el_resultado(self):
+        """C.1.1.1: f'c ≥ 17 MPa. Pasar 10 no puede dar un traslapo mayor que
+        el de 17 — se satura, no se extrapola."""
+        self.assertAlmostEqual(despiece.traslapo_clase_b(5, fc_MPa=10.0),
+                               despiece.traslapo_clase_b(5, fc_MPa=17.0),
+                               places=9)
 
     def test_mas_grueso_traslapa_mas_largo(self):
         previo = 0.0
         for num in (3, 4, 5, 6, 7, 8):
-            lap = despiece.TRASLAPO_M[f"#{num}"]
+            lap = despiece.traslapo_clase_b(num)
             self.assertGreater(lap, previo, msg=f"#{num}")
             previo = lap
+
+    def test_la_tabla_completa_usa_la_misma_formula(self):
+        t = despiece.tabla_traslapos()
+        for num in (3, 5, 8):
+            self.assertAlmostEqual(t[f"#{num}"],
+                                   despiece.traslapo_clase_b(num), places=9)
+
+    def test_lee_el_numero_del_texto(self):
+        self.assertAlmostEqual(despiece._lap_m('4Ø5/8" (#5)'),
+                               despiece.traslapo_clase_b(5), places=9)
+        self.assertAlmostEqual(despiece._lap_m('8Ø1" (#8)'),
+                               despiece.traslapo_clase_b(8), places=9)
+
+    def test_sin_numero_no_inventa(self):
+        for txt in ("", "—", "4Ø5/8\"", None):
+            self.assertEqual(despiece._lap_m(txt), 0.0)
 
 
 class TestNBarras(unittest.TestCase):

@@ -296,14 +296,54 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0) -> li
     return out
 
 
-# Traslapos clase B (m) — f'c=21 MPa, fy≈420 (NSR-10 C.12; mismo cuadro del plano)
-TRASLAPO_M = {"#3": 0.35, "#4": 0.45, "#5": 0.60, "#6": 0.75, "#7": 1.05, "#8": 1.35}
+# ── Traslapos a tracción CLASE B (NSR-10 C.12.15.1) ─────────────────────────
+# Acá había una tabla FIJA {#3:0.35 … #8:1.35}. Eso es ~36·db: el ℓd SIMPLE, y
+# encima evaluado a un f'c mayor que el del proyecto. Le faltaba el factor 1.3
+# de la clase B, así que los traslapos salían entre 23 % y 37 % CORTOS:
+#
+#     #3  0.35 vs 0.531 (−34 %)   #6  0.75 vs 1.065 (−30 %)
+#     #4  0.45 vs 0.710 (−37 %)   #7  1.05 vs 1.534 (−32 %)
+#     #5  0.60 vs 0.889 (−33 %)   #8  1.35 vs 1.755 (−23 %)
+#
+# ℓd de la Tabla C.12.2.2 (caso general, barras espaciadas o con estribos):
+#     #6 y menores → ℓd = fy·ψt·ψe/(2.1·λ·√f'c)·db
+#     #7 y mayores → ℓd = fy·ψt·ψe/(1.7·λ·√f'c)·db
+# Empalme clase B = 1.3·ℓd (C.12.15.1), nunca menor que 300 mm.
+FC_DEFAULT_MPA = 21.0
+FY_DEFAULT_MPA = 414.0
+PSI_T_SUPERIOR = 1.3    # C.12.2.4(a): barra con >300 mm de concreto fresco debajo
 
 
-def _lap_m(barra_txt: str) -> float:
+def traslapo_clase_b(num: int, fc_MPa: float = FC_DEFAULT_MPA,
+                     fy_MPa: float = FY_DEFAULT_MPA, *,
+                     superior: bool = False, psi_e: float = 1.0,
+                     lam: float = 1.0) -> float:
+    """Longitud (m) del empalme por traslapo CLASE B de una barra #num.
+
+    `superior=True` aplica ψt=1.3 (C.12.2.4(a)) — acero superior de viga, que se
+    funde con más de 300 mm de concreto fresco debajo.
+    """
+    n = int(num)
+    db = NUM_DIAM_MM.get(n, 19.05) / 1000.0
+    k = 2.1 if n <= 6 else 1.7
+    fc = max(float(fc_MPa or FC_DEFAULT_MPA), 17.0)     # C.1.1.1: f'c ≥ 17 MPa
+    psi_t = PSI_T_SUPERIOR if superior else 1.0
+    ld = float(fy_MPa or FY_DEFAULT_MPA) * psi_t * psi_e / (k * lam * math.sqrt(fc)) * db
+    return round(max(1.3 * ld, 0.30), 3)                # C.12.15.1: mínimo 300 mm
+
+
+def tabla_traslapos(fc_MPa: float = FC_DEFAULT_MPA, fy_MPa: float = FY_DEFAULT_MPA,
+                    *, superior: bool = False) -> dict:
+    """{'#3': m, …} de traslapos clase B para unos materiales dados."""
+    return {f"#{n}": traslapo_clase_b(n, fc_MPa, fy_MPa, superior=superior)
+            for n in sorted(NUM_DIAM_MM)}
+
+
+def _lap_m(barra_txt: str, fc_MPa: float = FC_DEFAULT_MPA,
+           fy_MPa: float = FY_DEFAULT_MPA) -> float:
     """Longitud de traslapo clase B (m) según el #N que trae el texto de barra."""
     m = re.search(r"#(\d+)", barra_txt or "")
-    return TRASLAPO_M.get("#" + m.group(1), 0.0) if m else 0.0
+    return traslapo_clase_b(int(m.group(1)), fc_MPa, fy_MPa) if m else 0.0
 
 
 def resumen_acero(cols_proc: list[dict], vigas_proc: list[dict]) -> dict:
