@@ -52,13 +52,13 @@ FS_DESLIZAMIENTO_MIN = 1.5
 FACTOR_EMPUJE = 1.6
 FACTOR_MUERTA = 1.2
 
-PHI_FLEX = 0.9
-PHI_CORTE = 0.75
+# φ y las cuantías de norma se piden a `flexion`, que es la fuente única
+# del repo. Estaban re-declaradas acá y en otros dos módulos.
+from engine.flexion import PHI_CORTE, PHI_FLEX, RHO_TEMP  # noqa: F401
 
 # Cuantías mínimas
 RHO_MIN_VERTICAL = 0.0012    # muros, refuerzo vertical (C.14.3)
 RHO_MIN_HORIZONTAL = 0.0020  # muros, refuerzo horizontal (C.14.3)
-RHO_TEMP = 0.0018            # retracción/temperatura en la zapata (C.7.12)
 
 RECUBRIMIENTO_CM = 7.5       # contra suelo
 

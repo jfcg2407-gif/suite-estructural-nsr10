@@ -29,9 +29,9 @@ COMBO_NSR10 = (1.2, 1.6)
 COMBO_E060 = (1.4, 1.7)
 
 GAMMA_CONCRETO = 2.4      # Tn/m³
-PHI_FLEX = 0.9
-PHI_CORTE = 0.75
-RHO_TEMP = 0.0018         # retracción/temperatura (C.7.12)
+# φ y las cuantías de norma viven en `flexion` (fuente única del repo). Estaban
+# re-declaradas acá, en `muro_contencion` y en `cabezal_pilotes`.
+from engine.flexion import PHI_CORTE, PHI_FLEX, RHO_TEMP  # noqa: F401
 
 # Topes del dimensionador de peralte. NO son límites de la norma: son el punto
 # donde una zapata deja de ser la solución y toca cambiar de tipología
@@ -61,8 +61,12 @@ def _as_flexion(Mu_Tnm: float, b_cm: float, d_cm: float,
 
 
 def _vc_uni(b_cm: float, d_cm: float, fc: float) -> float:
-    """Vc unidireccional [Tn] = 0.53·√f'c·b·d (kg) — C.11 (=0.17√f'c MPa)."""
-    return 0.53 * math.sqrt(fc) * b_cm * d_cm / 1000.0
+    """Vc unidireccional [Tn] — envoltorio sobre `flexion.vc_unidireccional`.
+
+    Era una copia idéntica carácter por carácter de la fórmula de `flexion`, que
+    es la fuente única del repo. Se deja el nombre privado porque lo usan ~10
+    sitios de este módulo."""
+    return flexion.vc_unidireccional(b_cm, d_cm, fc)
 
 
 def _d_util(h_m: float, db_cm: float = 1.91) -> float:
@@ -338,7 +342,7 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
         bo_ = 2 * ((t1 + d_ / 100) + (t2 + d_ / 100)) * 100    # cm
         return {"d": d_,
                 "Vup": Pu - wnu * (t1 + d_ / 100) * (t2 + d_ / 100),
-                "Vcp": 1.06 * math.sqrt(fc) * bo_ * d_ / 1000.0,
+                "Vcp": flexion.vc_punzonamiento(bo_, d_, fc),
                 "Vu1x": wnu * By * max(lv_x - d_ / 100, 0),
                 "Vc1x": _vc_uni(By * 100, d_, fc),
                 "Vu1y": wnu * Bx * max(lv_y - d_ / 100, 0),
@@ -588,7 +592,7 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
         bo_ = 4 * (t2 + d_ / 100) * 100
         return {"d": d_,
                 "Vup": P2uef - wnu2 * (t2 + d_ / 100) ** 2,
-                "phiVcp": PHI_CORTE * (1.06 * math.sqrt(fc) * bo_ * d_ / 1000),
+                "phiVcp": PHI_CORTE * flexion.vc_punzonamiento(bo_, d_, fc),
                 "Vu1": wnu2 * B2 * max(lv2 - d_ / 100, 0),
                 "phiVc1": PHI_CORTE * _vc_uni(B2 * 100, d_, fc)}
 

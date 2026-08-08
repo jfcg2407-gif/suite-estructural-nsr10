@@ -39,7 +39,7 @@ import math
 from engine import flexion
 
 GAMMA_CONCRETO = 2.4          # Tn/m³
-PHI_CORTE = 0.75
+from engine.flexion import PHI_CORTE, RHO_TEMP  # fuente única  # noqa: F401
 
 FS_FRICCION = 2.0             # factores usuales; se dejan parametrizados
 FS_PUNTA = 3.0
@@ -275,7 +275,6 @@ def verificar_cabezal(P: float, Mx: float, My: float, m: int, n: int,
 # falta para anclar el acero y para absorber el desvío de hincado, que en obra
 # nunca es cero.
 BORDE_LIBRE_MIN = 0.15          # m
-RHO_TEMP = 0.0018               # retracción/temperatura (C.7.12)
 RECUBRIMIENTO = 0.075           # m, contra suelo
 
 

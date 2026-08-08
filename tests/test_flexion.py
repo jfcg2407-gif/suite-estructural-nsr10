@@ -315,3 +315,57 @@ class TestCriterioDeDuctilidad(unittest.TestCase):
             chk = flexion.chequeo_cuantia(det["As_cm2"], b, d, fc, fy)
             self.assertEqual(det["permitida"], chk["seccion_suficiente"],
                              msg=f"Mu={Mu} b={b} d={d}")
+
+
+class TestConstantesDeNormaSonUnaSola(unittest.TestCase):
+    """φ y las cuantías de norma se declaran UNA vez, en `flexion`.
+
+    `PHI_FLEX`, `PHI_CORTE` y `RHO_TEMP` estaban re-declarados en `zapatas`,
+    `muro_contencion` y `cabezal_pilotes` — hasta tres copias del mismo número.
+    Coincidían hoy; el problema es el próximo cambio, que es exactamente cómo
+    nacieron el parser de secciones duplicado y las tres copias del bloque de
+    compresión.
+
+    `zapatas._vc_uni` era además una copia carácter por carácter de
+    `flexion.vc_unidireccional`, y el punzonamiento estaba escrito en línea en
+    dos sitios.
+    """
+
+    def test_las_constantes_vienen_de_flexion(self):
+        from engine import cabezal_pilotes as CP
+        from engine import muro_contencion as MC
+        from engine import zapatas as ZAP
+        for mod in (ZAP, MC):
+            self.assertIs(mod.PHI_CORTE, flexion.PHI_CORTE, msg=mod.__name__)
+            self.assertIs(mod.PHI_FLEX, flexion.PHI_FLEX, msg=mod.__name__)
+            self.assertIs(mod.RHO_TEMP, flexion.RHO_TEMP, msg=mod.__name__)
+        self.assertIs(CP.PHI_CORTE, flexion.PHI_CORTE)
+        self.assertIs(CP.RHO_TEMP, flexion.RHO_TEMP)
+
+    def test_el_cortante_de_zapatas_es_el_del_motor(self):
+        from engine import zapatas as ZAP
+        for b, d, fc in ((100.0, 40.0, 210.0), (255.0, 34.05, 210.0),
+                         (300.0, 90.0, 280.0)):
+            self.assertAlmostEqual(ZAP._vc_uni(b, d, fc),
+                                   flexion.vc_unidireccional(b, d, fc),
+                                   places=12, msg=f"{b}x{d} f'c={fc}")
+
+    def test_los_valores_siguen_siendo_los_de_la_norma(self):
+        self.assertAlmostEqual(flexion.PHI_CORTE, 0.75, places=12)   # C.9.3.2
+        self.assertAlmostEqual(flexion.PHI_FLEX, 0.90, places=12)    # C.9.3.2
+        self.assertAlmostEqual(flexion.RHO_TEMP, 0.0018, places=12)  # C.7.12
+
+    def test_flexion_no_depende_de_nadie(self):
+        """Es la hoja del grafo: si empieza a importar del motor, deja de poder
+        ser la fuente de todos."""
+        import ast
+        from pathlib import Path
+        raiz = Path(__file__).resolve().parent.parent
+        arbol = ast.parse((raiz / "engine" / "flexion.py").read_text(encoding="utf-8"))
+        internos = []
+        for n in ast.walk(arbol):
+            if isinstance(n, ast.ImportFrom) and (n.module or "").startswith("engine"):
+                internos.append(n.module)
+            if isinstance(n, ast.Import):
+                internos += [a.name for a in n.names if a.name.startswith("engine")]
+        self.assertEqual(internos, [])

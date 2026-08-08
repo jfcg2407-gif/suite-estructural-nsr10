@@ -10,7 +10,7 @@ This repository is the **public, self-contained core** of a larger desktop
 application: the pure NSR-10 calculation modules and their test suite. The full
 app (Streamlit UI, live ETABS COM integration, Revit/BIM export, and client
 projects) is private. Everything here runs standalone with `numpy` and the
-standard library — **450 unit tests, all green**.
+standard library — **454 unit tests, all green**.
 
 > Built solo as an engineering + software portfolio by a civil engineer who
 > codes. Domain: earthquake-resistant design of concrete frames (NSR-10 Title A
@@ -94,8 +94,11 @@ verified — none of it rests on a number copied from somewhere:
   else's error.
 - **Slope stability** is checked by invariants instead: Bishop always exceeds
   Fellenius, and with `φ = 0` the factor of safety is exactly linear in cohesion.
-- **Shared flexure engine** — `tests/test_flexion.py` forces every module's
-  wrapper to agree, so the formula cannot drift into three divergent copies.
+- **Shared flexure and shear engine** — `tests/test_flexion.py` forces every
+  module's wrapper to agree, so the formula cannot drift into divergent copies.
+  Code constants (φ factors, shrinkage ratio) are declared once and imported; a
+  test asserts `flexion` imports nothing from the engine, so it stays the leaf
+  everything else can depend on.
 - **Lap splices** follow C.12.2.2 + C.12.15.1 (Class B = 1.3·ld) computed from the
   actual f'c and bar size, not a fixed table. The fixed table this replaced was the
   simple ld at a higher f'c — 23–37% short, and lap length feeds the cut length on
@@ -119,7 +122,7 @@ python -m unittest discover -s tests -v
 ```
 
 ```
-Ran 450 tests ... OK
+Ran 454 tests ... OK
 ```
 
 ## Tech stack (full application)

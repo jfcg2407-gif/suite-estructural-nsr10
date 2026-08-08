@@ -29,6 +29,7 @@ ES_ACERO = 2.04e6    # módulo del acero (kg/cm²) — C.8.5.2
 ECU = 0.003          # deformación última del concreto — C.10.2.3
 EPS_T_MIN = 0.004    # C.10.3.5: εt mínimo en elementos a flexión
 EPS_T_TC = 0.005     # C.9.3.2: por encima, controlada por tracción → φ = 0.90
+RHO_TEMP = 0.0018    # retracción y temperatura (C.7.12) — losas y zapatas
 
 
 def phi_flexion(eps_t: float, fy: float) -> float:
