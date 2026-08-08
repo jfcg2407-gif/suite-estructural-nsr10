@@ -3,12 +3,14 @@ Pruebas de engine/zapatas.py — VALIDADO contra la hoja de referencia de Jorge
 'ZAPATA CONECTADA.xlsx' (método clásico, combos E.060 1.4D+1.7L). Los 12
 valores del método se fijan como regresión; producción usa NSR-10 (1.2D+1.6L).
 """
+import math
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from engine import zapatas
 from engine.zapatas import (COMBO_E060, COMBO_NSR10, presion_biaxial,
                             presion_biaxial_efectiva,
                             presion_neta, zapata_aislada, zapata_conectada,
@@ -416,3 +418,215 @@ class TestAmarre(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class TestPeralteQueNoAlcanza(unittest.TestCase):
+    """El dimensionador de peralte sube h hasta un tope y ahí paraba en falso.
+
+    Tres defectos en el mismo bucle:
+
+    1. El renglón de la memoria traía el «≤» escrito a mano, no evaluado. Una
+       zapata que no daba imprimía `Vu 1635.5 ≤ φVc 1016.5 Tn` — una
+       desigualdad falsa en el documento que se firma.
+    2. Los Vu/φVc reportados eran los de la última vuelta del bucle. Al agotarse
+       el tope quedaban una vuelta atrás (h−0.05) mientras el renglón los
+       rotulaba con la h final.
+    3. El tope nunca se llegaba a probar: al llegar h al máximo la condición del
+       `while` fallaba y se salía sin evaluarlo.
+
+    El punzonamiento es falla FRÁGIL — la columna atraviesa la zapata sin aviso
+    previo — así que un déficit callado ahí es de lo peor que puede pasar. En el
+    caso probado el faltante llega al 50 %.
+    """
+
+    # Suelo firme + carga grande + columna chica: B queda corta, la presión
+    # sube y el punzonamiento no cierra ni con el peralte del tope.
+    NO_DA = dict(PD=780.0, PL=520.0, sigma_t=4.0, hf=1.0, gamma_m=1.8,
+                 t1=0.25, t2=0.25)
+
+    def test_se_declara_que_no_cumple(self):
+        r = zapatas.zapata_aislada(**self.NO_DA)
+        self.assertFalse(r["cumple_cortante"])
+        self.assertEqual(r["h"], zapatas.H_MAX_AISLADA)
+
+    def test_la_memoria_no_afirma_una_desigualdad_falsa(self):
+        r = zapatas.zapata_aislada(**self.NO_DA)
+        linea = [m for m in r["memoria"] if "punz" in m][0]
+        self.assertIn(">", linea)
+        self.assertNotIn("≤", linea)
+
+    def test_la_memoria_dice_que_hay_que_cambiar_de_tipologia(self):
+        """Subir el peralte no es la salida: hay que cambiar de cimentación."""
+        r = zapatas.zapata_aislada(**self.NO_DA)
+        texto = " ".join(r["memoria"])
+        self.assertIn("NO CUMPLE", texto)
+        for palabra in ("combinada", "losa", "pilotes"):
+            self.assertIn(palabra, texto)
+
+    def test_los_cortantes_reportados_son_los_de_la_h_devuelta(self):
+        """El defecto 2: la memoria rotulaba con la h final unos Vu/φVc de la
+        vuelta anterior. Se recalcula acá con la h devuelta y tiene que dar lo
+        mismo que imprime."""
+        import re
+        for caso in (self.NO_DA, dict(PD=60.0, PL=30.0, sigma_t=2.0, hf=1.0,
+                                      gamma_m=1.8)):
+            r = zapatas.zapata_aislada(**caso)
+            linea = [m for m in r["memoria"] if "punz" in m][0]
+            nums = [float(x) for x in re.findall(r"(\d+\.\d+)", linea)]
+            Vu_dicho, phiVc_dicho = nums[0], nums[1]
+            t = caso.get("t1", 0.30)
+            d = zapatas._d_util(r["h"])
+            bo = 2 * ((t + d / 100) + (t + d / 100)) * 100
+            Pu = 1.2 * caso["PD"] + 1.6 * caso["PL"]
+            Vu = Pu - r["Wnu"] * (t + d / 100) * (t + d / 100)
+            phiVc = 0.75 * 1.06 * math.sqrt(210.0) * bo * d / 1000.0
+            self.assertAlmostEqual(Vu_dicho, Vu, places=1)
+            self.assertAlmostEqual(phiVc_dicho, phiVc, places=1)
+
+    def test_el_tope_si_se_prueba(self):
+        """El defecto 3: si la zapata cierra JUSTO en el peralte del tope, tiene
+        que darse por buena, no descartarse sin evaluar."""
+        anterior = None
+        for PL in range(100, 900, 20):
+            r = zapatas.zapata_aislada(PD=400.0, PL=float(PL), sigma_t=4.0,
+                                       hf=1.0, gamma_m=1.8, t1=0.30, t2=0.30)
+            if r["h"] == zapatas.H_MAX_AISLADA and r["cumple_cortante"]:
+                anterior = r
+                break
+        self.assertIsNotNone(
+            anterior, "no se halló un caso que cierre justo en el tope")
+        linea = [m for m in anterior["memoria"] if "punz" in m][0]
+        self.assertIn("≤", linea)
+
+    def test_el_caso_normal_sigue_cumpliendo(self):
+        for PD, PL, sig in ((30.0, 20.0, 2.0), (60.0, 30.0, 2.0),
+                            (100.0, 60.0, 1.5), (45.0, 25.0, 3.0)):
+            r = zapatas.zapata_aislada(PD, PL, sigma_t=sig, hf=1.0,
+                                       gamma_m=1.8)
+            self.assertTrue(r["cumple_cortante"], msg=f"P={PD+PL} σ={sig}")
+            texto = " ".join(r["memoria"])
+            self.assertNotIn("NO CUMPLE", texto)
+
+    def test_cuando_dice_que_cumple_el_punzonamiento_de_verdad_pasa(self):
+        """Comprobación física, recalculando por fuera del módulo."""
+        for PD, PL, sig, t in ((30.0, 20.0, 2.0, 0.30), (60.0, 30.0, 2.0, 0.30),
+                               (100.0, 60.0, 1.5, 0.40), (200.0, 100.0, 3.0, 0.40)):
+            r = zapatas.zapata_aislada(PD, PL, sigma_t=sig, hf=1.0,
+                                       gamma_m=1.8, t1=t, t2=t)
+            if not r["cumple_cortante"]:
+                continue
+            d = zapatas._d_util(r["h"])
+            bo = 2 * ((t + d / 100) + (t + d / 100)) * 100
+            Vu = (1.2 * PD + 1.6 * PL) - r["Wnu"] * (t + d / 100) ** 2
+            phiVc = 0.75 * 1.06 * math.sqrt(210.0) * bo * d / 1000.0
+            self.assertLessEqual(Vu, phiVc * 1.001, msg=f"P={PD+PL} σ={sig}")
+
+    def test_la_conectada_tambien_declara_sus_dos_zapatas(self):
+        c = zapatas.zapata_conectada(50.0, 30.0, 70.0, 40.0, L=5.0, t1=0.30,
+                                     t2=0.30, sigma_t=2.0, hf=1.2, gamma_m=1.8)
+        self.assertIn("cumple_cortante", c)
+        self.assertIn("cumple_cortante", c["exterior"])
+        self.assertIn("cumple_cortante", c["interior"])
+        self.assertTrue(c["cumple_cortante"])
+
+    def test_la_esquinera_propaga_el_veredicto(self):
+        e = zapatas.zapata_esquinera(
+            PD=40.0, PL=25.0, PDx=60.0, PLx=35.0, Lx=5.0, t_x=0.30,
+            PDy=55.0, PLy=30.0, Ly=4.5, t_y=0.30, t_esq=0.30,
+            sigma_t=2.0, hf=1.2, gamma_m=1.8)
+        self.assertIn("cumple_cortante", e)
+        self.assertIsInstance(e["cumple_cortante"], bool)
+
+
+class TestPresionBiaxialFormula(unittest.TestCase):
+    """σ = P/A·(1 ± 6ex/Bx ± 6ey/By) y el núcleo central."""
+
+    def test_sin_momento_es_presion_uniforme(self):
+        p = zapatas.presion_biaxial(100.0, 0.0, 0.0, 2.0, 2.0)
+        self.assertAlmostEqual(p["smax"], 25.0, places=3)
+        self.assertAlmostEqual(p["smin"], 25.0, places=3)
+        self.assertTrue(p["sin_despegue"])
+
+    def test_el_promedio_se_conserva(self):
+        """(σmax + σmin)/2 = P/A siempre, con o sin momento."""
+        for Mx, My in ((0.0, 0.0), (10.0, 0.0), (0.0, 15.0), (8.0, 12.0)):
+            p = zapatas.presion_biaxial(100.0, Mx, My, 2.5, 3.0)
+            self.assertAlmostEqual((p["smax"] + p["smin"]) / 2,
+                                   100.0 / 7.5, places=2, msg=f"{Mx},{My}")
+
+    def test_el_borde_del_nucleo_deja_sigma_min_en_cero(self):
+        """ex = Bx/6 en una dirección: σmin = 0 justo, sin despegue todavía."""
+        B = 3.0
+        P = 90.0
+        My = P * B / 6.0
+        p = zapatas.presion_biaxial(P, 0.0, My, B, B)
+        self.assertAlmostEqual(p["smin"], 0.0, places=3)
+        self.assertTrue(p["sin_despegue"])
+
+    def test_fuera_del_nucleo_hay_despegue(self):
+        B, P = 3.0, 90.0
+        p = zapatas.presion_biaxial(P, 0.0, P * B / 4.0, B, B)
+        self.assertLess(p["smin"], 0.0)
+        self.assertFalse(p["sin_despegue"])
+
+    def test_la_excentricidad_es_momento_sobre_axial(self):
+        p = zapatas.presion_biaxial(80.0, 24.0, 16.0, 2.0, 2.0)
+        self.assertAlmostEqual(p["ex"], 16.0 / 80.0, places=4)
+        self.assertAlmostEqual(p["ey"], 24.0 / 80.0, places=4)
+
+    def test_axial_nulo_no_revienta(self):
+        p = zapatas.presion_biaxial(0.0, 10.0, 10.0, 2.0, 2.0)
+        self.assertEqual(p["smax"], 0.0)
+
+
+class TestPresionBiaxialEfectivaNoTraccion(unittest.TestCase):
+    """σmax con despegue parcial: el suelo no toma tracción."""
+
+    def test_dentro_del_nucleo_coincide_con_el_lineal(self):
+        for Mx, My in ((0.0, 0.0), (5.0, 0.0), (0.0, 6.0), (4.0, 5.0)):
+            lin = zapatas.presion_biaxial(200.0, Mx, My, 3.0, 3.0)
+            efe = zapatas.presion_biaxial_efectiva(200.0, Mx, My, 3.0, 3.0)
+            if not lin["sin_despegue"]:
+                continue
+            self.assertAlmostEqual(efe["smax"], lin["smax"], places=2,
+                                   msg=f"{Mx},{My}")
+            self.assertEqual(efe["contacto"], 1.0)
+
+    def test_con_despegue_el_pico_sube_sobre_el_lineal(self):
+        """Al perder área de contacto, la que queda tiene que tomar más carga:
+        el σmax real es MAYOR que el que da la fórmula lineal."""
+        P, B = 100.0, 3.0
+        lin = zapatas.presion_biaxial(P, 0.0, P * B / 4.0, B, B)
+        efe = zapatas.presion_biaxial_efectiva(P, 0.0, P * B / 4.0, B, B)
+        self.assertFalse(lin["sin_despegue"])
+        self.assertLess(efe["contacto"], 1.0)
+        self.assertGreater(efe["smax"], lin["smax"])
+
+    def test_la_resultante_fuera_de_la_zapata_se_rechaza(self):
+        """e ≥ lado/2: no hay equilibrio posible con σ ≥ 0, la zapata volcaría.
+        Se marca inválida para que el dimensionador la agrande."""
+        P, B = 100.0, 2.0
+        efe = zapatas.presion_biaxial_efectiva(P, 0.0, P * B, B, B)
+        self.assertEqual(efe["contacto"], 0.0)
+        self.assertGreater(efe["smax"], 1e8)
+
+    def test_mas_momento_menos_contacto(self):
+        P, B = 100.0, 3.0
+        previo = 1.1
+        for k in (0.20, 0.25, 0.30, 0.35):
+            c = zapatas.presion_biaxial_efectiva(P, 0.0, P * B * k, B, B)["contacto"]
+            self.assertLessEqual(c, previo, msg=f"k={k}")
+            previo = c
+
+
+class TestPresionNeta(unittest.TestCase):
+
+    def test_descuenta_relleno_y_piso(self):
+        self.assertAlmostEqual(
+            zapatas.presion_neta(sigma_t=2.0, hf=1.5, gamma_m=1.8, s_piso=0.4),
+            2.0 * 10.0 - 1.5 * 1.8 - 0.4, places=9)
+
+    def test_mas_profundidad_menos_presion_disponible(self):
+        a = zapatas.presion_neta(2.0, 1.0, 1.8)
+        b = zapatas.presion_neta(2.0, 2.5, 1.8)
+        self.assertLess(b, a)

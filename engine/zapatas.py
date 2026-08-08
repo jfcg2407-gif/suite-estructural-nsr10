@@ -33,6 +33,13 @@ PHI_FLEX = 0.9
 PHI_CORTE = 0.75
 RHO_TEMP = 0.0018         # retracción/temperatura (C.7.12)
 
+# Topes del dimensionador de peralte. NO son límites de la norma: son el punto
+# donde una zapata deja de ser la solución y toca cambiar de tipología
+# (combinada, losa, pilotes). Al agotarse, la función lo DECLARA en vez de
+# devolver un peralte que no cumple como si cumpliera.
+H_MIN_AISLADA, H_MAX_AISLADA = 0.30, 1.50
+H_MIN_CONECTADA, H_MAX_CONECTADA = 0.40, 1.20
+
 
 def _ceil5(v: float, minimo: float = 0.0) -> float:
     return round(max(minimo, math.ceil(round(v, 6) / 0.05) * 0.05), 2)
@@ -326,20 +333,44 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
     # Peralte: crece hasta pasar punzonamiento y corte unidireccional (ambas dir.)
     lv_x = (Bx - t1) / 2                         # volado en X (franja de ancho By)
     lv_y = (By - t2) / 2                         # volado en Y (franja de ancho Bx)
-    h = 0.30
-    while h < 1.50:
-        d = _d_util(h)
-        bo = 2 * ((t1 + d / 100) + (t2 + d / 100)) * 100      # cm
-        Vup = Pu - wnu * (t1 + d / 100) * (t2 + d / 100)
-        Vcp = 1.06 * math.sqrt(fc) * bo * d / 1000.0
-        Vu1x = wnu * By * max(lv_x - d / 100, 0); Vc1x = _vc_uni(By * 100, d, fc)
-        Vu1y = wnu * Bx * max(lv_y - d / 100, 0); Vc1y = _vc_uni(Bx * 100, d, fc)
-        if (Vup <= PHI_CORTE * Vcp and Vu1x <= PHI_CORTE * Vc1x
-                and Vu1y <= PHI_CORTE * Vc1y):
-            break
+    def _cortantes(h_v: float) -> dict:
+        d_ = _d_util(h_v)
+        bo_ = 2 * ((t1 + d_ / 100) + (t2 + d_ / 100)) * 100    # cm
+        return {"d": d_,
+                "Vup": Pu - wnu * (t1 + d_ / 100) * (t2 + d_ / 100),
+                "Vcp": 1.06 * math.sqrt(fc) * bo_ * d_ / 1000.0,
+                "Vu1x": wnu * By * max(lv_x - d_ / 100, 0),
+                "Vc1x": _vc_uni(By * 100, d_, fc),
+                "Vu1y": wnu * Bx * max(lv_y - d_ / 100, 0),
+                "Vc1y": _vc_uni(Bx * 100, d_, fc)}
+
+    def _pasa(c: dict) -> bool:
+        return (c["Vup"] <= PHI_CORTE * c["Vcp"]
+                and c["Vu1x"] <= PHI_CORTE * c["Vc1x"]
+                and c["Vu1y"] <= PHI_CORTE * c["Vc1y"])
+
+    h = H_MIN_AISLADA
+    while h < H_MAX_AISLADA and not _pasa(_cortantes(h)):
         h = round(h + 0.05, 2)
-    d = _d_util(h)
-    mem.append(f"h = {h*100:.0f} cm (punz.: Vu {Vup:.1f} ≤ φVc {PHI_CORTE*Vcp:.1f} Tn)")
+    # Se reevalúa SIEMPRE en la h que se devuelve. Antes los Vu/φVc de la
+    # memoria eran los de la última vuelta del bucle: al agotarse el tope
+    # quedaban una vuelta atrás (h−0.05) pero el renglón los rotulaba con la h
+    # final, y el tope mismo nunca se llegaba a probar.
+    chk = _cortantes(h)
+    cumple_cortante = _pasa(chk)
+    d, Vup, Vcp = chk["d"], chk["Vup"], chk["Vcp"]
+    # El símbolo se EVALÚA. Estaba escrito a mano como «≤», así que una zapata
+    # que no daba imprimía «Vu 1635.5 ≤ φVc 1016.5 Tn» — una desigualdad falsa
+    # en la memoria que se firma.
+    mem.append(f"h = {h*100:.0f} cm (punz.: Vu {Vup:.1f} "
+               f"{'≤' if Vup <= PHI_CORTE * Vcp else '>'} "
+               f"φVc {PHI_CORTE*Vcp:.1f} Tn)")
+    if not cumple_cortante:
+        mem.append(
+            f"⚠ NO CUMPLE cortante con h = {H_MAX_AISLADA*100:.0f} cm, que es el "
+            f"tope del dimensionador: la zapata aislada NO da para esta carga. "
+            f"Pasar a zapata combinada, losa de cimentación o pilotes — no "
+            f"seguir subiendo el peralte.")
 
     # Acero por dirección: la franja en X tiene ancho By (y viceversa).
     Mu_x = wnu * By * lv_x ** 2 / 2
@@ -364,6 +395,7 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
             "smax": round(smax_dis, 3), "smin": pb["smin"], "ex": pb["ex"],
             "ey": pb["ey"], "sin_despegue": pb["sin_despegue"],
             "contacto": round(contacto, 3),
+            "cumple_cortante": cumple_cortante,
             "memoria": mem, "combo": combo}
 
 
@@ -496,14 +528,16 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     # ── 4. Zapata exterior: peralte y refuerzo (volado en dirección T1) ─────
     w_T1 = RNU / T1                                   # Tn/m en la franja T1
     lv1 = T1 / 2 - t1 / 2
-    h1 = 0.40
-    while h1 < 1.20:
-        d1 = _d_util(h1)
-        Vud = w_T1 * max(lv1 - d1 / 100, 0)
-        if Vud <= PHI_CORTE * _vc_uni(S1 * 100, d1, fc):
-            break
+    def _corte1(h_v: float) -> tuple:
+        d_ = _d_util(h_v)
+        return (d_, w_T1 * max(lv1 - d_ / 100, 0),
+                PHI_CORTE * _vc_uni(S1 * 100, d_, fc))
+
+    h1 = H_MIN_CONECTADA
+    while h1 < H_MAX_CONECTADA and _corte1(h1)[1] > _corte1(h1)[2]:
         h1 = round(h1 + 0.05, 2)
-    d1 = _d_util(h1)
+    d1, Vud1, phiVc1 = _corte1(h1)       # reevaluado en la h que se devuelve
+    cumple_h1 = Vud1 <= phiVc1
     Mu1 = w_T1 * lv1 ** 2 / 2
     As1 = max(_as_flexion(Mu1, S1 * 100, d1, fc, fy),
               RHO_TEMP * S1 * 100 * h1 * 100)
@@ -511,8 +545,12 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     prop1 = _barras_texto(As1, n_min=4, ancho=max(T1, S1))   # se usa en ambos sentidos → la dim mayor manda
     prop1t = _barras_texto(As1t, n_min=4, ancho=min(T1, S1))
     mem.append(f"Z.ext: volado {lv1:.2f} m → Mu = {Mu1:.1f} Tn·m → h = "
-               f"{h1*100:.0f} cm · As = {As1:.1f} → {prop1['texto']} "
+               f"{h1*100:.0f} cm (Vu {Vud1:.1f} {'≤' if cumple_h1 else '>'} "
+               f"φVc {phiVc1:.1f} Tn) · As = {As1:.1f} → {prop1['texto']} "
                f"(long.) + {prop1t['texto']} (transv.)")
+    if not cumple_h1:
+        mem.append(f"⚠ Z.ext NO CUMPLE cortante con h = {H_MAX_CONECTADA*100:.0f} cm "
+                   f"(tope del dimensionador) — revisar tipología.")
 
     # ── 5. Zapata interior: P2 efectivo (la viga le descarga RN−P1) ─────────
     P2ef = P1 + P2 + wv * Lv - RN
@@ -545,30 +583,43 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     if (M2x or M2y) and P2ef > 0:
         wnu2 *= smax2 / (P2ef / (B2 * B2))   # el momento amplifica la presión
     lv2 = (B2 - t2) / 2
-    h2 = 0.40
-    while h2 < 1.20:
-        d2 = _d_util(h2)
-        bo = 4 * (t2 + d2 / 100) * 100
-        Vup = P2uef - wnu2 * (t2 + d2 / 100) ** 2
-        ok_p = Vup <= PHI_CORTE * (1.06 * math.sqrt(fc) * bo * d2 / 1000)
-        ok_1 = wnu2 * B2 * max(lv2 - d2 / 100, 0) <= \
-            PHI_CORTE * _vc_uni(B2 * 100, d2, fc)
-        if ok_p and ok_1:
-            break
+    def _corte2(h_v: float) -> dict:
+        d_ = _d_util(h_v)
+        bo_ = 4 * (t2 + d_ / 100) * 100
+        return {"d": d_,
+                "Vup": P2uef - wnu2 * (t2 + d_ / 100) ** 2,
+                "phiVcp": PHI_CORTE * (1.06 * math.sqrt(fc) * bo_ * d_ / 1000),
+                "Vu1": wnu2 * B2 * max(lv2 - d_ / 100, 0),
+                "phiVc1": PHI_CORTE * _vc_uni(B2 * 100, d_, fc)}
+
+    def _pasa2(c: dict) -> bool:
+        return c["Vup"] <= c["phiVcp"] and c["Vu1"] <= c["phiVc1"]
+
+    h2 = H_MIN_CONECTADA
+    while h2 < H_MAX_CONECTADA and not _pasa2(_corte2(h2)):
         h2 = round(h2 + 0.05, 2)
-    d2 = _d_util(h2)
+    chk2 = _corte2(h2)                   # reevaluado en la h que se devuelve
+    cumple_h2 = _pasa2(chk2)
+    d2 = chk2["d"]
     Mu2 = wnu2 * B2 * lv2 ** 2 / 2
     As2 = max(_as_flexion(Mu2, B2 * 100, d2, fc, fy),
               RHO_TEMP * B2 * 100 * h2 * 100)
     prop2 = _barras_texto(As2, n_min=4, ancho=B2)     # zapata interior cuadrada B2×B2
     mem.append(f"Z.int: P2ef = P1+P2+wv·Lv−RN = {P2ef:.1f} Tn (servicio) / "
                f"{P2uef:.1f} Tn (última) → Az = {Az2:.3f} m² → "
-               f"B×B = {B2:.2f}×{B2:.2f} · h = {h2*100:.0f} cm · "
+               f"B×B = {B2:.2f}×{B2:.2f} · h = {h2*100:.0f} cm "
+               f"(punz.: Vu {chk2['Vup']:.1f} "
+               f"{'≤' if chk2['Vup'] <= chk2['phiVcp'] else '>'} "
+               f"φVc {chk2['phiVcp']:.1f} Tn) · "
                f"As = {As2:.1f} → {prop2['texto']} (ambos sentidos)")
+    if not cumple_h2:
+        mem.append(f"⚠ Z.int NO CUMPLE cortante con h = {H_MAX_CONECTADA*100:.0f} cm "
+                   f"(tope del dimensionador) — revisar tipología.")
 
     return {
         "tipo": "conectada", "sigma_n": round(sn, 2), "combo": combo,
         "sin_despegue": pb1["sin_despegue"] and pb2["sin_despegue"],
+        "cumple_cortante": cumple_h1 and cumple_h2 and est_v["seccion_ok"],
         "viga": {"b": b_v, "h": h_v, "Mu": round(Mu_v, 2), "Xo": round(Xo, 3),
                  "As_sup": As_sup, "barras_sup": prop_sup["texto"],
                  "As_inf": round(As_inf, 2), "barras_inf": prop_inf["texto"],
@@ -580,11 +631,13 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
                      "Mu": round(Mu1, 2), "As": As1,
                      "barras": prop1["texto"], "barras_transv": prop1t["texto"],
                      "sin_despegue": pb1["sin_despegue"],
+                     "cumple_cortante": cumple_h1,
                      "contacto": round(contacto1, 3)},
         "interior": {"B": B2, "h": h2, "P2ef": round(P2ef, 2),
                      "P2uef": round(P2uef, 2), "Az_req": round(Az2, 3),
                      "Mu": round(Mu2, 2), "As": As2, "barras": prop2["texto"],
                      "sin_despegue": pb2["sin_despegue"],
+                     "cumple_cortante": cumple_h2,
                      "contacto": round(contacto2, 3)},
         "memoria": mem,
     }
@@ -663,6 +716,7 @@ def zapata_esquinera(PD: float, PL: float,
     return {
         "tipo": "esquinera", "sigma_n": rx["sigma_n"], "combo": combo,
         "sin_despegue": rx["sin_despegue"] and ry["sin_despegue"],
+        "cumple_cortante": rx["cumple_cortante"] and ry["cumple_cortante"],
         "esquinera": {"Lx": Lx_z, "Ly": Ly_z, "h": h_z,
                       "barras_x": ex["barras"], "barras_y": ey["barras"],
                       "RN_x": ex["RN"], "RN_y": ey["RN"]},
