@@ -96,6 +96,27 @@ def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
     if Ve / PHI_V > Vn_max:
         avisos.append("Ve excede la resistencia máxima a cortante — aumentar la sección.")
 
+    # `_redondea` tiene un piso constructivo de 50 mm. Redondear hacia abajo es
+    # conservador en todo lo demás, pero ese piso NO: si el cortante pide menos
+    # separación, el estribo a 50 mm no da el Vs y la salida era idéntica a la
+    # de una viga que sí cumple.
+    #
+    # El tope de C.11.4.7.9 NO lo tapa: solo coinciden en vigas angostas. El
+    # hueco se abre en cuanto b > 342 mm (= Av·fy/50 ÷ 0.66·√f'c) y ahí crece
+    # con el ancho — hasta 15 % de déficit en una V40, 32 % en una V50 y 43 %
+    # en una V60, sin un solo aviso. Medido y acotado en
+    # tests/test_cortante_viga.py::TestPisoDe50mm.
+    #
+    # No se sube el diámetro por cuenta propia: `Av_mm2` es un parámetro y esa
+    # decisión —estribo mayor, más ramas o más sección— es de quien diseña.
+    s_min_provisto = max(s_conf, s_resto)
+    cumple_cortante = s_min_provisto <= s_req + 1e-9
+    if not cumple_cortante:
+        avisos.append(
+            f"El estribo de {Av_mm2:.0f} mm² a {s_min_provisto:.0f} mm no alcanza el Vs "
+            f"requerido (pide {s_req:.0f} mm y el mínimo constructivo son 50 mm) — "
+            f"subir el diámetro del estribo, agregar ramas o aumentar la sección.")
+
     return {
         "nivel": "DES" if es_des else "DMO",
         "Mpr_neg": round(Mpr_neg, 1), "Mpr_pos": round(Mpr_pos, 1),
@@ -104,6 +125,7 @@ def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
         "Ve": round(Ve, 1), "Vc": round(Vc, 1), "Vs": round(Vs, 1),
         "vc_cero": vc_cero, "s_conf_m": round(s_conf / 1000.0, 3),
         "s_resto_m": round(s_resto / 1000.0, 3), "zona_conf_m": round(2 * h_m, 2),
+        "s_req_mm": round(s_req, 1), "cumple_cortante": cumple_cortante,
         "estribos": (f'Ø3/8" (#3): 1@5, @{s_conf/10:.1f} en 2h={2*h_m*100:.0f} cm, '
                      f'resto @{s_resto/10:.1f} cm'),
         "avisos": avisos,

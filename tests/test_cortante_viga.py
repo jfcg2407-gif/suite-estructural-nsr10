@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from engine import cortante_viga as CV
+from engine.cortante_viga import AV_3_MM2, disenar_cortante
 
 
 class TestMomentoProbable(unittest.TestCase):
@@ -136,3 +137,160 @@ class TestRuta2E(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class TestPisoDe50mm(unittest.TestCase):
+    """`_redondea` tiene un piso constructivo de 50 mm y ahí se escondía un
+    déficit de cortante.
+
+    Redondear hacia abajo es conservador; el piso no lo es. Si el cortante pide
+    menos de 50 mm, el estribo a 50 mm NO da el Vs y la salida salía igual a la
+    de una viga que cumple.
+
+    El tope de C.11.4.7.9 no lo tapaba: los dos límites solo coinciden en vigas
+    angostas. El hueco se abre cuando `b > Av·fy/50 ÷ 0.66·√f'c` ≈ 342 mm y
+    crece con el ancho.
+    """
+
+    # Casos medidos: (b, h, L, As) que caen dentro del hueco.
+    EN_EL_HUECO = [(0.60, 0.90, 6.5, 125.5), (0.50, 0.80, 5.5, 83.5),
+                   (0.40, 0.70, 6.5, 138.0)]
+
+    def _s_provisto(self, r, h_m, Av=AV_3_MM2, fy=420.0):
+        """Vs que de verdad entregan los estribos al espaciamiento devuelto."""
+        d = (h_m - 0.05) * 1000.0
+        s = max(r["s_conf_m"], r["s_resto_m"]) * 1000.0
+        return Av * fy * d / s / 1000.0
+
+    def test_el_hueco_se_reporta(self):
+        for b, h, L, As in self.EN_EL_HUECO:
+            r = disenar_cortante(As, As, b, h, L, fc=28.0, fy=420.0, Vg_kN=80.0)
+            self.assertFalse(r["cumple_cortante"], msg=f"V{b*100:.0f}x{h*100:.0f}")
+            self.assertLess(r["s_req_mm"], 50.0)
+            self.assertTrue(any("no alcanza el Vs" in a for a in r["avisos"]),
+                            msg=f"V{b*100:.0f}x{h*100:.0f}: {r['avisos']}")
+
+    def test_el_deficit_es_grande_en_vigas_anchas(self):
+        """No es un redondeo: en una V60 el estribo entrega 43 % menos Vs del
+        requerido, y antes salía sin un solo aviso."""
+        r = disenar_cortante(125.5, 125.5, 0.60, 0.90, 6.5, fc=28.0, fy=420.0,
+                             Vg_kN=80.0)
+        falta = 1 - self._s_provisto(r, 0.90) / r["Vs"]
+        self.assertGreater(falta, 0.35)
+
+    def test_el_deficit_crece_con_el_ancho(self):
+        """La cota del hueco es 1 − Av·fy/50 ÷ (0.66·√f'c·b), así que depende
+        solo del ancho. Si esta relación se invierte, el análisis está mal."""
+        faltas = []
+        for b, h, L, As in sorted(self.EN_EL_HUECO):
+            r = disenar_cortante(As, As, b, h, L, fc=28.0, fy=420.0, Vg_kN=80.0)
+            faltas.append((b, 1 - self._s_provisto(r, h) / r["Vs"]))
+        for (b0, f0), (b1, f1) in zip(faltas, faltas[1:]):
+            self.assertLess(f0, f1, msg=f"b={b0} vs b={b1}")
+
+    def test_la_viga_angosta_la_atrapaba_el_tope(self):
+        """Por debajo de ~342 mm de ancho el aviso de C.11.4.7.9 salta primero,
+        que es por lo que el hueco no se veía en las vigas de vivienda."""
+        r = disenar_cortante(40.0, 40.0, 0.30, 0.50, 2.5, fc=28.0, fy=420.0,
+                             Vg_kN=80.0)
+        self.assertTrue(any("resistencia máxima" in a for a in r["avisos"]))
+
+    def test_el_caso_normal_sigue_cumpliendo(self):
+        for As in (5.0, 10.0, 20.0, 30.0):
+            r = disenar_cortante(As, As, 0.30, 0.50, 6.0, fc=28.0, fy=420.0,
+                                 Vg_kN=50.0)
+            self.assertTrue(r["cumple_cortante"], msg=f"As={As}")
+            self.assertEqual(r["avisos"], [], msg=f"As={As}")
+
+    def test_cuando_dice_que_cumple_el_estribo_da_el_vs(self):
+        """Comprobación física: si `cumple_cortante` es True, el Av al
+        espaciamiento devuelto tiene que alcanzar el Vs de verdad."""
+        for As in (5.0, 10.0, 20.0, 30.0, 45.0, 60.0):
+            for b, h in ((0.30, 0.50), (0.40, 0.70), (0.60, 0.90)):
+                r = disenar_cortante(As, As, b, h, 6.0, fc=28.0, fy=420.0,
+                                     Vg_kN=50.0)
+                if not r["cumple_cortante"] or r["Vs"] <= 0:
+                    continue
+                self.assertGreaterEqual(self._s_provisto(r, h) * 1.001, r["Vs"],
+                                        msg=f"As={As} V{b*100:.0f}x{h*100:.0f}")
+
+    def test_un_estribo_mayor_resuelve_el_hueco(self):
+        """El aviso dice que se suba el diámetro, así que eso tiene que
+        funcionar: con Ø1/2" (#4, 2 ramas = 258 mm²) el mismo caso cumple. Si
+        no, el consejo del aviso no sirve."""
+        for b, h, L, As in self.EN_EL_HUECO:
+            malo = disenar_cortante(As, As, b, h, L, fc=28.0, fy=420.0,
+                                    Vg_kN=80.0)
+            bueno = disenar_cortante(As, As, b, h, L, fc=28.0, fy=420.0,
+                                     Vg_kN=80.0, Av_mm2=2 * 129.0)
+            self.assertFalse(malo["cumple_cortante"])
+            self.assertTrue(bueno["cumple_cortante"],
+                            msg=f"V{b*100:.0f}x{h*100:.0f}: {bueno['avisos']}")
+
+    def test_sin_cortante_no_hay_deficit(self):
+        r = disenar_cortante(0.0, 0.0, 0.30, 0.50, 6.0, fc=28.0, fy=420.0)
+        self.assertTrue(r["cumple_cortante"])
+
+
+class TestInvariantesFisicas(unittest.TestCase):
+    """Relaciones que tienen que cumplirse siempre, sin referencia externa."""
+
+    def _r(self, **kw):
+        base = dict(As_sup=20.0, As_inf=15.0, b_m=0.30, h_m=0.50, L_m=6.0,
+                    fc=28.0, fy=420.0, Vg_kN=50.0)
+        base.update(kw)
+        return disenar_cortante(**base)
+
+    def test_luz_mas_corta_mas_cortante_de_capacidad(self):
+        """Ve = (Mpr⁻ + Mpr⁺)/ln: la luz está en el denominador. Es lo que
+        condenaba las vigas cortas en DES."""
+        previo = 0.0
+        for L in (8.0, 6.0, 4.0, 2.5):
+            v = self._r(L_m=L)["V_cap"]
+            self.assertGreater(v, previo, msg=f"L={L}")
+            previo = v
+
+    def test_mas_acero_mas_cortante_de_diseno(self):
+        """El contrasentido del diseño por capacidad: más acero de flexión
+        exige MÁS estribos, no menos."""
+        previo = 0.0
+        for As in (10.0, 20.0, 35.0):
+            v = self._r(As_sup=As, As_inf=As)["V_cap"]
+            self.assertGreater(v, previo, msg=f"As={As}")
+            previo = v
+
+    def test_des_exige_mas_que_dmo(self):
+        """1.25·fy contra 1.0·fy, y además Vc=0 en la zona confinada."""
+        des = self._r(nivel="DES")
+        dmo = self._r(nivel="DMO")
+        self.assertGreater(des["V_cap"], dmo["V_cap"])
+        self.assertGreaterEqual(des["Vs"], dmo["Vs"])
+
+    def test_la_gravedad_suma_al_cortante(self):
+        self.assertGreater(self._r(Vg_kN=120.0)["Ve"], self._r(Vg_kN=0.0)["Ve"])
+
+    def test_el_signo_de_la_gravedad_no_importa(self):
+        self.assertAlmostEqual(self._r(Vg_kN=-80.0)["Ve"],
+                               self._r(Vg_kN=80.0)["Ve"], places=9)
+
+    def test_confinada_nunca_mas_floja_que_el_resto(self):
+        for As in (5.0, 15.0, 30.0, 50.0):
+            r = self._r(As_sup=As, As_inf=As)
+            self.assertLessEqual(r["s_conf_m"], r["s_resto_m"], msg=f"As={As}")
+
+    def test_espaciamientos_multiplos_de_25_mm(self):
+        for As in (5.0, 15.0, 30.0, 50.0):
+            r = self._r(As_sup=As, As_inf=As)
+            for s in (r["s_conf_m"] * 1000.0, r["s_resto_m"] * 1000.0):
+                self.assertAlmostEqual(s / 25.0, round(s / 25.0), places=9,
+                                       msg=f"As={As} s={s}")
+
+    def test_sin_acero_no_hay_cortante_de_capacidad(self):
+        r = self._r(As_sup=0.0, As_inf=0.0, Vg_kN=0.0)
+        self.assertEqual(r["V_cap"], 0.0)
+        self.assertEqual(r["Ve"], 0.0)
+
+    def test_concreto_mas_resistente_aporta_mas_vc(self):
+        flojo = self._r(fc=21.0, As_sup=2.0, As_inf=2.0, Vg_kN=200.0)
+        duro = self._r(fc=35.0, As_sup=2.0, As_inf=2.0, Vg_kN=200.0)
+        self.assertGreater(duro["Vc"], flojo["Vc"])
