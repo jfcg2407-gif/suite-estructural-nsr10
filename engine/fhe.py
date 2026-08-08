@@ -213,6 +213,14 @@ def periodo_aproximado(sistema: str, hn: float) -> float:
     en un edificio de muros de 30 m y un 44 % a 60 m. Por debajo de ~15 m los
     dos períodos caen en la meseta y el error no se ve — por eso pasó
     desapercibido. Lo fija tests/test_fhe.py::TestPeriodoAproximado.
+
+    La aplicación privada ya había fallado sobre esto (auditoría 2026-07-05,
+    AUD/eng-sismico-14 AUD-02) y allá la función se BORRÓ por código muerto. El
+    bug sobrevivió en ESTE repositorio precisamente porque nadie la llama: el
+    espejo público se quedó con la copia mala un mes más. Acá se conserva como
+    envoltura fina sobre la fuente única, igual que `zapatas._as_flexion` sobre
+    `flexion.as_flexion` — lo que no se admite es una segunda implementación,
+    no una segunda firma.
     """
     from engine.nsr10_data import coef_periodo
     Ct, alfa = coef_periodo(sistema)
