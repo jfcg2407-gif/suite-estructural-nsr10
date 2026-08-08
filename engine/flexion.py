@@ -23,30 +23,97 @@ import math
 
 PHI_FLEX = 0.9
 PHI_CORTE = 0.75
-ITERACIONES = 4      # con 4 vueltas el bloque 'a' ya convergió a <0.01 cm²
+ITERACIONES = 12     # ahora convergen a la vez el bloque 'a' y el φ
+
+ES_ACERO = 2.04e6    # módulo del acero (kg/cm²) — C.8.5.2
+ECU = 0.003          # deformación última del concreto — C.10.2.3
+EPS_T_MIN = 0.004    # C.10.3.5: εt mínimo en elementos a flexión
+EPS_T_TC = 0.005     # C.9.3.2: por encima, controlada por tracción → φ = 0.90
+
+
+def phi_flexion(eps_t: float, fy: float) -> float:
+    """φ de flexión por deformación del acero extremo — NSR-10 C.9.3.2.
+
+    0.65 (controlada por compresión, εt ≤ εy) → 0.90 (controlada por tracción,
+    εt ≥ 0.005), con transición LINEAL en medio.
+    """
+    ey = fy / ES_ACERO
+    if eps_t >= EPS_T_TC:
+        return 0.90
+    if eps_t <= ey:
+        return 0.65
+    return 0.65 + (eps_t - ey) * 0.25 / (EPS_T_TC - ey)
 
 
 def as_flexion(Mu_Tnm: float, b_cm: float, d_cm: float, fc: float, fy: float,
-               phi: float = PHI_FLEX, iteraciones: int = ITERACIONES) -> float:
+               phi: float | None = None, iteraciones: int = ITERACIONES,
+               detalle: bool = False):
     """As [cm²] por flexión, iterando el bloque de compresión.
 
         As = Mu·10⁵ / (φ·fy·(d − a/2))      con  a = As·fy/(0.85·f'c·b)
 
     Se arranca con a = d/5 y se itera: cada vuelta usa el 'a' de la anterior.
-    Es el método de las hojas de cálculo de obra y converge en 3–4 vueltas.
+    Es el método de las hojas de cálculo de obra.
+
+    ⚠ φ ya NO es 0.90 fijo. Con `phi=None` (lo normal) se calcula
+    εt = 0.003·(d−c)/c con c = a/β₁ y se aplica la transición de C.9.3.2,
+    convergiendo φ y el bloque a la vez. Pasar un número lo fuerza, que sirve
+    para reproducir una hoja que trabajó con φ constante.
+
+    El φ fijo subestimaba el acero en toda sección que no estuviera controlada
+    por tracción, y este motor lo comparten zapatas, muro de contención y
+    cabezal de pilotes — los tres a la vez. Las cinco secciones calibradas
+    contra hojas reales no se mueven: todas dan εt entre 0.016 y 0.069, muy por
+    encima del 0.005, así que su φ ya era 0.90.
+
+    φ nunca baja del valor en εt = 0.004: por debajo la sección NO está
+    permitida (C.10.3.5) y seguir bajando φ solo realimenta el bucle —más acero
+    → menos εt → menos φ— y escupe un As que la sección no puede desarrollar.
 
     Devuelve 0.0 si el momento o el canto útil no son positivos — un voladizo
     sin momento no necesita acero por flexión, lo cubre el mínimo.
+    `detalle=True` devuelve {As_cm2, phi, eps_t, rho, avisos, permitida}.
     """
     Mu = abs(Mu_Tnm)
     if Mu <= 0 or d_cm <= 0 or b_cm <= 0:
-        return 0.0
-    a = d_cm / 5.0
-    As = 0.0
+        return ({"As_cm2": 0.0, "phi": PHI_FLEX, "eps_t": None, "rho": 0.0,
+                 "avisos": [], "permitida": True} if detalle else 0.0)
+
+    b1 = beta1(fc)
+    fijo = phi is not None
+    phi_piso = phi_flexion(EPS_T_MIN, fy)
+    ph = float(phi) if fijo else PHI_FLEX
+    a, As, eps_t = d_cm / 5.0, 0.0, EPS_T_TC
     for _ in range(iteraciones):
-        As = Mu * 1e5 / (phi * fy * (d_cm - a / 2.0))
+        previo = As
+        As = Mu * 1e5 / (ph * fy * (d_cm - a / 2.0))
         a = As * fy / (0.85 * fc * b_cm)
-    return As
+        c = a / b1
+        eps_t = ECU * (d_cm - c) / c if c > 1e-9 else EPS_T_TC
+        if not fijo:
+            ph = max(phi_flexion(eps_t, fy), phi_piso)
+        # Se sale cuando converge el ACERO, no cuando converge φ. Cortar por φ
+        # deja el bloque 'a' en su valor de arranque (d/5) en cuanto φ se queda
+        # quieto —que es SIEMPRE en sección controlada por tracción, porque
+        # arranca y termina en 0.90— y el As sale un 3.5-7.5 % alto.
+        if abs(As - previo) < 1e-6:
+            break
+
+    if not detalle:
+        return As
+
+    avisos = []
+    if eps_t < EPS_T_MIN:
+        avisos.append(
+            f"εt = {eps_t:.4f} < 0.004: la sección NO está permitida por "
+            f"C.10.3.5 — subir el peralte, ensanchar o ir a doble armadura.")
+    elif eps_t < EPS_T_TC:
+        avisos.append(
+            f"εt = {eps_t:.4f}: sección en TRANSICIÓN → φ = {ph:.3f} (no 0.90). "
+            f"El acero ya sale con ese φ.")
+    return {"As_cm2": As, "phi": round(ph, 3), "eps_t": round(eps_t, 5),
+            "rho": round(As / (b_cm * d_cm), 5), "avisos": avisos,
+            "permitida": eps_t >= EPS_T_MIN}
 
 
 def vc_unidireccional(b_cm: float, d_cm: float, fc: float) -> float:

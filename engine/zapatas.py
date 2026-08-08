@@ -57,7 +57,7 @@ def _as_flexion(Mu_Tnm: float, b_cm: float, d_cm: float,
     """As [cm²] por flexión. Wrapper fino sobre engine.flexion.as_flexion
     (fórmula ÚNICA del repo); acá se conserva el redondeo a 2 decimales que
     esperan las pruebas de regresión contra la hoja de Jorge."""
-    return round(flexion.as_flexion(Mu_Tnm, b_cm, d_cm, fc, fy, phi=PHI_FLEX), 2)
+    return round(flexion.as_flexion(Mu_Tnm, b_cm, d_cm, fc, fy), 2)
 
 
 def _vc_uni(b_cm: float, d_cm: float, fc: float) -> float:

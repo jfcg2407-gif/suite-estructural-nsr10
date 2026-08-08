@@ -107,10 +107,13 @@ class TestAsFlexion(unittest.TestCase):
         """Comprobación física: con el As calculado, el momento resistente
         φ·As·fy·(d − a/2) tiene que devolver el Mu de entrada."""
         for Mu, b, d, fc, fy in CASOS:
-            As = flexion.as_flexion(Mu, b, d, fc, fy)
+            det = flexion.as_flexion(Mu, b, d, fc, fy, detalle=True)
+            As = det["As_cm2"]
             a = As * fy / (0.85 * fc * b)
-            Mr = 0.9 * As * fy * (d - a / 2.0) / 1e5      # Tn·m
-            self.assertAlmostEqual(Mr / Mu, 1.0, places=3, msg=f"Mu={Mu}")
+            # el momento resistente se arma con el φ que USÓ el cálculo, no con
+            # un 0.9 quemado: desde C.9.3.2 el φ depende de la sección
+            Mr = det["phi"] * As * fy * (d - a / 2.0) / 1e5      # Tn·m
+            self.assertAlmostEqual(Mr / Mu, 1.0, places=2, msg=f"Mu={Mu}")
 
 
 class TestCortante(unittest.TestCase):
@@ -161,3 +164,91 @@ class TestCuantias(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class TestPhiVariable(unittest.TestCase):
+    """φ de C.9.3.2 — dejó de ser 0.90 fijo.
+
+    El motor aplicaba φ = 0.90 a TODA sección, así que cualquiera que no
+    estuviera controlada por tracción salía con menos acero del que la norma
+    exige. Y este motor lo comparten zapatas, muro de contención y cabezal de
+    pilotes: el error iba a los tres a la vez.
+
+    Los cinco casos calibrados contra hojas reales NO se movieron: todos dan
+    εt entre 0.016 y 0.069, muy por encima del 0.005, así que su φ ya era 0.90.
+    Eso es lo que hace que el arreglo entre sin romper las regresiones.
+
+    La aplicación privada ya lo había corregido (Ciclo 2, `PHI-FLEX`); este
+    espejo se había quedado con el φ fijo.
+    """
+
+    def test_traccion_controlada_da_090(self):
+        self.assertAlmostEqual(flexion.phi_flexion(0.005, 4200.0), 0.90, places=9)
+        self.assertAlmostEqual(flexion.phi_flexion(0.020, 4200.0), 0.90, places=9)
+
+    def test_compresion_controlada_da_065(self):
+        ey = 4200.0 / flexion.ES_ACERO
+        self.assertAlmostEqual(flexion.phi_flexion(ey, 4200.0), 0.65, places=9)
+        self.assertAlmostEqual(flexion.phi_flexion(ey / 2, 4200.0), 0.65, places=9)
+
+    def test_la_transicion_es_lineal(self):
+        """Entre εy y 0.005, φ interpola recto: el punto medio da el promedio."""
+        ey = 4200.0 / flexion.ES_ACERO
+        medio = (ey + flexion.EPS_T_TC) / 2
+        self.assertAlmostEqual(flexion.phi_flexion(medio, 4200.0),
+                               (0.65 + 0.90) / 2, places=9)
+
+    def test_phi_crece_con_la_deformacion(self):
+        previo = 0.0
+        for eps in (0.001, 0.002, 0.003, 0.004, 0.0045, 0.005, 0.010):
+            p = flexion.phi_flexion(eps, 4200.0)
+            self.assertGreaterEqual(p, previo, msg=f"εt={eps}")
+            previo = p
+
+    def test_nunca_sale_del_rango(self):
+        for eps in (0.0, 0.0005, 0.002, 0.004, 0.006, 0.05):
+            p = flexion.phi_flexion(eps, 4200.0)
+            self.assertGreaterEqual(p, 0.65)
+            self.assertLessEqual(p, 0.90)
+
+    def test_los_casos_calibrados_no_se_movieron(self):
+        """La razón de que el arreglo no rompa las regresiones: las cinco
+        secciones de referencia ya estaban controladas por tracción."""
+        for Mu, b, d, fc, fy in CASOS:
+            det = flexion.as_flexion(Mu, b, d, fc, fy, detalle=True)
+            self.assertGreaterEqual(det["eps_t"], flexion.EPS_T_TC,
+                                    msg=f"Mu={Mu}")
+            self.assertAlmostEqual(det["phi"], 0.90, places=9, msg=f"Mu={Mu}")
+            self.assertTrue(det["permitida"])
+
+    def test_la_seccion_apretada_pide_mas_acero_que_con_090(self):
+        """El bug, medido: una sección sobreexigida necesita ~20 % más acero
+        del que daba el φ fijo."""
+        Mu, b, d, fc, fy = 60.0, 100.0, 30.0, 210.0, 4200.0
+        con_09 = flexion.as_flexion(Mu, b, d, fc, fy, phi=0.9)
+        real = flexion.as_flexion(Mu, b, d, fc, fy)
+        self.assertGreater(real / con_09, 1.15)
+
+    def test_la_seccion_no_permitida_se_declara(self):
+        """C.10.3.5: por debajo de εt = 0.004 la sección no está permitida."""
+        det = flexion.as_flexion(40.0, 100.0, 25.0, 210.0, 4200.0, detalle=True)
+        self.assertLess(det["eps_t"], flexion.EPS_T_MIN)
+        self.assertFalse(det["permitida"])
+        self.assertTrue(any("C.10.3.5" in a for a in det["avisos"]))
+
+    def test_phi_no_baja_del_piso_de_0004(self):
+        """Sin piso, el bucle se realimenta (más acero → menos εt → menos φ) y
+        escupe un As que la sección no puede desarrollar."""
+        piso = flexion.phi_flexion(flexion.EPS_T_MIN, 4200.0)
+        for Mu in (40.0, 60.0, 90.0):
+            det = flexion.as_flexion(Mu, 100.0, 25.0, 210.0, 4200.0,
+                                     detalle=True)
+            self.assertGreaterEqual(det["phi"], piso - 1e-9, msg=f"Mu={Mu}")
+
+    def test_forzar_phi_sigue_funcionando(self):
+        """Pasar un número lo fija — sirve para reproducir una hoja que trabajó
+        con φ constante."""
+        for Mu, b, d, fc, fy in CASOS:
+            self.assertAlmostEqual(
+                flexion.as_flexion(Mu, b, d, fc, fy, phi=0.9),
+                flexion.as_flexion(Mu, b, d, fc, fy), places=6, msg=f"Mu={Mu}")

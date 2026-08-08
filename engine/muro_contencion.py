@@ -317,7 +317,7 @@ def _as_flexion(Mu_Tnm_m: float, d_cm: float, fc: float, fy: float,
     """As [cm²/m] en una franja de 1 m. Wrapper fino sobre
     engine.flexion.as_flexion (fórmula ÚNICA del repo); acá cambia el orden de
     los argumentos porque en muro el ancho es siempre 1 m."""
-    return flexion.as_flexion(Mu_Tnm_m, b_cm, d_cm, fc, fy, phi=PHI_FLEX)
+    return flexion.as_flexion(Mu_Tnm_m, b_cm, d_cm, fc, fy)
 
 
 def _vc(d_cm: float, fc: float, b_cm: float = 100.0) -> float:
