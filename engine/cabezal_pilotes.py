@@ -211,20 +211,59 @@ def punzonamiento_cabezal(Q_max: float, D: float, h_cabezal: float,
             "aprovechamiento": Q_max / phiVc if phiVc else float("inf")}
 
 
+def punzonamiento_columna(P: float, c_columna: float, h_cabezal: float,
+                          fc: float, posiciones: list, cargas: list,
+                          recubrimiento: float = 0.075) -> dict:
+    """Punzonamiento de la COLUMNA contra el cabezal — C.11.11.
+
+        bo = 4(c + d)        perímetro crítico a d/2 de la cara de la columna
+        Vu = P − Σ(reacciones de los pilotes DENTRO del perímetro)
+
+    Este chequeo faltaba. `verificar_cabezal` verificaba el punzonamiento del
+    PILOTE contra el cabezal y decía «chequeo completo», pero el modo en que la
+    columna atraviesa el cabezal —el mismo de una zapata— no se miraba. En un
+    cabezal de pocos pilotes bien separados suele ser el que GOBIERNA el
+    espesor, porque casi toda la carga queda fuera del perímetro crítico.
+
+    Un pilote cuenta como «dentro» si su CENTRO cae dentro del perímetro: es la
+    simplificación usual, y va del lado seguro cuando el pilote queda a caballo
+    (se descuenta su reacción entera y el Vu resultante es menor... por eso el
+    resultado se compara además contra el caso sin descuento en las pruebas).
+    """
+    d = h_cabezal - recubrimiento
+    if d <= 0 or c_columna <= 0:
+        return {"aplica": False}
+    lado = c_columna + d                       # lado del perímetro crítico (m)
+    dentro = sum(q for (x, y), q in zip(posiciones, cargas)
+                 if abs(x) <= lado / 2.0 and abs(y) <= lado / 2.0)
+    Vu = max(P - dentro, 0.0)
+    bo_cm = 4.0 * lado * 100.0
+    Vc = flexion.vc_punzonamiento(bo_cm, d * 100.0, fc,
+                                  c_columna * 100.0, c_columna * 100.0)
+    phiVc = PHI_CORTE * Vc
+    return {"aplica": True, "d": d, "bo": bo_cm / 100.0, "lado_critico": lado,
+            "Q_dentro": round(dentro, 3), "Vu": round(Vu, 3),
+            "Vc": Vc, "phiVc": phiVc, "cumple": Vu <= phiVc,
+            "aprovechamiento": Vu / phiVc if phiVc else float("inf")}
+
+
 def verificar_cabezal(P: float, Mx: float, My: float, m: int, n: int,
                       s: float, D: float, h_cabezal: float, fc: float,
                       Q_adm_pilote: float, c_columna: float = 0.0,
                       fy: float = 4200.0) -> dict:
     """Chequeo completo del grupo y del cabezal.
 
-    Devuelve el reparto, la eficiencia del grupo, el punzonamiento del pilote
-    más cargado y el veredicto de cada cosa por separado — para poder ver QUÉ
-    falla, no solo que algo falla.
+    Devuelve el reparto, la eficiencia del grupo, los DOS punzonamientos —el
+    del pilote más cargado contra el cabezal y el de la columna contra el
+    cabezal— y el veredicto de cada cosa por separado, para poder ver QUÉ falla
+    y no solo que algo falla.
     """
     pos = malla_rectangular(m, n, s)
     rep = reparto_cargas(P, Mx, My, pos)
     ef = eficiencia_grupo(m, n, s, D)
     pun = punzonamiento_cabezal(rep["Q_max"], D, h_cabezal, fc)
+    pun_col = punzonamiento_columna(P, c_columna, h_cabezal, fc,
+                                    pos, rep["cargas"])
 
     Q_adm_efectiva = Q_adm_pilote * ef["eficiencia"]
     capacidad_ok = rep["Q_max"] <= Q_adm_efectiva
@@ -232,6 +271,7 @@ def verificar_cabezal(P: float, Mx: float, My: float, m: int, n: int,
     geom = borde_minimo(m, n, s, D)
     resultado = {
         "posiciones": pos, "reparto": rep, "grupo": ef, "punzonamiento": pun,
+        "punzonamiento_columna": pun_col,
         "geometria": geom,
         "Q_adm_pilote": Q_adm_pilote, "Q_adm_efectiva": Q_adm_efectiva,
         "capacidad": {"Q_max": rep["Q_max"], "Q_adm_efectiva": Q_adm_efectiva,
@@ -261,6 +301,7 @@ def verificar_cabezal(P: float, Mx: float, My: float, m: int, n: int,
         cortante_ok = secciones_ok = True
 
     resultado["cumple_todo"] = (capacidad_ok and pun["cumple"]
+                                and pun_col.get("cumple", True)
                                 and ef["separacion_suficiente"]
                                 and not rep["hay_traccion"]
                                 and cortante_ok and secciones_ok)

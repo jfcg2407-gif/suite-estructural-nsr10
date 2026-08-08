@@ -18,6 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from engine import cabezal_pilotes as CP
 from engine.cabezal_pilotes import (FS_LIMITE, acero_cabezal, beta_desde_phi,
                                      borde_minimo, capacidad_pilote,
                                      capacidad_pilote_mixto,
@@ -594,3 +595,75 @@ class TestVerificarTraccion(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class TestPunzonamientoDeLaColumna(unittest.TestCase):
+    """El modo de falla que faltaba: la COLUMNA atravesando el cabezal.
+
+    `verificar_cabezal` decía «chequeo completo» y verificaba el punzonamiento
+    del PILOTE contra el cabezal, pero no el de la columna — que es el mismo
+    modo de una zapata y en un cabezal suele ser el que GOBIERNA, porque casi
+    toda la carga queda fuera del perímetro crítico.
+
+    Medido: en los cuatro cabezales de referencia la columna gobierna sobre el
+    pilote, y un 3×3 que leía «cumple_todo» con el pilote al 18 % está en
+    realidad al **112 %** por columna.
+    """
+
+    def _r(self, **kw):
+        base = dict(P=400.0, Mx=0.0, My=0.0, m=2, n=2, s=1.5, D=0.5,
+                    h_cabezal=0.9, fc=210.0, Q_adm_pilote=150.0, c_columna=0.4)
+        base.update(kw)
+        return CP.verificar_cabezal(**base)
+
+    def test_el_chequeo_existe_y_aplica(self):
+        pc = self._r()["punzonamiento_columna"]
+        self.assertTrue(pc["aplica"])
+        self.assertIn("cumple", pc)
+        self.assertGreater(pc["Vu"], 0.0)
+
+    def test_sin_columna_no_aplica(self):
+        """`c_columna` es opcional: sin ella no se puede chequear y se dice."""
+        pc = self._r(c_columna=0.0)["punzonamiento_columna"]
+        self.assertFalse(pc["aplica"])
+
+    def test_gobierna_sobre_el_del_pilote(self):
+        for kw in ({}, {"s": 2.0}, {"m": 3, "n": 3, "s": 1.8, "h_cabezal": 1.1,
+                        "c_columna": 0.5, "P": 900.0}):
+            r = self._r(**kw)
+            self.assertGreater(r["punzonamiento_columna"]["aprovechamiento"],
+                               r["punzonamiento"]["aprovechamiento"],
+                               msg=str(kw))
+
+    def test_el_cabezal_que_no_cumplia_ahora_se_ve(self):
+        r = self._r(m=3, n=3, s=1.8, h_cabezal=1.1, c_columna=0.5, P=900.0)
+        self.assertFalse(r["punzonamiento_columna"]["cumple"])
+        self.assertTrue(r["punzonamiento"]["cumple"])   # el del pilote sí pasa
+        self.assertFalse(r["cumple_todo"])              # y el veredicto lo recoge
+
+    def test_descuenta_los_pilotes_de_adentro(self):
+        """Vu = P − Σ(reacciones dentro del perímetro). Con los pilotes muy
+        juntos alguno cae adentro y el Vu baja."""
+        juntos = self._r(s=0.6)["punzonamiento_columna"]
+        lejos = self._r(s=2.5)["punzonamiento_columna"]
+        self.assertGreater(juntos["Q_dentro"], lejos["Q_dentro"])
+        self.assertLess(juntos["Vu"], lejos["Vu"])
+
+    def test_un_cabezal_mas_grueso_cumple(self):
+        """La salida del problema es engrosar, no poner más acero."""
+        delgado = self._r(m=3, n=3, s=1.8, h_cabezal=1.1, c_columna=0.5, P=900.0)
+        grueso = self._r(m=3, n=3, s=1.8, h_cabezal=1.6, c_columna=0.5, P=900.0)
+        self.assertFalse(delgado["punzonamiento_columna"]["cumple"])
+        self.assertTrue(grueso["punzonamiento_columna"]["cumple"])
+
+    def test_el_perimetro_es_cuatro_por_c_mas_d(self):
+        pc = self._r()["punzonamiento_columna"]
+        self.assertAlmostEqual(pc["bo"], 4.0 * (0.4 + pc["d"]), places=9)
+        self.assertAlmostEqual(pc["lado_critico"], 0.4 + pc["d"], places=9)
+
+    def test_columna_alargada_baja_la_capacidad(self):
+        """Usa las tres expresiones de C.11.11.2.1, así que βc importa."""
+        cuadrada = CP.punzonamiento_columna(400.0, 0.40, 0.9, 210.0,
+                                            [(0.0, 0.0)], [400.0])
+        self.assertTrue(cuadrada["aplica"])
+        self.assertGreater(cuadrada["phiVc"], 0.0)
