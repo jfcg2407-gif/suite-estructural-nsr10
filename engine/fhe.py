@@ -199,9 +199,21 @@ def espectro_nsr10(SMS: float, SM1: float, T0: float, Ts: float,
 
 
 def periodo_aproximado(sistema: str, hn: float) -> float:
-    """Período aproximado NSR-10 A.4.2.1: Ta = Ct * hn^x"""
-    from engine.nsr10_data import COEF_PERIODO
-    for key, (Ct, x) in COEF_PERIODO.items():
-        if key.lower() in sistema.lower():
-            return Ct * (hn ** x)
-    return 0.047 * (hn ** 0.9)   # default: concreto
+    """Período aproximado NSR-10 A.4.2.1: Ta = Ct · hn^α (Tabla A.4.2-1).
+
+    El (Ct, α) lo resuelve `nsr10_data.coef_periodo`, que es la ÚNICA fuente.
+    Esto ANTES buscaba la clave de COEF_PERIODO como subcadena del nombre del
+    sistema, y esa copia se había desviado: la clave está en plural («Muros de
+    concreto») y los sistemas de la suite se llaman en singular, así que «Muro
+    de concreto», «Dual» y «Combinado» no emparejaban con NINGUNA clave y caían
+    al default de pórtico (0.047, 0.9) en vez del de muros (0.049, 0.75).
+
+    Iba en contra de la seguridad: el período salía ~60 % más largo, caía en la
+    rama descendente del espectro y el cortante sísmico quedaba corto un 32 %
+    en un edificio de muros de 30 m y un 44 % a 60 m. Por debajo de ~15 m los
+    dos períodos caen en la meseta y el error no se ve — por eso pasó
+    desapercibido. Lo fija tests/test_fhe.py::TestPeriodoAproximado.
+    """
+    from engine.nsr10_data import coef_periodo
+    Ct, alfa = coef_periodo(sistema)
+    return Ct * (hn ** alfa)

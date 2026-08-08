@@ -22,6 +22,7 @@ from __future__ import annotations
 import math
 import re
 
+from engine import flexion
 from engine.despiece import BARRAS, NUM_BARRA, proponer_barras
 
 COMBO_NSR10 = (1.2, 1.6)
@@ -46,17 +47,10 @@ def presion_neta(sigma_t: float, hf: float, gamma_m: float,
 
 def _as_flexion(Mu_Tnm: float, b_cm: float, d_cm: float,
                 fc: float, fy: float) -> float:
-    """As [cm²] por flexión, iterando el bloque 'a' (4 vueltas, como la hoja).
-    As = Mu·10⁵ / (φ·fy·(d−a/2)) · a = As·fy/(0.85·f'c·b)."""
-    Mu = abs(Mu_Tnm)
-    if Mu <= 0 or d_cm <= 0:
-        return 0.0
-    a = d_cm / 5
-    As = 0.0
-    for _ in range(4):
-        As = Mu * 1e5 / (PHI_FLEX * fy * (d_cm - a / 2))
-        a = As * fy / (0.85 * fc * b_cm)
-    return round(As, 2)
+    """As [cm²] por flexión. Wrapper fino sobre engine.flexion.as_flexion
+    (fórmula ÚNICA del repo); acá se conserva el redondeo a 2 decimales que
+    esperan las pruebas de regresión contra la hoja de Jorge."""
+    return round(flexion.as_flexion(Mu_Tnm, b_cm, d_cm, fc, fy, phi=PHI_FLEX), 2)
 
 
 def _vc_uni(b_cm: float, d_cm: float, fc: float) -> float:

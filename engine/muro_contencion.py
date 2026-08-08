@@ -1,0 +1,743 @@
+"""
+Muro de contención en VOLADIZO — estabilidad externa y presiones de contacto.
+
+Hermano de `zapatas.py`: mismo tipo de problema (algo apoyado en suelo que no
+puede volcarse, deslizarse ni exceder la capacidad portante), pero con empuje
+horizontal de tierras en lugar de carga vertical de columna.
+
+FLUJO
+    1. Coeficientes de empuje Ka y Kp (Rankine, relleno horizontal)
+    2. Empuje activo del relleno + el de la sobrecarga
+    3. Pesos del muro y del relleno sobre el talón, con sus brazos
+    4. Chequeos: volcamiento, deslizamiento, y presiones en la base
+
+CRITERIOS Y DE DÓNDE SALEN
+    FS volcamiento    ≥ 2.0   práctica corriente (H.4.6 exige ≥ 1.5 en sismo)
+    FS deslizamiento  ≥ 1.5   ídem
+    σmáx ≤ σadm              capacidad admisible del estudio de suelos
+
+    El empuje pasivo de la punta se puede despreciar (`usar_pasivo=False`, por
+    defecto) porque ese suelo se puede excavar después y nadie se entera. Es la
+    hipótesis conservadora y es la que se recomienda.
+
+VALIDACIÓN
+    Contra un banco de calibración armado sobre hojas de cálculo profesionales
+    de terceros. Ese banco NO está en este repositorio (vive en un proyecto
+    privado): los valores que importan quedaron INLINE en
+    tests/test_muro_contencion.py, para que la batería corra sola.
+
+    OJO con las hojas de terceros: varias usan un Ka que NO sale de Rankine con
+    su propio φ (una hoja de gaviones declara φ=25° y usa Ka=0.51 cuando
+    Rankine da 0.406). Por eso `empuje_activo` acepta `ka` explícito: para
+    comparar contra esas hojas hay que pasarles SU Ka, no recalcularlo.
+
+UNIDADES (las de obra): longitudes en m, γ en Tn/m³, fuerzas en Tn/m de muro,
+momentos en Tn·m/m, presiones y cohesión en Tn/m².
+
+Módulo PURO.
+"""
+from __future__ import annotations
+
+import math
+
+from engine import estabilidad_global, flexion
+from engine.despiece import BARRAS, NUM_BARRA
+
+GAMMA_CONCRETO = 2.4        # Tn/m³
+FS_VOLCAMIENTO_MIN = 2.0
+FS_DESLIZAMIENTO_MIN = 1.5
+
+# Mayoración del empuje de tierras (B.2.4.2). Se deja parametrizado porque
+# algunas hojas de referencia trabajan con otros combos.
+FACTOR_EMPUJE = 1.6
+FACTOR_MUERTA = 1.2
+
+PHI_FLEX = 0.9
+PHI_CORTE = 0.75
+
+# Cuantías mínimas
+RHO_MIN_VERTICAL = 0.0012    # muros, refuerzo vertical (C.14.3)
+RHO_MIN_HORIZONTAL = 0.0020  # muros, refuerzo horizontal (C.14.3)
+RHO_TEMP = 0.0018            # retracción/temperatura en la zapata (C.7.12)
+
+RECUBRIMIENTO_CM = 7.5       # contra suelo
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# EMPUJES
+# ══════════════════════════════════════════════════════════════════════════════
+
+def ka_rankine(phi_grados: float) -> float:
+    """Ka = tan²(45 − φ/2). Rankine, relleno horizontal, muro liso y vertical."""
+    if not 0 < phi_grados < 90:
+        raise ValueError(f"φ fuera de rango: {phi_grados}")
+    return math.tan(math.radians(45.0 - phi_grados / 2.0)) ** 2
+
+
+def kp_rankine(phi_grados: float) -> float:
+    """Kp = tan²(45 + φ/2). Es el recíproco exacto de Ka."""
+    if not 0 < phi_grados < 90:
+        raise ValueError(f"φ fuera de rango: {phi_grados}")
+    return math.tan(math.radians(45.0 + phi_grados / 2.0)) ** 2
+
+
+def empuje_activo(H: float, gamma: float, phi_grados: float = 0.0,
+                  q: float = 0.0, ka: float | None = None) -> dict:
+    """Empuje activo total sobre una pantalla de altura H.
+
+    Dos componentes, cada una con su brazo:
+        relleno     Ea = ½·Ka·γ·H²        actúa a H/3 de la base (triangular)
+        sobrecarga  Eq = Ka·q·H           actúa a H/2 (rectangular)
+
+    Args:
+        H:           altura sobre la que actúa el empuje [m]
+        gamma:       peso específico del relleno [Tn/m³]
+        phi_grados:  ángulo de fricción interna; se ignora si se pasa `ka`
+        q:           sobrecarga uniforme sobre el relleno [Tn/m²]
+        ka:          coeficiente explícito. Úsalo para reproducir hojas cuyo Ka
+                     no sale de Rankine; si es None se calcula desde φ.
+    """
+    if H <= 0:
+        raise ValueError("H debe ser > 0")
+    k = ka_rankine(phi_grados) if ka is None else ka
+
+    Ea = 0.5 * k * gamma * H * H
+    Eq = k * q * H
+    E = Ea + Eq
+    # Brazo del conjunto: media ponderada de los brazos de cada componente.
+    brazo = ((Ea * H / 3.0 + Eq * H / 2.0) / E) if E else 0.0
+
+    return {"ka": k, "Ea": Ea, "Eq": Eq, "E": E, "brazo": brazo,
+            "M_volcador": E * brazo}
+
+
+def empuje_pasivo(D: float, gamma: float, phi_grados: float,
+                  c: float = 0.0) -> dict:
+    """Empuje pasivo delante de la punta, sobre la profundidad de empotramiento D.
+
+        Ep = ½·Kp·γ·D²  +  2·c·√Kp·D
+
+    El segundo término es el aporte de la cohesión. Se devuelve aparte porque
+    muchos diseñadores lo desprecian: la cohesión de un relleno superficial no
+    es confiable en el tiempo.
+    """
+    if D < 0:
+        raise ValueError("D no puede ser negativo")
+    kp = kp_rankine(phi_grados)
+    Ep_friccion = 0.5 * kp * gamma * D * D
+    Ep_cohesion = 2.0 * c * math.sqrt(kp) * D
+    return {"kp": kp, "Ep_friccion": Ep_friccion, "Ep_cohesion": Ep_cohesion,
+            "Ep": Ep_friccion + Ep_cohesion, "brazo": D / 3.0}
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# GEOMETRÍA Y PESOS
+# ══════════════════════════════════════════════════════════════════════════════
+
+def pesos_muro(H: float, t_zapata: float, L_base: float, a_punta: float,
+               t_pantalla: float, gamma_relleno: float,
+               gamma_concreto: float = GAMMA_CONCRETO,
+               q: float = 0.0) -> dict:
+    """Pesos estabilizadores y sus momentos respecto de la PUNTA (x=0).
+
+    Se divide en tres piezas, cada una con su centroide medido desde la punta:
+        zapata     todo el ancho L_base
+        pantalla   rectángulo de espesor t_pantalla, arranca en a_punta
+        relleno    lo que queda sobre el talón, hasta la altura libre
+
+    Args:
+        H:           altura TOTAL del muro (pantalla + zapata) [m]
+        t_zapata:    espesor de la zapata [m]
+        L_base:      ancho total de la base [m]
+        a_punta:     longitud de la punta, del borde al inicio de la pantalla [m]
+        t_pantalla:  espesor medio de la pantalla [m]
+        q:           sobrecarga sobre el talón [Tn/m²]
+    """
+    h_pantalla = H - t_zapata
+    if h_pantalla <= 0:
+        raise ValueError("t_zapata no puede ser mayor o igual que H")
+    L_talon = L_base - a_punta - t_pantalla
+    if L_talon < 0:
+        raise ValueError("la punta y la pantalla no caben en L_base")
+
+    piezas = [
+        ("zapata",   L_base * t_zapata * gamma_concreto,     L_base / 2.0),
+        ("pantalla", t_pantalla * h_pantalla * gamma_concreto,
+                     a_punta + t_pantalla / 2.0),
+        ("relleno",  L_talon * h_pantalla * gamma_relleno,
+                     a_punta + t_pantalla + L_talon / 2.0),
+    ]
+    if q > 0 and L_talon > 0:
+        piezas.append(("sobrecarga", q * L_talon,
+                       a_punta + t_pantalla + L_talon / 2.0))
+
+    detalle = [{"pieza": n, "W": w, "brazo": b, "M": w * b} for n, w, b in piezas]
+    W = sum(d["W"] for d in detalle)
+    M = sum(d["M"] for d in detalle)
+    return {"W": W, "M_estabilizador": M, "x_resultante": (M / W if W else 0.0),
+            "L_talon": L_talon, "h_pantalla": h_pantalla, "detalle": detalle}
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# CHEQUEOS
+# ══════════════════════════════════════════════════════════════════════════════
+
+def presiones_base(W: float, M_neto: float, L_base: float) -> dict:
+    """Presiones en los extremos de la base, con la resultante a x = M_neto/W.
+
+        e = L/2 − x                        excentricidad respecto del centro
+        e ≤ L/6  →  σ = W/L · (1 ± 6e/L)   toda la base comprimida
+        e > L/6  →  σmáx = 2W/(3·x)        se despega: distribución triangular
+
+    Que se despegue no es automáticamente un error, pero es una bandera: la
+    práctica corriente pide la resultante dentro del tercio central.
+    """
+    if L_base <= 0 or W <= 0:
+        raise ValueError("L_base y W deben ser > 0")
+    x = M_neto / W
+    e = L_base / 2.0 - x
+    dentro_tercio = abs(e) <= L_base / 6.0
+
+    if dentro_tercio:
+        sigma_max = W / L_base * (1.0 + 6.0 * abs(e) / L_base)
+        sigma_min = W / L_base * (1.0 - 6.0 * abs(e) / L_base)
+    else:
+        sigma_max = 2.0 * W / (3.0 * x) if x > 0 else float("inf")
+        sigma_min = 0.0
+
+    return {"x_resultante": x, "excentricidad": e,
+            "dentro_tercio_central": dentro_tercio,
+            "sigma_max": sigma_max, "sigma_min": sigma_min}
+
+
+def verificar(H: float, t_zapata: float, L_base: float, a_punta: float,
+              t_pantalla: float, gamma_relleno: float, phi_grados: float,
+              sigma_adm: float, mu_friccion: float,
+              q: float = 0.0, D_empotramiento: float = 0.0,
+              cohesion: float = 0.0, usar_pasivo: bool = False,
+              gamma_concreto: float = GAMMA_CONCRETO,
+              ka: float | None = None) -> dict:
+    """Estabilidad externa completa del muro en voladizo.
+
+    Devuelve los tres chequeos con su factor y su veredicto, más el detalle de
+    empujes y pesos para poder rastrear de dónde salió cada número.
+
+    Args:
+        mu_friccion:      coeficiente de fricción base-suelo (típico tan(φ) o 0.5)
+        D_empotramiento:  profundidad de la punta bajo el terreno [m]
+        usar_pasivo:      si False (recomendado) el empuje pasivo NO estabiliza
+        ka:               Ka explícito, para reproducir hojas que no usan Rankine
+    """
+    act = empuje_activo(H, gamma_relleno, phi_grados, q=q, ka=ka)
+    pes = pesos_muro(H, t_zapata, L_base, a_punta, t_pantalla,
+                     gamma_relleno, gamma_concreto, q=q)
+
+    pas = empuje_pasivo(D_empotramiento, gamma_relleno, phi_grados, cohesion) \
+        if D_empotramiento > 0 else {"kp": kp_rankine(phi_grados), "Ep": 0.0,
+                                      "Ep_friccion": 0.0, "Ep_cohesion": 0.0,
+                                      "brazo": 0.0}
+    Ep_util = pas["Ep"] if usar_pasivo else 0.0
+
+    # Volcamiento respecto de la punta
+    M_est = pes["M_estabilizador"] + (Ep_util * pas["brazo"] if usar_pasivo else 0.0)
+    fs_vol = M_est / act["M_volcador"] if act["M_volcador"] else float("inf")
+
+    # Deslizamiento: fricción en la base (+ pasivo si se decide usarlo)
+    F_resistente = pes["W"] * mu_friccion + Ep_util
+    fs_desl = F_resistente / act["E"] if act["E"] else float("inf")
+
+    # Presiones: la resultante se corre por el momento del empuje
+    M_neto = M_est - act["M_volcador"]
+    pres = presiones_base(pes["W"], M_neto, L_base)
+
+    return {
+        "empuje": act, "pasivo": pas, "pesos": pes, "presiones": pres,
+        "volcamiento": {"FS": fs_vol, "minimo": FS_VOLCAMIENTO_MIN,
+                        "cumple": fs_vol >= FS_VOLCAMIENTO_MIN,
+                        "M_estabilizador": M_est,
+                        "M_volcador": act["M_volcador"]},
+        "deslizamiento": {"FS": fs_desl, "minimo": FS_DESLIZAMIENTO_MIN,
+                          "cumple": fs_desl >= FS_DESLIZAMIENTO_MIN,
+                          "F_resistente": F_resistente, "F_actuante": act["E"]},
+        "capacidad_portante": {"sigma_max": pres["sigma_max"],
+                               "sigma_adm": sigma_adm,
+                               "cumple": pres["sigma_max"] <= sigma_adm},
+        "cumple_todo": (fs_vol >= FS_VOLCAMIENTO_MIN
+                        and fs_desl >= FS_DESLIZAMIENTO_MIN
+                        and pres["sigma_max"] <= sigma_adm
+                        and pres["dentro_tercio_central"]),
+    }
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# ACERO
+# ══════════════════════════════════════════════════════════════════════════════
+
+def barras_por_metro(As_cm2_m: float, s_max_cm: float = 30.0,
+                     s_min_cm: float = 7.5) -> dict:
+    """Elige barra y separación para un As dado POR METRO de muro.
+
+    En muros y zapatas el acero se especifica como 'Ø1/2" @ 0.20', no como un
+    número de barras: la pieza es continua y lo que importa es el paso. Se
+    prueba cada diámetro y se toma el de menor exceso cuya separación quepa
+    entre s_min y s_max, redondeando el paso hacia abajo a múltiplos de 2.5 cm
+    (que es como se replantea en obra).
+    """
+    if As_cm2_m <= 0:
+        return {"texto": "—", "barra": "", "s_cm": 0.0, "As_prov_cm2_m": 0.0}
+
+    mejor = None
+    for nombre, area in BARRAS:
+        s = 100.0 * area / As_cm2_m               # separación teórica
+        s = math.floor(s / 2.5) * 2.5             # a paso de obra
+        if s < s_min_cm:
+            continue                              # barra muy chica, se apiña
+        s = min(s, s_max_cm)
+        As_prov = 100.0 * area / s
+        exceso = As_prov - As_cm2_m
+        if exceso < 0:
+            continue
+        if mejor is None or exceso < mejor[0]:
+            mejor = (exceso, nombre, s, As_prov)
+
+    if mejor is None:                             # ni la mayor alcanza al paso mínimo
+        nombre, area = BARRAS[-1]
+        s = max(s_min_cm, math.floor(100.0 * area / As_cm2_m / 2.5) * 2.5)
+        mejor = (0.0, nombre, s, 100.0 * area / s)
+
+    _, nombre, s, As_prov = mejor
+    num = NUM_BARRA.get(nombre)
+    return {"texto": f"{nombre}" + (f" (#{num})" if num else "") + f" @ {s/100:.2f} m",
+            "barra": nombre, "s_cm": round(s, 1),
+            "As_prov_cm2_m": round(As_prov, 2)}
+
+
+def _as_flexion(Mu_Tnm_m: float, d_cm: float, fc: float, fy: float,
+                b_cm: float = 100.0) -> float:
+    """As [cm²/m] en una franja de 1 m. Wrapper fino sobre
+    engine.flexion.as_flexion (fórmula ÚNICA del repo); acá cambia el orden de
+    los argumentos porque en muro el ancho es siempre 1 m."""
+    return flexion.as_flexion(Mu_Tnm_m, b_cm, d_cm, fc, fy, phi=PHI_FLEX)
+
+
+def _vc(d_cm: float, fc: float, b_cm: float = 100.0) -> float:
+    """Vc [Tn] en una franja de 1 m. Wrapper sobre engine.flexion."""
+    return flexion.vc_unidireccional(b_cm, d_cm, fc)
+
+
+def _rho_max(fc: float, fy: float) -> float:
+    """ρmáx = 0.75·ρb. Wrapper sobre engine.flexion."""
+    return flexion.rho_max(fc, fy)
+
+
+def _chequeo_cuantia(As_cm2_m: float, d_cm: float, fc: float, fy: float) -> dict:
+    """Cuantía contra ρmáx en una franja de 1 m. Wrapper sobre engine.flexion."""
+    r = flexion.chequeo_cuantia(As_cm2_m, 100.0, d_cm, fc, fy)
+    return {"rho": r["rho"], "rho_max": r["rho_max"],
+            "seccion_suficiente": r["seccion_suficiente"],
+            "As_max_cm2_m": r["As_max_cm2"]}
+
+
+def acero_pantalla(h_pantalla: float, t_pantalla: float, gamma_relleno: float,
+                   phi_grados: float, fc: float, fy: float, q: float = 0.0,
+                   ka: float | None = None,
+                   factor: float = FACTOR_EMPUJE) -> dict:
+    """Refuerzo vertical de la pantalla, en su arranque (sección crítica).
+
+    La pantalla es un voladizo empotrado en la zapata: toma todo el momento del
+    empuje que actúa sobre su altura libre. Tracción en la cara del relleno.
+    """
+    emp = empuje_activo(h_pantalla, gamma_relleno, phi_grados, q=q, ka=ka)
+    M_serv = emp["M_volcador"]
+    Mu = factor * M_serv
+
+    d = t_pantalla * 100.0 - RECUBRIMIENTO_CM
+    As = _as_flexion(Mu, d, fc, fy)
+    As_min = RHO_MIN_VERTICAL * t_pantalla * 1e4
+    As_req = max(As, As_min)
+
+    Vu = factor * emp["E"]
+    phiVc = PHI_CORTE * _vc(d, fc)
+    As_h = RHO_MIN_HORIZONTAL * t_pantalla * 1e4
+
+    return {"M_servicio": M_serv, "Mu": Mu, "d_cm": d,
+            "As_flexion_cm2_m": As, "As_min_cm2_m": As_min,
+            "As_req_cm2_m": As_req, "manda_minimo": As_min > As,
+            "refuerzo": barras_por_metro(As_req),
+            "cuantia": _chequeo_cuantia(As_req, d, fc, fy),
+            "As_horizontal_cm2_m": As_h,
+            "refuerzo_horizontal": barras_por_metro(As_h),
+            "Vu": Vu, "phiVc": phiVc, "corte_cumple": Vu <= phiVc}
+
+
+def acero_punta(a_punta: float, t_zapata: float, sigma_max: float,
+                sigma_min: float, L_base: float, fc: float, fy: float,
+                gamma_concreto: float = GAMMA_CONCRETO,
+                factor: float = FACTOR_EMPUJE) -> dict:
+    """Refuerzo de la punta: voladizo que el suelo empuja hacia ARRIBA.
+
+    La presión del suelo la flecta hacia arriba y el peso propio de la zapata la
+    alivia. La tracción queda en la cara INFERIOR.
+    """
+    if a_punta <= 0:
+        return {"aplica": False, "As_req_cm2_m": 0.0,
+                "refuerzo": barras_por_metro(0.0), "corte_cumple": True}
+
+    # Presión en el arranque de la punta, interpolando el diagrama lineal
+    sigma_arranque = sigma_max - (sigma_max - sigma_min) * (a_punta / L_base)
+    # Momento del trapecio de presiones respecto del arranque, menos peso propio
+    M_presion = (sigma_arranque * a_punta ** 2 / 2.0
+                 + (sigma_max - sigma_arranque) * a_punta ** 2 / 3.0)
+    M_peso = gamma_concreto * t_zapata * a_punta ** 2 / 2.0
+    M_serv = M_presion - M_peso
+    Mu = factor * M_serv
+
+    d = t_zapata * 100.0 - RECUBRIMIENTO_CM
+    As = _as_flexion(Mu, d, fc, fy)
+    As_min = RHO_TEMP * t_zapata * 1e4
+    As_req = max(As, As_min)
+
+    Vu = factor * (sigma_arranque - gamma_concreto * t_zapata) * a_punta
+    phiVc = PHI_CORTE * _vc(d, fc)
+
+    return {"aplica": True, "sigma_arranque": sigma_arranque,
+            "cuantia": _chequeo_cuantia(As_req, d, fc, fy),
+            "M_servicio": M_serv, "Mu": Mu, "d_cm": d,
+            "As_flexion_cm2_m": As, "As_min_cm2_m": As_min,
+            "As_req_cm2_m": As_req, "manda_minimo": As_min > As,
+            "refuerzo": barras_por_metro(As_req),
+            "Vu": Vu, "phiVc": phiVc, "corte_cumple": Vu <= phiVc}
+
+
+def acero_talon(L_talon: float, t_zapata: float, h_pantalla: float,
+                gamma_relleno: float, sigma_min: float, fc: float, fy: float,
+                q: float = 0.0, gamma_concreto: float = GAMMA_CONCRETO,
+                factor_muerta: float = FACTOR_MUERTA) -> dict:
+    """Refuerzo del talón: voladizo cargado hacia ABAJO por el relleno.
+
+    Acá manda el peso del relleno encima, no la presión del suelo. Se toma la
+    presión MÍNIMA del diagrama como alivio, que es la hipótesis conservadora:
+    si la resultante se corrió hacia la punta, en el talón queda poco o nada.
+    La tracción queda en la cara SUPERIOR.
+    """
+    if L_talon <= 0:
+        return {"aplica": False, "As_req_cm2_m": 0.0,
+                "refuerzo": barras_por_metro(0.0), "corte_cumple": True}
+
+    w_relleno = gamma_relleno * h_pantalla + q
+    w_peso = gamma_concreto * t_zapata
+    w_neta = w_relleno + w_peso - sigma_min          # hacia abajo si es positiva
+
+    M_serv = w_neta * L_talon ** 2 / 2.0
+    Mu = factor_muerta * M_serv
+
+    d = t_zapata * 100.0 - RECUBRIMIENTO_CM
+    As = _as_flexion(Mu, d, fc, fy)
+    As_min = RHO_TEMP * t_zapata * 1e4
+    As_req = max(As, As_min)
+
+    Vu = factor_muerta * w_neta * L_talon
+    phiVc = PHI_CORTE * _vc(d, fc)
+
+    return {"aplica": True, "w_neta": w_neta, "M_servicio": M_serv, "Mu": Mu,
+            "cuantia": _chequeo_cuantia(As_req, d, fc, fy),
+            "d_cm": d, "As_flexion_cm2_m": As, "As_min_cm2_m": As_min,
+            "As_req_cm2_m": As_req, "manda_minimo": As_min > As,
+            "refuerzo": barras_por_metro(As_req),
+            "Vu": Vu, "phiVc": phiVc, "corte_cumple": Vu <= phiVc}
+
+
+def disenar(resultado_verificar: dict, t_pantalla: float, a_punta: float,
+            t_zapata: float, L_base: float, gamma_relleno: float,
+            phi_grados: float, fc: float, fy: float, q: float = 0.0,
+            ka: float | None = None) -> dict:
+    """Acero de las tres piezas, a partir del chequeo de estabilidad.
+
+    Recibe el resultado de `verificar` en vez de recalcular: así es imposible
+    diseñar el acero de un muro que no pasó estabilidad sin enterarse — el
+    veredicto viaja en la respuesta.
+    """
+    pes = resultado_verificar["pesos"]
+    pre = resultado_verificar["presiones"]
+
+    pantalla = acero_pantalla(pes["h_pantalla"], t_pantalla, gamma_relleno,
+                              phi_grados, fc, fy, q=q, ka=ka)
+    punta = acero_punta(a_punta, t_zapata, pre["sigma_max"], pre["sigma_min"],
+                        L_base, fc, fy)
+    talon = acero_talon(pes["L_talon"], t_zapata, pes["h_pantalla"],
+                        gamma_relleno, pre["sigma_min"], fc, fy, q=q)
+
+    return {"pantalla": pantalla, "punta": punta, "talon": talon,
+            "estabilidad_cumple": resultado_verificar["cumple_todo"],
+            "corte_cumple_todo": all(
+                p.get("corte_cumple", True) for p in (pantalla, punta, talon)),
+            "secciones_suficientes": all(
+                p.get("cuantia", {}).get("seccion_suficiente", True)
+                for p in (pantalla, punta, talon))}
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# LLAVE DE CORTANTE
+# ══════════════════════════════════════════════════════════════════════════════
+
+def llave_cortante(d_llave: float, D_empotramiento: float, gamma: float,
+                   phi_grados: float, c: float = 0.0) -> dict:
+    """Resistencia adicional al deslizamiento que aporta una llave bajo la zapata.
+
+    Cuando la fricción base-suelo no alcanza, se baja un diente de concreto que
+    obliga a la falla a cortar el SUELO en vez de deslizar por la interfaz. Lo
+    que aporta es el empuje pasivo del bloque que queda delante, entre la cota
+    de la punta y el fondo de la llave:
+
+        ΔEp = Ep(D + d_llave) − Ep(D)
+
+    Se resta el pasivo que ya existía a la cota de la punta porque ese no es
+    nuevo: si ya se estaba contando, contarlo otra vez es duplicarlo.
+
+    Args:
+        d_llave:          altura de la llave por debajo del fondo de zapata [m]
+        D_empotramiento:  profundidad de la punta bajo el terreno [m]
+        c:                cohesión del suelo delante de la llave [Tn/m²]
+    """
+    if d_llave <= 0:
+        return {"aplica": False, "delta_Ep": 0.0, "d_llave": 0.0}
+    if D_empotramiento < 0:
+        raise ValueError("D no puede ser negativo")
+
+    prof_total = D_empotramiento + d_llave
+    ep_con = empuje_pasivo(prof_total, gamma, phi_grados, c)
+    ep_sin = empuje_pasivo(D_empotramiento, gamma, phi_grados, c)
+    delta = ep_con["Ep"] - ep_sin["Ep"]
+
+    return {"aplica": True, "d_llave": d_llave, "kp": ep_con["kp"],
+            "Ep_con_llave": ep_con["Ep"], "Ep_sin_llave": ep_sin["Ep"],
+            "delta_Ep": delta,
+            "brazo": prof_total / 3.0}
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# SISMO — MONONOBE-OKABE
+# ══════════════════════════════════════════════════════════════════════════════
+
+FS_VOLCAMIENTO_SISMO_MIN = 1.5
+FS_DESLIZAMIENTO_SISMO_MIN = 1.2
+
+
+def kae_mononobe_okabe(phi_grados: float, kh: float, kv: float = 0.0,
+                       delta_grados: float = 0.0, beta_grados: float = 0.0,
+                       i_grados: float = 0.0) -> dict:
+    """Coeficiente de empuje activo SÍSMICO (Mononobe-Okabe).
+
+        θ = arctan( kh / (1 − kv) )
+
+                          cos²(φ − θ − β)
+        Kae = ───────────────────────────────────────────────────────
+              cosθ·cos²β·cos(δ+β+θ)·[1 + √(R)]²
+
+              R = sin(φ+δ)·sin(φ−θ−i) / (cos(δ+β+θ)·cos(i−β))
+
+    Con kh = 0 se reduce EXACTAMENTE a Ka de Rankine cuando δ = β = i = 0, que
+    es la comprobación que fija el test: si alguien toca esta fórmula y esa
+    identidad se rompe, el error salta solo.
+
+    Si φ − θ − i < 0 no hay solución real: el sismo pedido supera lo que el
+    talud puede sostener y hay que replantear la geometría, no seguir
+    calculando. Se devuelve `valido: False` en vez de un número sin sentido.
+
+    Args:
+        kh: coeficiente sísmico horizontal (A.2.x — típicamente 0.5·Aa)
+        kv: coeficiente sísmico vertical, positivo hacia arriba
+        delta_grados: fricción muro-relleno
+        beta_grados:  inclinación del respaldo respecto de la vertical
+        i_grados:     inclinación del relleno
+    """
+    if not 0 < phi_grados < 90:
+        raise ValueError(f"φ fuera de rango: {phi_grados}")
+    if kv >= 1.0:
+        raise ValueError("kv >= 1 no tiene sentido físico")
+
+    theta = math.atan(kh / (1.0 - kv))
+    phi = math.radians(phi_grados)
+    delta = math.radians(delta_grados)
+    beta = math.radians(beta_grados)
+    i = math.radians(i_grados)
+
+    if phi - theta - i < 0:
+        return {"valido": False, "theta_grados": math.degrees(theta),
+                "kae": None,
+                "motivo": ("φ − θ − i < 0: el sismo supera la capacidad del "
+                           "talud. Hay que bajar kh o cambiar la geometría.")}
+
+    num = math.cos(phi - theta - beta) ** 2
+    den_cos = math.cos(delta + beta + theta)
+    R = (math.sin(phi + delta) * math.sin(phi - theta - i)) / \
+        (den_cos * math.cos(i - beta))
+    den = (math.cos(theta) * math.cos(beta) ** 2 * den_cos
+           * (1.0 + math.sqrt(R)) ** 2)
+
+    return {"valido": True, "kae": num / den, "theta_grados": math.degrees(theta),
+            "kh": kh, "kv": kv}
+
+
+def empuje_sismico(H: float, gamma: float, phi_grados: float, kh: float,
+                   kv: float = 0.0, delta_grados: float = 0.0,
+                   beta_grados: float = 0.0, i_grados: float = 0.0) -> dict:
+    """Empuje total sísmico y su incremento dinámico, con puntos de aplicación.
+
+        Pae  = ½·Kae·γ·H²          total (estático + dinámico)
+        Pa   = ½·Ka ·γ·H²          estático, actúa a H/3
+        ΔPae = Pae − Pa            incremento dinámico, actúa a 0.6H
+
+    Lo del 0.6H es Seed-Whitman: el incremento dinámico NO se reparte como el
+    estático, se concentra arriba. Poner todo a H/3 subestima el momento de
+    volcamiento, que es justo lo que el sismo empeora.
+    """
+    mo = kae_mononobe_okabe(phi_grados, kh, kv, delta_grados, beta_grados,
+                            i_grados)
+    if not mo["valido"]:
+        return {"valido": False, "motivo": mo["motivo"],
+                "theta_grados": mo["theta_grados"]}
+
+    ka = ka_rankine(phi_grados)
+    Pa = 0.5 * ka * gamma * H * H
+    Pae = 0.5 * mo["kae"] * gamma * H * H
+    dPae = Pae - Pa
+
+    M = Pa * (H / 3.0) + dPae * (0.6 * H)
+
+    return {"valido": True, "kae": mo["kae"], "ka": ka,
+            "theta_grados": mo["theta_grados"],
+            "Pa": Pa, "Pae": Pae, "delta_Pae": dPae,
+            "brazo_estatico": H / 3.0, "brazo_dinamico": 0.6 * H,
+            "M_volcador": M}
+
+
+def verificar_sismo(H: float, t_zapata: float, L_base: float, a_punta: float,
+                    t_pantalla: float, gamma_relleno: float, phi_grados: float,
+                    sigma_adm: float, mu_friccion: float, kh: float,
+                    kv: float = 0.0, q: float = 0.0,
+                    d_llave: float = 0.0, D_empotramiento: float = 0.0,
+                    cohesion: float = 0.0,
+                    gamma_concreto: float = GAMMA_CONCRETO) -> dict:
+    """Estabilidad del muro bajo sismo (H.4.6).
+
+    Los factores exigidos bajan respecto del caso estático —1.5 y 1.2 en vez de
+    2.0 y 1.5— porque el sismo es una condición transitoria. La capacidad
+    portante se suele admitir 30% mayor por la misma razón; acá se deja
+    explícito con `sigma_adm` mayorado por el llamador, no escondido adentro.
+    """
+    sis = empuje_sismico(H, gamma_relleno, phi_grados, kh, kv)
+    if not sis["valido"]:
+        return {"valido": False, "motivo": sis["motivo"]}
+
+    pes = pesos_muro(H, t_zapata, L_base, a_punta, t_pantalla, gamma_relleno,
+                     gamma_concreto, q=q)
+    llave = llave_cortante(d_llave, D_empotramiento, gamma_relleno,
+                           phi_grados, cohesion)
+
+    # La componente vertical del sismo alivia el peso estabilizador
+    W = pes["W"] * (1.0 - kv)
+    M_est = pes["M_estabilizador"] * (1.0 - kv)
+
+    fs_vol = M_est / sis["M_volcador"] if sis["M_volcador"] else float("inf")
+    F_res = W * mu_friccion + llave["delta_Ep"]
+    fs_desl = F_res / sis["Pae"] if sis["Pae"] else float("inf")
+
+    pres = presiones_base(W, M_est - sis["M_volcador"], L_base)
+
+    return {
+        "valido": True, "sismo": sis, "llave": llave, "pesos": pes,
+        "presiones": pres,
+        "volcamiento": {"FS": fs_vol, "minimo": FS_VOLCAMIENTO_SISMO_MIN,
+                        "cumple": fs_vol >= FS_VOLCAMIENTO_SISMO_MIN},
+        "deslizamiento": {"FS": fs_desl, "minimo": FS_DESLIZAMIENTO_SISMO_MIN,
+                          "cumple": fs_desl >= FS_DESLIZAMIENTO_SISMO_MIN,
+                          "aporte_llave": llave["delta_Ep"]},
+        "capacidad_portante": {"sigma_max": pres["sigma_max"],
+                               "sigma_adm": sigma_adm,
+                               "cumple": pres["sigma_max"] <= sigma_adm},
+        "cumple_todo": (fs_vol >= FS_VOLCAMIENTO_SISMO_MIN
+                        and fs_desl >= FS_DESLIZAMIENTO_SISMO_MIN
+                        and pres["sigma_max"] <= sigma_adm),
+    }
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# ESTABILIDAD GLOBAL DEL CONJUNTO
+# ══════════════════════════════════════════════════════════════════════════════
+
+def sobrecarga_equivalente(H: float, t_zapata: float, L_base: float,
+                           a_punta: float, t_pantalla: float,
+                           gamma_relleno: float,
+                           gamma_concreto: float = GAMMA_CONCRETO,
+                           q: float = 0.0) -> dict:
+    """Presión que el muro transmite al terreno, para el análisis de talud.
+
+    LA TRAMPA: `pesos_muro` incluye el relleno sobre el talón porque para
+    volcamiento ESE relleno estabiliza. Pero en el análisis global el terreno
+    ya está modelado con su perfil y sus estratos — ese mismo suelo ya pesa
+    ahí. Meterlo otra vez como sobrecarga lo cuenta DOS VECES y da un FS más
+    bajo que el real, o sea un muro sobre-dimensionado sin motivo.
+
+    Por eso acá solo entra el CONCRETO (zapata + pantalla) y la sobrecarga
+    externa `q` si la hay. El suelo lo pone el perfil.
+
+    Devuelve la presión media sobre el ancho de la base, en Tn/m².
+    """
+    pes = pesos_muro(H, t_zapata, L_base, a_punta, t_pantalla, gamma_relleno,
+                     gamma_concreto, q=0.0)
+    concreto = sum(d["W"] for d in pes["detalle"]
+                   if d["pieza"] in ("zapata", "pantalla"))
+    relleno = sum(d["W"] for d in pes["detalle"] if d["pieza"] == "relleno")
+
+    q_externa = q * pes["L_talon"] if q > 0 else 0.0
+    presion = (concreto + q_externa) / L_base
+
+    return {"W_concreto": concreto, "W_relleno_excluido": relleno,
+            "q_externa": q_externa, "presion": presion, "L_base": L_base}
+
+
+def verificar_estabilidad_global(H: float, t_zapata: float, L_base: float,
+                                 a_punta: float, t_pantalla: float,
+                                 gamma_relleno: float,
+                                 perfil: list[tuple[float, float]],
+                                 estratos: list[dict],
+                                 x_muro: float,
+                                 x_centros: tuple[float, float, int],
+                                 y_centros: tuple[float, float, int],
+                                 radios: tuple[float, float, int],
+                                 q: float = 0.0,
+                                 nivel_freatico: float | None = None,
+                                 gamma_concreto: float = GAMMA_CONCRETO,
+                                 metodo: str = "bishop") -> dict:
+    """Falla profunda del conjunto muro + talud.
+
+    Es el cuarto modo de falla, y el único que los otros tres no ven: la
+    superficie pasa POR DEBAJO de la zapata sin cortarla, y el muro se va
+    entero con el talud aunque cumpla volcamiento, deslizamiento y capacidad
+    portante.
+
+    El muro entra como sobrecarga sobre el terreno — ver `sobrecarga_equivalente`
+    y su advertencia sobre el doble conteo del relleno.
+
+    Args:
+        x_muro:   abscisa del borde de la PUNTA sobre el perfil [m]
+        perfil, estratos, x_centros, y_centros, radios: ver estabilidad_global
+    """
+    sc = sobrecarga_equivalente(H, t_zapata, L_base, a_punta, t_pantalla,
+                                gamma_relleno, gamma_concreto, q=q)
+
+    r = estabilidad_global.buscar_circulo_critico(
+        perfil, estratos, x_centros, y_centros, radios, metodo,
+        nivel_freatico,
+        sobrecargas=[{"x_ini": x_muro, "x_fin": x_muro + L_base,
+                      "q": sc["presion"]}])
+
+    if not r["valido"]:
+        return {"valido": False, "motivo": r.get("motivo", "sin círculos"),
+                "sobrecarga": sc}
+
+    return {"valido": True, "FS": r["FS"],
+            "minimo": estabilidad_global.FS_GLOBAL_MIN,
+            "cumple": r["cumple"], "circulo": r["circulo"],
+            "evaluados": r["evaluados"], "sobrecarga": sc}

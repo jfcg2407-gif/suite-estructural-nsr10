@@ -1,0 +1,203 @@
+"""
+Pruebas de engine/memoria.py.
+
+Una memoria de cálculo no es un volcado de números: tiene que dejar RASTREAR
+cada resultado hasta su fórmula, y tiene que decir lo que NO verificó. Eso
+último es lo que más se prueba acá, porque una memoria que calla sus huecos da
+confianza falsa — es peor que no tenerla.
+"""
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from engine.cabezal_pilotes import (capacidad_pilote, malla_rectangular,
+                                     reparto_cargas, verificar_cabezal,
+                                     verificar_traccion)
+from engine.memoria import memoria_cabezal, memoria_muro
+from engine.muro_contencion import (disenar, verificar,
+                                     verificar_estabilidad_global,
+                                     verificar_sismo)
+
+GEOM = dict(H=5.0, t_zapata=0.6, L_base=4.1, a_punta=0.9, t_pantalla=0.5)
+SUELO = dict(gamma_relleno=2.03, phi_grados=22.27, sigma_adm=15.0,
+             mu_friccion=0.65)
+MAT = dict(fc=210.0, fy=4200.0)
+
+
+def _muro(con_sismo=False, con_global=False, con_diseno=True):
+    r = verificar(**GEOM, **SUELO, D_empotramiento=1.0)
+    d = disenar(r, t_pantalla=0.5, a_punta=0.9, t_zapata=0.6, L_base=4.1,
+                gamma_relleno=2.03, phi_grados=22.27, **MAT) if con_diseno else None
+    s = verificar_sismo(**GEOM, **SUELO, kh=0.15,
+                        D_empotramiento=1.0) if con_sismo else None
+    g = None
+    if con_global:
+        g = verificar_estabilidad_global(
+            **GEOM, gamma_relleno=2.03,
+            perfil=[(0.0, 0.0), (8.0, 0.0), (20.0, 6.0), (40.0, 6.0)],
+            estratos=[{"espesor": 20.0, "gamma": 1.9, "c": 2.5, "phi": 24.0}],
+            x_muro=8.0, x_centros=(10.0, 18.0, 3), y_centros=(9.0, 16.0, 3),
+            radios=(10.0, 18.0, 3))
+    return memoria_muro(r, GEOM, SUELO, diseno=d, sismo=s, global_=g)
+
+
+class TestMemoriaMuro(unittest.TestCase):
+
+    def test_trae_los_datos_de_entrada(self):
+        txt = _muro()
+        for clave in ("GEOMETRÍA", "SUELO Y MATERIALES", "5.000", "2.030",
+                      "22.270"):
+            self.assertIn(clave, txt)
+
+    def test_cada_resultado_va_con_su_formula(self):
+        """Rastreabilidad: el revisor tiene que poder seguir la cuenta."""
+        txt = _muro()
+        for formula in ("tan²(45 − φ/2)", "½·Ka·γ·H²", "= E · brazo",
+                        "= H − t_zapata"):
+            self.assertIn(formula, txt)
+
+    def test_veredictos_comparan_contra_el_minimo(self):
+        txt = _muro()
+        self.assertIn("FS volcamiento", txt)
+        self.assertIn("FS deslizamiento", txt)
+        self.assertRegex(txt, r"≥\s+2\.00")
+        self.assertRegex(txt, r"≥\s+1\.50")
+
+    def test_tabla_de_pesos_con_totales(self):
+        txt = _muro()
+        self.assertIn("zapata", txt)
+        self.assertIn("pantalla", txt)
+        self.assertIn("relleno", txt)
+        self.assertIn("TOTAL", txt)
+
+    def test_declara_que_el_pasivo_no_estabiliza(self):
+        txt = _muro()
+        self.assertIn("pasivo NO se considera estabilizante", txt)
+
+
+class TestAlcanceDeclarado(unittest.TestCase):
+    """Lo que no se verificó tiene que aparecer dicho, no omitido."""
+
+    def test_sin_sismo_lo_declara_faltante(self):
+        txt = _muro(con_sismo=False)
+        self.assertIn("verificación sísmica", txt)
+        self.assertIn("NO CUBRE", txt)
+
+    def test_con_sismo_deja_de_estar_en_faltantes(self):
+        txt = _muro(con_sismo=True)
+        i = txt.index("NO CUBRE")
+        self.assertNotIn("verificación sísmica (H.4.6)", txt[i:])
+        self.assertIn("MONONOBE-OKABE", txt)
+
+    def test_sin_global_lo_declara_faltante(self):
+        txt = _muro(con_global=False)
+        i = txt.index("NO CUBRE")
+        self.assertIn("falla profunda", txt[i:])
+
+    def test_con_global_aparece_la_seccion(self):
+        txt = _muro(con_global=True)
+        self.assertIn("ESTABILIDAD GLOBAL", txt)
+        self.assertIn("círculo crítico", txt)
+        i = txt.index("NO CUBRE")
+        self.assertNotIn("falla profunda", txt[i:])
+
+    def test_sin_diseno_lo_declara_faltante(self):
+        txt = _muro(con_diseno=False)
+        i = txt.index("NO CUBRE")
+        self.assertIn("refuerzo", txt[i:])
+
+    def test_siempre_declara_los_huecos_estructurales(self):
+        """Asentamientos y drenaje NUNCA los cubre este módulo: van siempre."""
+        txt = _muro(con_sismo=True, con_global=True)
+        i = txt.index("NO CUBRE")
+        self.assertIn("asentamientos", txt[i:])
+        self.assertIn("drenaje", txt[i:])
+
+
+class TestMemoriaCabezal(unittest.TestCase):
+
+    def _base(self, **extra):
+        base = dict(P=400.0, Mx=0.0, My=0.0, m=2, n=2, s=1.5, D=0.5,
+                    h_cabezal=0.9, fc=210.0, Q_adm_pilote=150.0)
+        base.update(extra)
+        return verificar_cabezal(**base)
+
+    def test_tabla_de_reparto_por_pilote(self):
+        txt = memoria_cabezal(self._base())
+        self.assertIn("REPARTO DE CARGAS", txt)
+        self.assertIn("Qi = P/n", txt)
+        self.assertIn("Q máxima", txt)
+
+    def test_punzonamiento_con_formula(self):
+        txt = memoria_cabezal(self._base())
+        self.assertIn("π(D + d)", txt)
+        self.assertIn("φ·1.06·√f'c·bo·d", txt)
+
+    def test_marca_los_pilotes_traccionados(self):
+        r = verificar_cabezal(P=20.0, Mx=0.0, My=200.0, m=2, n=1, s=2.0,
+                              D=0.5, h_cabezal=0.9, fc=210.0,
+                              Q_adm_pilote=150.0)
+        txt = memoria_cabezal(r)
+        self.assertIn("tracción", txt)
+
+    def test_avisa_si_hay_traccion_sin_verificar(self):
+        """El aviso que evita que la memoria se lea como completa cuando no
+        lo está."""
+        r = verificar_cabezal(P=20.0, Mx=0.0, My=200.0, m=2, n=1, s=2.0,
+                              D=0.5, h_cabezal=0.9, fc=210.0,
+                              Q_adm_pilote=150.0)
+        txt = memoria_cabezal(r, traccion=None)
+        self.assertIn("ATENCIÓN", txt)
+        self.assertIn("arrancamiento", txt)
+
+    def test_con_traccion_verificada_no_avisa(self):
+        pos = malla_rectangular(2, 1, s=2.0)
+        rep = reparto_cargas(P=20.0, Mx=0.0, My=200.0, posiciones=pos)
+        tr = verificar_traccion(rep, 60.0, 0.5, 10.0, 2, 1, 2.0,
+                                [{"espesor": 10.0, "gamma": 1.7, "su": 3.0}],
+                                0.9)
+        r = verificar_cabezal(P=20.0, Mx=0.0, My=200.0, m=2, n=1, s=2.0,
+                              D=0.5, h_cabezal=0.9, fc=210.0,
+                              Q_adm_pilote=150.0)
+        txt = memoria_cabezal(r, traccion=tr)
+        self.assertNotIn("ATENCIÓN", txt)
+        self.assertIn("ARRANCAMIENTO", txt)
+        self.assertIn("modo crítico", txt)
+
+    def test_con_capacidad_muestra_los_estratos(self):
+        cap = capacidad_pilote([{"c": 1.3, "espesor": 2.0},
+                                {"c": 3.125, "espesor": 1.0}],
+                               D=0.5, su_punta=5.0)
+        txt = memoria_cabezal(self._base(), capacidad=cap)
+        self.assertIn("CAPACIDAD DE UN PILOTE", txt)
+        self.assertIn("Qs fricción", txt)
+        self.assertIn("Qp punta", txt)
+
+
+class TestRobustez(unittest.TestCase):
+    """Una memoria de un diseño que NO cumple tiene que salir igual, diciendo
+    que no cumple. Fallar al renderizar el caso malo sería lo peor."""
+
+    def test_muro_que_no_cumple_se_renderiza(self):
+        r = verificar(H=8.0, t_zapata=0.3, L_base=2.0, a_punta=0.2,
+                      t_pantalla=0.3, gamma_relleno=2.1, phi_grados=18.0,
+                      sigma_adm=8.0, mu_friccion=0.4)
+        txt = memoria_muro(r, dict(H=8.0), dict(phi_grados=18.0))
+        self.assertIn("NO CUMPLE", txt)
+        self.assertGreater(len(txt), 500)
+
+    def test_cabezal_que_no_cumple_se_renderiza(self):
+        r = verificar_cabezal(P=2000.0, Mx=0.0, My=0.0, m=2, n=2, s=1.0,
+                              D=0.5, h_cabezal=0.35, fc=210.0,
+                              Q_adm_pilote=50.0)
+        txt = memoria_cabezal(r)
+        self.assertIn("NO CUMPLE", txt)
+
+    def test_sin_proyecto_no_rompe(self):
+        self.assertNotIn("Proyecto:", _muro())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -10,7 +10,7 @@ This repository is the **public, self-contained core** of a larger desktop
 application: the pure NSR-10 calculation modules and their test suite. The full
 app (Streamlit UI, live ETABS COM integration, Revit/BIM export, and client
 projects) is private. Everything here runs standalone with `numpy` and the
-standard library — **94 unit tests, all green**.
+standard library — **382 unit tests, all green**.
 
 > Built solo as an engineering + software portfolio by a civil engineer who
 > codes. Domain: earthquake-resistant design of concrete frames (NSR-10 Title A
@@ -70,11 +70,42 @@ flowchart LR
 | [`engine/secciones.py`](engine/secciones.py) | Section grammar / parsing (`C75x40`, `V30x50`) | — |
 | [`engine/despiece.py`](engine/despiece.py) | Reinforcement detailing (bar selection, splices) | C.12 |
 | [`engine/zapatas.py`](engine/zapatas.py) | Footing design — isolated, connected, corner, biaxial pressure | C.15 / Title H |
+| [`engine/muro_contencion.py`](engine/muro_contencion.py) | Cantilever retaining wall — Rankine earth pressure, overturning, sliding with shear key, bearing, reinforcement, and seismic check by Mononobe-Okabe | Title H / C.14 |
+| [`engine/cabezal_pilotes.py`](engine/cabezal_pilotes.py) | Piles and pile cap — α and β skin friction, end bearing, mixed stratigraphy with water table, group efficiency, load distribution, punching, flexure, and uplift | Title H / C.15 |
+| [`engine/estabilidad_global.py`](engine/estabilidad_global.py) | Global (deep-seated) slope failure — method of slices, Fellenius and simplified Bishop, critical-circle search | Title H |
+| [`engine/flexion.py`](engine/flexion.py) | Single source for flexural steel and shear capacity — the compression-block loop shared by every module | C.10 / C.11 |
+| [`engine/memoria.py`](engine/memoria.py) | Traceable calculation report in plain text — every result with the formula that produced it, and an explicit list of what was **not** verified | — |
 
-All pure functions, no side effects, unit-tested. The seismic core follows the
-exact A.2.6 formulas (plateau `2.5·Aa·Fa·I`, descending `1.2·Av·Fv·I/T`, long
-`1.2·Av·Fv·TL·I/T²`), and the footing module is validated 1:1 (0.01%) against a
-professional design spreadsheet.
+All pure functions, no side effects, unit-tested. Highlights of how the maths is
+verified — none of it rests on a number copied from somewhere:
+
+- **Seismic core** follows the exact A.2.6 formulas (plateau `2.5·Aa·Fa·I`,
+  descending `1.2·Av·Fv·I/T`, long `1.2·Av·Fv·TL·I/T²`).
+- **Footings** validated 1:1 (0.01%) against a professional design spreadsheet.
+- **Retaining walls** calibrated against three professional spreadsheets, each
+  one re-derived outside Excel first. One of them turned out to use a `Ka` that
+  does not follow Rankine from its own stated `φ` — so the module takes an
+  explicit `ka` and the discrepancy is documented instead of silently absorbed.
+- **Mononobe-Okabe** reduces to Rankine at `kh = 0` to machine precision
+  (1e-16). That identity is a test: it needs no external reference.
+- **Piles** reproduce a geotechnical spreadsheet to 6e-07 across four checks.
+  A second sheet was rejected as a reference because one of its strata does not
+  follow the α method it declares — fixing that would have fixed someone
+  else's error.
+- **Slope stability** is checked by invariants instead: Bishop always exceeds
+  Fellenius, and with `φ = 0` the factor of safety is exactly linear in cohesion.
+- **Shared flexure engine** — `tests/test_flexion.py` forces every module's
+  wrapper to agree, so the formula cannot drift into three divergent copies.
+- **Steel weights** are computed from the geometric area of the bar diameter and
+  match the ASTM A615 catalogue within 0.7% across all nine bar sizes, so the
+  bar schedule reconciles with the BIM model rather than approximating it.
+- **Duplicated logic is the recurring bug**, so it gets its own tests. Three
+  separate copies of one rule had already drifted: the section-name parser, the
+  flexure formula, and `Ta = Ct·hn^α`, whose second copy matched the table key
+  as a substring and silently sent every wall system to the moment-frame
+  default — a 32% shortfall in base shear on a 30 m building, invisible below
+  15 m because both periods land on the spectrum plateau. Each now has a test
+  asserting the wrapper and the single source return the same number.
 
 ## Run the tests
 
@@ -84,7 +115,7 @@ python -m unittest discover -s tests -v
 ```
 
 ```
-Ran 94 tests ... OK
+Ran 382 tests ... OK
 ```
 
 ## Tech stack (full application)

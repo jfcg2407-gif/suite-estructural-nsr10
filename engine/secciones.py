@@ -8,8 +8,10 @@ enteros y sobre 'C27.5x30' enganchaba «5x30» → columna de 5×30 cm en el mod
 (bug silencioso), mientras el linter y el exportador .e2k sí aceptaban
 decimales. Este módulo es LA gramática; los parsers locales quedan como
 wrappers finos (cada uno conserva su firma/unidades/defaults) y
-tests/test_secciones.py::TestConsistenciaEntreModulos exige que TODOS
-coincidan — una divergencia futura rompe la batería.
+tests/test_secciones.py::TestConsistenciaEntreModulos exige que coincidan —
+una divergencia futura rompe la batería. En este repositorio público solo está
+el wrapper de despiece.py; el resto de los consumidores vive en la app privada
+y su batería corre allá.
 
 Gramática canónica: prefijo de letras OPCIONAL + número (con decimales) +
 'x'/'X' + número, tolerando espacios: 'C30x30', 'V25x35', '40x60',

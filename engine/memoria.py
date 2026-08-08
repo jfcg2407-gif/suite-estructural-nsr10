@@ -1,0 +1,361 @@
+"""
+Memoria de cálculo en texto — lo que lee el revisor, no la máquina.
+
+Los módulos de cálculo devuelven diccionarios: exactos, completos e ilegibles.
+Una memoria de cálculo es otra cosa — tiene que dejar RASTREAR cada número
+hasta la fórmula y el dato que lo produjo, porque quien la revisa no va a
+correr el código: va a seguir la cuenta con una calculadora.
+
+Criterios de este módulo:
+
+  · Cada resultado va con la fórmula que lo generó, no solo el valor.
+  · Los veredictos son explícitos y comparan contra el mínimo exigido.
+  · Lo que NO se verificó se dice. Una memoria que calla lo que no cubrió es
+    peor que una que no existe, porque da confianza falsa.
+  · Sin dependencias: texto plano, para que la memoria salga igual en la app,
+    en un correo o en un archivo.
+
+Módulo PURO.
+"""
+from __future__ import annotations
+
+ANCHO = 78
+
+
+def _linea(car: str = "─") -> str:
+    return car * ANCHO
+
+
+def _titulo(txt: str) -> list[str]:
+    return [_linea("═"), txt.upper().center(ANCHO), _linea("═"), ""]
+
+
+def _seccion(txt: str) -> list[str]:
+    return ["", txt.upper(), _linea(), ""]
+
+
+def _dato(etiqueta: str, valor, unidad: str = "", formula: str = "") -> str:
+    """Una línea de dato: etiqueta, valor con unidad y, si la hay, la fórmula."""
+    if isinstance(valor, float):
+        v = f"{valor:>12,.3f}"
+    elif isinstance(valor, bool):
+        v = f"{'SÍ' if valor else 'NO':>12}"
+    else:
+        v = f"{valor:>12}"
+    base = f"  {etiqueta:<34}{v} {unidad:<10}"
+    return base + (f" {formula}" if formula else "")
+
+
+def _veredicto(nombre: str, valor: float, minimo: float, cumple: bool,
+               unidad: str = "") -> str:
+    marca = "CUMPLE" if cumple else "NO CUMPLE"
+    return (f"  {nombre:<34}{valor:>12,.3f} {unidad:<6}"
+            f" ≥ {minimo:>6,.2f}   {marca}")
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# MURO DE CONTENCIÓN
+# ══════════════════════════════════════════════════════════════════════════════
+
+def memoria_muro(resultado: dict, geometria: dict, suelo: dict,
+                 diseno: dict | None = None, sismo: dict | None = None,
+                 global_: dict | None = None,
+                 proyecto: str = "") -> str:
+    """Memoria del muro en voladizo a partir de los resultados de los módulos.
+
+    Args:
+        resultado: salida de muro_contencion.verificar
+        geometria: dict con H, t_zapata, L_base, a_punta, t_pantalla
+        suelo:     dict con gamma_relleno, phi_grados, sigma_adm, mu_friccion
+        diseno:    salida de muro_contencion.disenar (opcional)
+        sismo:     salida de muro_contencion.verificar_sismo (opcional)
+        global_:   salida de verificar_estabilidad_global (opcional)
+    """
+    L = []
+    L += _titulo("memoria de cálculo — muro de contención en voladizo")
+    if proyecto:
+        L.append(f"  Proyecto: {proyecto}")
+        L.append("")
+    L.append("  Norma: NSR-10 · Títulos C (concreto) y H (geotecnia)")
+    L.append("  Unidades: m, Tn, Tn/m², kg/cm²")
+
+    L += _seccion("1. geometría")
+    for k, u in (("H", "m"), ("t_zapata", "m"), ("L_base", "m"),
+                 ("a_punta", "m"), ("t_pantalla", "m")):
+        if k in geometria:
+            L.append(_dato(k.replace("_", " "), float(geometria[k]), u))
+    pes = resultado["pesos"]
+    L.append(_dato("altura de pantalla", pes["h_pantalla"], "m",
+                   "= H − t_zapata"))
+    L.append(_dato("longitud de talón", pes["L_talon"], "m",
+                   "= L_base − a_punta − t_pantalla"))
+
+    L += _seccion("2. suelo y materiales")
+    for k, u in (("gamma_relleno", "Tn/m³"), ("phi_grados", "°"),
+                 ("sigma_adm", "Tn/m²"), ("mu_friccion", "—")):
+        if k in suelo:
+            L.append(_dato(k.replace("_", " "), float(suelo[k]), u))
+
+    emp = resultado["empuje"]
+    L += _seccion("3. empujes")
+    L.append(_dato("Ka", emp["ka"], "—", "= tan²(45 − φ/2)  [Rankine]"))
+    L.append(_dato("Kp", resultado["pasivo"]["kp"], "—", "= tan²(45 + φ/2)"))
+    L.append(_dato("Ea (relleno)", emp["Ea"], "Tn/m", "= ½·Ka·γ·H²"))
+    if emp["Eq"]:
+        L.append(_dato("Eq (sobrecarga)", emp["Eq"], "Tn/m", "= Ka·q·H"))
+    L.append(_dato("E total", emp["E"], "Tn/m"))
+    L.append(_dato("brazo", emp["brazo"], "m", "media ponderada"))
+    L.append(_dato("M volcador", emp["M_volcador"], "Tn·m/m", "= E · brazo"))
+    if not resultado["pasivo"]["Ep"] or resultado["deslizamiento"][
+            "F_resistente"] == pes["W"] * suelo.get("mu_friccion", 0):
+        L.append("")
+        L.append("  Nota: el empuje pasivo NO se considera estabilizante. Ese")
+        L.append("  suelo delante de la punta puede excavarse después.")
+
+    L += _seccion("4. pesos estabilizadores")
+    L.append(f"  {'pieza':<20}{'W [Tn/m]':>12}{'brazo [m]':>12}"
+             f"{'M [Tn·m/m]':>14}")
+    L.append("  " + "─" * (ANCHO - 4))
+    for d in pes["detalle"]:
+        L.append(f"  {d['pieza']:<20}{d['W']:>12,.3f}{d['brazo']:>12,.3f}"
+                 f"{d['M']:>14,.3f}")
+    L.append("  " + "─" * (ANCHO - 4))
+    L.append(f"  {'TOTAL':<20}{pes['W']:>12,.3f}{'':>12}"
+             f"{pes['M_estabilizador']:>14,.3f}")
+
+    L += _seccion("5. verificaciones de estabilidad")
+    vol, des, cap = (resultado["volcamiento"], resultado["deslizamiento"],
+                     resultado["capacidad_portante"])
+    L.append(_veredicto("FS volcamiento", vol["FS"], vol["minimo"],
+                        vol["cumple"]))
+    L.append(_veredicto("FS deslizamiento", des["FS"], des["minimo"],
+                        des["cumple"]))
+    pre = resultado["presiones"]
+    L.append(f"  {'σ máxima':<34}{pre['sigma_max']:>12,.3f} Tn/m²"
+             f"  ≤ {cap['sigma_adm']:>6,.2f}   "
+             f"{'CUMPLE' if cap['cumple'] else 'NO CUMPLE'}")
+    L.append(_dato("σ mínima", pre["sigma_min"], "Tn/m²"))
+    L.append(_dato("excentricidad", pre["excentricidad"], "m",
+                   "= L/2 − x_resultante"))
+    L.append(_dato("resultante en tercio central",
+                   pre["dentro_tercio_central"]))
+
+    if global_ and global_.get("valido"):
+        L += _seccion("6. estabilidad global")
+        L.append(_veredicto("FS global (círculo crítico)", global_["FS"],
+                            global_["minimo"], global_["cumple"]))
+        c = global_["circulo"]
+        L.append(_dato("centro xc", c["xc"], "m"))
+        L.append(_dato("centro yc", c["yc"], "m"))
+        L.append(_dato("radio", c["R"], "m"))
+        L.append(_dato("círculos evaluados", global_["evaluados"]))
+        sc = global_["sobrecarga"]
+        L.append("")
+        L.append(f"  El muro entra como sobrecarga de {sc['presion']:,.3f} "
+                 f"Tn/m² (solo concreto:")
+        L.append(f"  el relleno ya está en el perfil del terreno).")
+
+    if sismo and sismo.get("valido"):
+        L += _seccion("7. verificación sísmica (mononobe-okabe)")
+        s = sismo["sismo"]
+        L.append(_dato("θ", s["theta_grados"], "°", "= arctan(kh/(1−kv))"))
+        L.append(_dato("Kae", s["kae"], "—"))
+        L.append(_dato("Pae", s["Pae"], "Tn/m", "= ½·Kae·γ·H²"))
+        L.append(_dato("ΔPae dinámico", s["delta_Pae"], "Tn/m",
+                       "actúa a 0.6H (Seed-Whitman)"))
+        L.append(_veredicto("FS volcamiento sismo",
+                            sismo["volcamiento"]["FS"],
+                            sismo["volcamiento"]["minimo"],
+                            sismo["volcamiento"]["cumple"]))
+        L.append(_veredicto("FS deslizamiento sismo",
+                            sismo["deslizamiento"]["FS"],
+                            sismo["deslizamiento"]["minimo"],
+                            sismo["deslizamiento"]["cumple"]))
+
+    if diseno:
+        L += _seccion("8. refuerzo")
+        for pieza in ("pantalla", "punta", "talon"):
+            p = diseno.get(pieza)
+            if not p or not p.get("As_req_cm2_m"):
+                continue
+            L.append(f"  {pieza.upper()}")
+            L.append(_dato("Mu", p.get("Mu", 0.0), "Tn·m/m"))
+            L.append(_dato("d útil", p.get("d_cm", 0.0), "cm"))
+            L.append(_dato("As por flexión", p.get("As_flexion_cm2_m", 0.0),
+                           "cm²/m"))
+            L.append(_dato("As mínimo", p.get("As_min_cm2_m", 0.0), "cm²/m"))
+            L.append(_dato("As requerido", p["As_req_cm2_m"], "cm²/m",
+                           "manda el mínimo" if p.get("manda_minimo") else ""))
+            L.append(f"  {'refuerzo':<34}{p['refuerzo']['texto']:>12}")
+            cu = p.get("cuantia", {})
+            if cu:
+                L.append(_dato("ρ / ρmáx",
+                               cu["rho"] / cu["rho_max"] if cu["rho_max"] else 0,
+                               "—",
+                               "sección suficiente" if cu["seccion_suficiente"]
+                               else "SECCIÓN INSUFICIENTE — engrosar"))
+            L.append(f"  {'cortante':<34}"
+                     f"{'CUMPLE' if p.get('corte_cumple') else 'NO CUMPLE':>12}"
+                     f"   Vu={p.get('Vu', 0):,.2f} ≤ φVc={p.get('phiVc', 0):,.2f}")
+            L.append("")
+
+    L += _seccion("veredicto")
+    L.append(f"  Estabilidad estática: "
+             f"{'CUMPLE' if resultado['cumple_todo'] else 'NO CUMPLE'}")
+    if sismo and sismo.get("valido"):
+        L.append(f"  Estabilidad sísmica:  "
+                 f"{'CUMPLE' if sismo['cumple_todo'] else 'NO CUMPLE'}")
+    if global_ and global_.get("valido"):
+        L.append(f"  Estabilidad global:   "
+                 f"{'CUMPLE' if global_['cumple'] else 'NO CUMPLE'}")
+    if diseno:
+        L.append(f"  Secciones de concreto: "
+                 f"{'CUMPLEN' if diseno.get('corte_cumple_todo') else 'NO CUMPLEN'}")
+
+    L += _seccion("alcance — lo que esta memoria NO cubre")
+    faltantes = []
+    if not sismo:
+        faltantes.append("verificación sísmica (H.4.6)")
+    if not global_:
+        faltantes.append("estabilidad global / falla profunda")
+    if not diseno:
+        faltantes.append("diseño del refuerzo")
+    faltantes += ["asentamientos", "drenaje del trasdós",
+                  "juntas de dilatación y construcción"]
+    for f in faltantes:
+        L.append(f"  · {f}")
+
+    L.append("")
+    L.append(_linea("═"))
+    return "\n".join(L)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# CABEZAL DE PILOTES
+# ══════════════════════════════════════════════════════════════════════════════
+
+def memoria_cabezal(resultado: dict, capacidad: dict | None = None,
+                    traccion: dict | None = None,
+                    proyecto: str = "") -> str:
+    """Memoria del cabezal a partir de cabezal_pilotes.verificar_cabezal."""
+    L = []
+    L += _titulo("memoria de cálculo — cabezal de pilotes")
+    if proyecto:
+        L.append(f"  Proyecto: {proyecto}")
+        L.append("")
+    L.append("  Norma: NSR-10 · Títulos C (concreto) y H (geotecnia)")
+    L.append("  Unidades: m, Tn, Tn/m²")
+
+    gr = resultado["grupo"]
+    L += _seccion("1. grupo de pilotes")
+    L.append(_dato("configuración", f"{gr['m']} × {gr['n']}"))
+    L.append(_dato("número de pilotes", gr["n_pilotes"]))
+    L.append(_dato("s / D", gr["s_sobre_D"], "—",
+                   "separación mínima 2.5·D"))
+    L.append(_dato("separación suficiente", gr["separacion_suficiente"]))
+    L.append(_dato("eficiencia η", gr["eficiencia"], "—",
+                   "Converse-Labarre"))
+
+    if capacidad:
+        L += _seccion("2. capacidad de un pilote")
+        fr = capacidad.get("friccion", {})
+        pu = capacidad.get("punta", {})
+        if "detalle" in fr:
+            L.append(f"  {'estrato':<12}{'método':<14}{'fs':>10}"
+                     f"{'espesor':>10}{'aporte':>12}")
+            L.append("  " + "─" * (ANCHO - 4))
+            for i, d in enumerate(fr["detalle"], 1):
+                L.append(f"  {i:<12}{d.get('metodo', d.get('tipo', '')):<14}"
+                         f"{d['fs']:>10,.3f}{d['espesor']:>10,.2f}"
+                         f"{d['aporte']:>12,.3f}")
+            L.append("  " + "─" * (ANCHO - 4))
+        L.append(_dato("Qs fricción", fr.get("Qs", 0.0), "Tn"))
+        L.append(_dato("Qp punta", pu.get("Qp", 0.0), "Tn"))
+        L.append(_dato("Qu último", capacidad.get("Qu", 0.0), "Tn"))
+        L.append(_dato("Q admisible", capacidad.get("Q_adm", 0.0), "Tn",
+                       "FS distintos para fricción y punta"))
+
+    rep = resultado["reparto"]
+    L += _seccion("3. reparto de cargas (cabezal rígido)")
+    L.append("  Qi = P/n + Mx·yi/Σy² + My·xi/Σx²")
+    L.append("")
+    L.append(f"  {'pilote':<10}{'x [m]':>10}{'y [m]':>10}{'Q [Tn]':>14}")
+    L.append("  " + "─" * (ANCHO - 4))
+    for i, ((x, y), q) in enumerate(zip(resultado["posiciones"],
+                                        rep["cargas"]), 1):
+        marca = "  ← tracción" if q < 0 else ""
+        L.append(f"  {i:<10}{x:>10,.2f}{y:>10,.2f}{q:>14,.3f}{marca}")
+    L.append("  " + "─" * (ANCHO - 4))
+    L.append(_dato("Q máxima", rep["Q_max"], "Tn"))
+    L.append(_dato("Q mínima", rep["Q_min"], "Tn"))
+
+    cap = resultado["capacidad"]
+    L += _seccion("4. verificación de capacidad")
+    L.append(f"  {'Q máx por pilote':<34}{cap['Q_max']:>12,.3f} Tn"
+             f"   ≤ {cap['Q_adm_efectiva']:>8,.3f}   "
+             f"{'CUMPLE' if cap['cumple'] else 'NO CUMPLE'}")
+    L.append(_dato("Q adm × eficiencia", cap["Q_adm_efectiva"], "Tn",
+                   f"= {resultado['Q_adm_pilote']:,.2f} × {gr['eficiencia']:,.3f}"))
+
+    pun = resultado["punzonamiento"]
+    L += _seccion("5. punzonamiento del cabezal")
+    L.append(_dato("d útil", pun["d"], "m"))
+    L.append(_dato("bo perímetro crítico", pun["bo"], "m", "= π(D + d)"))
+    L.append(_dato("φVc", pun["phiVc"], "Tn", "= φ·1.06·√f'c·bo·d"))
+    L.append(f"  {'Vu = Q máx':<34}{pun['Vu']:>12,.3f} Tn"
+             f"   ≤ {pun['phiVc']:>8,.3f}   "
+             f"{'CUMPLE' if pun['cumple'] else 'NO CUMPLE'}")
+    L.append(_dato("aprovechamiento", pun["aprovechamiento"], "—"))
+
+    if "flexion_x" in resultado:
+        L += _seccion("6. flexión y cortante del cabezal")
+        for eje in ("x", "y"):
+            fl = resultado[f"flexion_{eje}"]
+            co = resultado[f"cortante_{eje}"]
+            mo = resultado[f"momento_{eje}"]
+            L.append(f"  DIRECCIÓN {eje.upper()}")
+            L.append(_dato("Mu en cara de columna", mo["Mu"], "Tn·m",
+                           f"{mo['n_aportan']} pilote(s) fuera de la cara"))
+            L.append(_dato("As requerido", fl["As_req_cm2"], "cm²",
+                           "manda el mínimo" if fl["manda_minimo"] else ""))
+            L.append(f"  {'cortante 1 dirección':<34}"
+                     f"{'CUMPLE' if co['cumple'] else 'NO CUMPLE':>12}"
+                     f"   Vu={co['Vu']:,.2f} ≤ φVc={co['phiVc']:,.2f}")
+            L.append("")
+
+    if traccion and traccion.get("aplica"):
+        L += _seccion("7. tracción — arrancamiento")
+        L.append("  Al levantar, la punta NO aporta y el peso propio SÍ.")
+        L.append("")
+        ind, blo = traccion["individual"], traccion["bloque"]
+        L.append(_dato("T máxima por pilote", traccion["T_max_pilote"], "Tn"))
+        L.append(_dato("T total del grupo", traccion["T_total"], "Tn"))
+        L.append(_dato("Q adm individual", ind["Q_adm_traccion"], "Tn",
+                       f"= ({ind['factor']}·Qs + W)/{ind['fs']}"))
+        L.append(_dato("Q adm bloque", blo["Q_adm_bloque"], "Tn",
+                       "perímetro·Σ(su·ΔL) + W_suelo + W_cabezal"))
+        L.append(_dato("modo crítico", traccion["modo_critico"]))
+        L.append(f"  {'tracción':<34}"
+                 f"{'CUMPLE' if traccion['cumple'] else 'NO CUMPLE':>12}")
+
+    L += _seccion("veredicto")
+    L.append(f"  Cabezal y grupo: "
+             f"{'CUMPLE' if resultado['cumple_todo'] else 'NO CUMPLE'}")
+    if rep["hay_traccion"] and not traccion:
+        L.append("  ATENCIÓN: hay pilotes traccionados y NO se verificó el")
+        L.append("  arrancamiento. Falta ese chequeo.")
+
+    L += _seccion("alcance — lo que esta memoria NO cubre")
+    faltantes = []
+    if not capacidad:
+        faltantes.append("capacidad geotécnica del pilote")
+    if not traccion and rep["hay_traccion"]:
+        faltantes.append("arrancamiento de los pilotes traccionados")
+    faltantes += ["asentamiento del grupo", "carga lateral y momento en el pilote",
+                  "refuerzo longitudinal del pilote", "efecto de fricción negativa"]
+    for f in faltantes:
+        L.append(f"  · {f}")
+
+    L.append("")
+    L.append(_linea("═"))
+    return "\n".join(L)

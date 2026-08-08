@@ -32,8 +32,11 @@ DENSIDAD_ACERO = 7850.0   # kg/m³
 
 # Diámetros nominales (mm) por nº de barra US — ÚNICA fuente (la comparte bim.refuerzo para
 # pesar IGUAL). El peso de fábrica del acero se calcula por la SECCIÓN GEOMÉTRICA del Ø
-# (π/4·Ø²·ρ = el kg/m de catálogo), NO por el área NOMINAL redondeada (#4 = 1.29 cm² es solo
-# para As/resistencia; pesar con ella sobre-reporta ~1.9%).
+# (π/4·Ø²·ρ = el kg/m de catálogo, verificado contra tabla ASTM A615 en las 9 barras dentro
+# de 0.7%), NO por el área NOMINAL redondeada, que es solo para As/resistencia. El desfase de
+# pesar por área nominal depende de cuánto redondeó esa barra: #4 (1.29 cm²) sobre-reporta
+# 1.8%, la #6 SUB-reporta 0.4% y el resto queda por debajo de 0.7%. Por eso no se corrige con
+# un factor: se pesa por el diámetro.
 NUM_DIAM_MM = {2: 6.4, 3: 9.5, 4: 12.7, 5: 15.9, 6: 19.05, 7: 22.2,
                8: 25.4, 9: 28.65, 10: 32.26, 11: 35.81}
 
@@ -84,6 +87,11 @@ def estribos_viga(Av_m2m: float, b_cm: float, h_cm: float,
     s_cort = (n_ramas * ESTRIBO_AREA) / Av_cm2m * 100 if Av_cm2m > 0.01 else 999.0  # más ramas → +Av
     s_zona  = _floor_cm(min(s_conf, s_cort))
     s_resto = _floor_cm(min(d / 2, s_cort, 30.0))
+    # El redondeo de `_floor_cm` es conservador (baja el espaciamiento) SALVO en su
+    # piso de 5 cm: si el cortante pide menos de eso, el estribo Ø3/8" a 5 cm NO
+    # alcanza y el dato salía sin avisar. Se reporta en vez de callarse: la salida
+    # es la sección o el diámetro de estribo, y eso lo decide quien llama.
+    cumple_cortante = max(s_zona, s_resto) <= s_cort + 1e-9
     Lconf = 2 * h_cm / 100          # m por extremo
     n_est = (2 * Lconf / (s_zona / 100)
              + max(L_m - 2 * Lconf, 0) / (s_resto / 100)) + 2
@@ -94,6 +102,8 @@ def estribos_viga(Av_m2m: float, b_cm: float, h_cm: float,
     return {
         "texto": f'Ø3/8" (#3): 1@5, @{s_zona:g} en 2h={2*h_cm:g} cm, resto @{s_resto:g} cm{rama_txt}',
         "s_conf_cm": s_zona, "s_resto_cm": s_resto, "n_ramas": n_ramas,
+        "s_req_cortante_cm": round(s_cort, 2),
+        "cumple_cortante": cumple_cortante,
         "kg": round(n_est * long_set * ESTRIBO_KG_M, 1),
     }
 
@@ -111,6 +121,7 @@ def estribos_columna(Av_m2m: float, b_cm: float, h_cm: float,
     s_cort = (2 * ESTRIBO_AREA) / Av_cm2m * 100 if Av_cm2m > 0.01 else 999.0
     s_zona  = _floor_cm(min(s_conf, s_cort))
     s_resto = _floor_cm(min(16 * db_long_cm, 48 * ESTRIBO_DE, lado_min, 30.0, s_cort))
+    cumple_cortante = max(s_zona, s_resto) <= s_cort + 1e-9   # ver nota en estribos_viga
     lo = max(b_cm, h_cm, L_m * 100 / 6, 45.0) / 100      # m
     n_est = (2 * lo / (s_zona / 100)
              + max(L_m - 2 * lo, 0) / (s_resto / 100)) + 2
@@ -118,6 +129,8 @@ def estribos_columna(Av_m2m: float, b_cm: float, h_cm: float,
     return {
         "texto": f'Ø3/8" (#3): @{s_zona:g} en lo={lo*100:.0f} cm, resto @{s_resto:g} cm',
         "s_conf_cm": s_zona, "s_resto_cm": s_resto, "lo_cm": round(lo * 100),
+        "s_req_cortante_cm": round(s_cort, 2),
+        "cumple_cortante": cumple_cortante,
         "kg": round(n_est * long_estribo * ESTRIBO_KG_M, 1),
     }
 
@@ -223,6 +236,8 @@ def procesar_columnas(columnas: list[dict]) -> list[dict]:
         est = estribos_columna(float(c.get("Av_m2m", 0)), b, h,
                                DB_CM.get(prop["barra"], 1.59),
                                float(c.get("L", 3.0)))
+        if not est["cumple_cortante"]:
+            estado = "error"     # el Ø3/8" a 5 cm no da el Av: hay que subir sección
         out.append({
             **c,
             "Ag_cm2": round(Ag, 1),
@@ -234,6 +249,7 @@ def procesar_columnas(columnas: list[dict]) -> list[dict]:
             "cuantia_pct": round(cuantia * 100, 2),
             "estribos": est["texto"],
             "kg_estribos": est["kg"],
+            "cumple_cortante": est["cumple_cortante"],
             "estado": estado,
         })
     return out
@@ -260,6 +276,8 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0) -> li
         db_sup = DB_CM.get(filas["sup"]["prop"]["barra"], 1.59)
         est = estribos_viga(float(v.get("Av_m2m", 0)), b, h, db_sup,
                             float(v.get("L", 5.0)))
+        if not est["cumple_cortante"]:
+            estado = "error"     # ver nota en procesar_columnas
         out.append({
             **v,
             "As_min_cm2": round(As_min, 2),
@@ -272,6 +290,7 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0) -> li
             "estribos": est["texto"],
             "kg_estribos": est["kg"],
             "n_ramas": est.get("n_ramas", 2),
+            "cumple_cortante": est["cumple_cortante"],
             "estado": estado,
         })
     return out
