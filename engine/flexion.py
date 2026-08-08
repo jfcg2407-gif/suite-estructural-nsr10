@@ -117,14 +117,48 @@ def as_flexion(Mu_Tnm: float, b_cm: float, d_cm: float, fc: float, fy: float,
             "permitida": eps_t >= EPS_T_MIN}
 
 
+# El Título C escribe las expresiones de cortante SOLO en MPa. Los coeficientes
+# en unidades de obra se DERIVAN con el factor exacto √10.1972; escribirlos ya
+# redondeados —0.53 por 0.5429, 1.06 por 1.0538— hace que la misma regla dé
+# hasta 2.4 % distinto según por qué módulo se entre.
+_K = math.sqrt(10.19716213)
+K_VC_UNI = _K * 0.17      # C.11.2.1.1 — Vc de una dirección (≈0.5429)
+K_VC_PUN = _K * 0.33      # C.11.11.2.1(c) — tercera expresión (≈1.0538)
+K_VS_MAX = _K * 0.66      # C.11.5.7.9 — tope de Vs (≈2.1076)
+ALFA_S = {"interior": 40, "borde": 30, "esquina": 20}   # C.11.11.2.1
+
+
 def vc_unidireccional(b_cm: float, d_cm: float, fc: float) -> float:
-    """Vc [Tn] en cortante de una dirección = 0.53·√f'c·b·d (C.11)."""
-    return 0.53 * math.sqrt(fc) * b_cm * d_cm / 1000.0
+    """Vc [Tn] en cortante de una dirección — C.11.2.1.1: 0.17·√f'c (MPa)."""
+    return K_VC_UNI * math.sqrt(fc) * b_cm * d_cm / 1000.0
 
 
-def vc_punzonamiento(bo_cm: float, d_cm: float, fc: float) -> float:
-    """Vc [Tn] en cortante de dos direcciones = 1.06·√f'c·bo·d (C.11.11)."""
-    return 1.06 * math.sqrt(fc) * bo_cm * d_cm / 1000.0
+def vc_punzonamiento(bo_cm: float, d_cm: float, fc: float,
+                     t1_cm: float | None = None, t2_cm: float | None = None,
+                     alfa_s: int = 40) -> float:
+    """Vc [Tn] de punzonamiento — C.11.11.2.1: el MENOR de las TRES.
+
+        vc = mín[ 0.17(1 + 2/βc) ,  0.083(αs·d/bo + 2) ,  0.33 ] · √f'c   [MPa]
+
+    ⚠ Acá solo estaba la TERCERA, que es la MAYOR de las tres. Faltaban la de
+    βc —relación de lados de la columna— y la de αs·d/bo. En una columna
+    alargada eso sobrestima φVc y una zapata que NO cumple se reporta «ok»:
+
+        0.30×0.60 → sin diferencia      0.25×1.00 → **+29 %**
+        0.20×1.20 → **+46 %**
+
+    `t1_cm`/`t2_cm` son los lados de la columna. Sin ellos se asume βc = 1
+    (cuadrada), donde el primer término da 0.51 y no gobierna nunca — o sea que
+    el resultado es el de antes y ningún llamador viejo cambia de golpe.
+    `alfa_s`: 40 interior, 30 borde, 20 esquina (ver `ALFA_S`).
+    """
+    raiz = math.sqrt(fc)
+    beta_c = (max(t1_cm, t2_cm) / max(min(t1_cm, t2_cm), 1e-9)
+              if t1_cm and t2_cm else 1.0)
+    vc = min(_K * 0.17 * (1.0 + 2.0 / beta_c),
+             _K * 0.083 * (alfa_s * d_cm / max(bo_cm, 1e-9) + 2.0),
+             K_VC_PUN) * raiz
+    return vc * bo_cm * d_cm / 1000.0
 
 
 def beta1(fc: float) -> float:

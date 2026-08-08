@@ -96,7 +96,7 @@ def _estribos_cortante(Vu: float, b_cm: float, d_cm: float, fc: float, fy: float
     raiz = math.sqrt(fc)
     Vs = max(Vu / PHI_CORTE - Vc, 0.0)                    # Tn que deben tomar los estribos
     s_max = min(d_cm / 2.0, 60.0)                         # C.11.5.5.1
-    if Vs > 1.06 * raiz * b_cm * d_cm / 1000.0:           # Vs alto → s_max = d/4 (C.11.5.5.3)
+    if Vs > flexion.K_VC_PUN * raiz * b_cm * d_cm / 1000.0:   # C.11.5.5.3
         s_max = min(d_cm / 4.0, 30.0)
     s_avmin = Av * fyt / max(0.2 * raiz * b_cm, 3.5 * b_cm)   # área mínima C.11.4.6.3
     if Vs > 1e-6:                                         # gobierna la resistencia
@@ -108,7 +108,7 @@ def _estribos_cortante(Vu: float, b_cm: float, d_cm: float, fc: float, fy: float
     s_conf = min(d_cm / 4.0, 6.0 * db_long_cm, 15.0, s_resto)   # confinado en 2h (C.21.3.3)
     _r = lambda s: max(5.0, math.floor(s / 2.5) * 2.5)   # múltiplo práctico de 2.5 cm, mín 5
     s_resto, s_conf = _r(s_resto), _r(s_conf)
-    seccion_ok = Vs <= 2.1 * raiz * b_cm * d_cm / 1000.0  # C.11.5.7.9 (si no, agrandar sección)
+    seccion_ok = Vs <= flexion.K_VS_MAX * raiz * b_cm * d_cm / 1000.0   # C.11.5.7.9
     return {"texto": f'Ø3/8" (#3): @{s_conf:g} en 2h, resto @{s_resto:g} cm',
             "s_conf": s_conf, "s_resto": s_resto, "Vs": round(Vs, 2),
             "Vc": round(Vc, 2), "seccion_ok": seccion_ok}
@@ -342,7 +342,8 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
         bo_ = 2 * ((t1 + d_ / 100) + (t2 + d_ / 100)) * 100    # cm
         return {"d": d_,
                 "Vup": Pu - wnu * (t1 + d_ / 100) * (t2 + d_ / 100),
-                "Vcp": flexion.vc_punzonamiento(bo_, d_, fc),
+                "Vcp": flexion.vc_punzonamiento(bo_, d_, fc,
+                                                t1 * 100, t2 * 100),
                 "Vu1x": wnu * By * max(lv_x - d_ / 100, 0),
                 "Vc1x": _vc_uni(By * 100, d_, fc),
                 "Vu1y": wnu * Bx * max(lv_y - d_ / 100, 0),
@@ -592,7 +593,8 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
         bo_ = 4 * (t2 + d_ / 100) * 100
         return {"d": d_,
                 "Vup": P2uef - wnu2 * (t2 + d_ / 100) ** 2,
-                "phiVcp": PHI_CORTE * flexion.vc_punzonamiento(bo_, d_, fc),
+                "phiVcp": PHI_CORTE * flexion.vc_punzonamiento(
+                    bo_, d_, fc, t2 * 100, t2 * 100),
                 "Vu1": wnu2 * B2 * max(lv2 - d_ / 100, 0),
                 "phiVc1": PHI_CORTE * _vc_uni(B2 * 100, d_, fc)}
 

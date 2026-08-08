@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from engine import flexion
 from engine import zapatas
 from engine.zapatas import (COMBO_E060, COMBO_NSR10, presion_biaxial,
                             presion_biaxial_efectiva,
@@ -479,7 +480,8 @@ class TestPeralteQueNoAlcanza(unittest.TestCase):
             bo = 2 * ((t + d / 100) + (t + d / 100)) * 100
             Pu = 1.2 * caso["PD"] + 1.6 * caso["PL"]
             Vu = Pu - r["Wnu"] * (t + d / 100) * (t + d / 100)
-            phiVc = 0.75 * 1.06 * math.sqrt(210.0) * bo * d / 1000.0
+            phiVc = 0.75 * flexion.vc_punzonamiento(bo, d, 210.0,
+                                                    t * 100, t * 100)
             self.assertAlmostEqual(Vu_dicho, Vu, places=1)
             self.assertAlmostEqual(phiVc_dicho, phiVc, places=1)
 
@@ -518,7 +520,8 @@ class TestPeralteQueNoAlcanza(unittest.TestCase):
             d = zapatas._d_util(r["h"])
             bo = 2 * ((t + d / 100) + (t + d / 100)) * 100
             Vu = (1.2 * PD + 1.6 * PL) - r["Wnu"] * (t + d / 100) ** 2
-            phiVc = 0.75 * 1.06 * math.sqrt(210.0) * bo * d / 1000.0
+            phiVc = 0.75 * flexion.vc_punzonamiento(bo, d, 210.0,
+                                                    t * 100, t * 100)
             self.assertLessEqual(Vu, phiVc * 1.001, msg=f"P={PD+PL} σ={sig}")
 
     def test_la_conectada_tambien_declara_sus_dos_zapatas(self):

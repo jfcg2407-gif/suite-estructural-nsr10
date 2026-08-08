@@ -119,15 +119,19 @@ class TestAsFlexion(unittest.TestCase):
 class TestCortante(unittest.TestCase):
 
     def test_vc_unidireccional(self):
+        """C.11.2.1.1 = 0.17·√f'c en MPa. El coeficiente de obra se DERIVA
+        (≈0.5429); escribirlo redondeado a 0.53 daba 2.4 % menos."""
         v = flexion.vc_unidireccional(100.0, 40.0, 210.0)
-        self.assertAlmostEqual(v, 0.53 * math.sqrt(210.0) * 100.0 * 40.0 / 1000.0,
-                               places=9)
+        esperado = 0.17 * math.sqrt(10.19716213) * math.sqrt(210.0) * 100.0 * 40.0 / 1000.0
+        self.assertAlmostEqual(v, esperado, places=9)
 
-    def test_punzonamiento_es_el_doble_de_coeficiente(self):
-        """1.06 contra 0.53: en dos direcciones el concreto da el doble."""
+    def test_la_razon_punzonamiento_cortante_es_033_sobre_017(self):
+        """Con columna cuadrada y bo grande manda la tercera expresión, así que
+        la razón es 0.33/0.17 = 1.94 — NO 2.0. El «doble» era un artefacto de
+        los coeficientes redondeados (1.06/0.53)."""
         uni = flexion.vc_unidireccional(100.0, 40.0, 210.0)
         pun = flexion.vc_punzonamiento(100.0, 40.0, 210.0)
-        self.assertAlmostEqual(pun / uni, 2.0, places=9)
+        self.assertAlmostEqual(pun / uni, 0.33 / 0.17, places=9)
 
 
 class TestCuantias(unittest.TestCase):
@@ -369,3 +373,76 @@ class TestConstantesDeNormaSonUnaSola(unittest.TestCase):
             if isinstance(n, ast.Import):
                 internos += [a.name for a in n.names if a.name.startswith("engine")]
         self.assertEqual(internos, [])
+
+
+class TestPunzonamientoTresTerminos(unittest.TestCase):
+    """C.11.11.2.1 pide el MENOR de tres expresiones; acá estaba solo la tercera.
+
+    La tercera —0.33·√f'c— es la MAYOR de las tres, así que usarla sola
+    SOBRESTIMA la capacidad. Faltaban la de βc (relación de lados de la columna)
+    y la de αs·d/bo. En una columna alargada eso hace que una zapata que NO
+    cumple punzonamiento se reporte «ok»:
+
+        0.30×0.60 → sin diferencia
+        0.25×1.00 → **+29 %**
+        0.20×1.20 → **+46 %**
+
+    Sin las dimensiones de columna se asume βc = 1 (cuadrada), donde el primer
+    término da 0.51 y nunca gobierna: el resultado es el de antes, así que
+    ningún llamador viejo cambia de golpe.
+    """
+
+    def _bo(self, cb, ch, d):
+        return 2 * ((cb + d) + (ch + d)) * 100      # cm, columna interior
+
+    def test_la_columna_cuadrada_no_cambia(self):
+        for lado, d in ((0.30, 0.40), (0.40, 0.50), (0.50, 0.60)):
+            bo = self._bo(lado, lado, d)
+            con = flexion.vc_punzonamiento(bo, d * 100, 210.0,
+                                           lado * 100, lado * 100)
+            sin = flexion.vc_punzonamiento(bo, d * 100, 210.0)
+            self.assertAlmostEqual(con, sin, places=9, msg=f"{lado}x{lado}")
+
+    def test_la_columna_alargada_baja_la_capacidad(self):
+        casos = [((0.25, 1.00, 0.50), 0.20), ((0.20, 1.20, 0.35), 0.30)]
+        for (cb, ch, d), minimo in casos:
+            bo = self._bo(cb, ch, d)
+            con = flexion.vc_punzonamiento(bo, d * 100, 210.0, cb * 100, ch * 100)
+            sin = flexion.vc_punzonamiento(bo, d * 100, 210.0)
+            self.assertLess(con, sin * (1 - minimo), msg=f"{cb}x{ch}")
+
+    def test_nunca_supera_la_tercera_expresion(self):
+        """El mínimo de tres nunca puede pasarse del tercer término."""
+        for cb, ch, d in ((0.30, 0.30, 0.40), (0.25, 1.00, 0.50),
+                          (0.20, 1.20, 0.35), (0.40, 0.80, 0.60)):
+            bo = self._bo(cb, ch, d)
+            tope = flexion.K_VC_PUN * math.sqrt(210.0) * bo * (d * 100) / 1000.0
+            self.assertLessEqual(
+                flexion.vc_punzonamiento(bo, d * 100, 210.0, cb * 100, ch * 100),
+                tope + 1e-9, msg=f"{cb}x{ch}")
+
+    def test_mas_alargada_menos_capacidad(self):
+        d = 0.50
+        previo = 1e9
+        for ch in (0.30, 0.60, 1.00, 1.50):
+            bo = self._bo(0.30, ch, d)
+            vc = flexion.vc_punzonamiento(bo, d * 100, 210.0, 30.0, ch * 100)
+            unit = vc * 1000.0 / (bo * d * 100)      # vc unitario
+            self.assertLessEqual(unit, previo + 1e-12, msg=f"ch={ch}")
+            previo = unit
+
+    def test_la_esquina_es_mas_exigente_que_el_interior(self):
+        """αs: 40 interior, 30 borde, 20 esquina (C.11.11.2.1)."""
+        bo, d = self._bo(0.30, 0.30, 0.40), 40.0
+        vals = [flexion.vc_punzonamiento(bo, d, 210.0, 30.0, 30.0,
+                                         flexion.ALFA_S[k])
+                for k in ("interior", "borde", "esquina")]
+        self.assertGreaterEqual(vals[0], vals[1])
+        self.assertGreaterEqual(vals[1], vals[2])
+
+    def test_los_coeficientes_se_derivan(self):
+        K = math.sqrt(10.19716213)
+        self.assertAlmostEqual(flexion.K_VC_UNI, 0.17 * K, places=12)
+        self.assertAlmostEqual(flexion.K_VC_PUN, 0.33 * K, places=12)
+        self.assertAlmostEqual(flexion.K_VS_MAX, 0.66 * K, places=12)
+        self.assertNotAlmostEqual(flexion.K_VC_UNI, 0.53, places=3)

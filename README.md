@@ -10,7 +10,7 @@ This repository is the **public, self-contained core** of a larger desktop
 application: the pure NSR-10 calculation modules and their test suite. The full
 app (Streamlit UI, live ETABS COM integration, Revit/BIM export, and client
 projects) is private. Everything here runs standalone with `numpy` and the
-standard library — **454 unit tests, all green**.
+standard library — **460 unit tests, all green**.
 
 > Built solo as an engineering + software portfolio by a civil engineer who
 > codes. Domain: earthquake-resistant design of concrete frames (NSR-10 Title A
@@ -103,6 +103,11 @@ verified — none of it rests on a number copied from somewhere:
   actual f'c and bar size, not a fixed table. The fixed table this replaced was the
   simple ld at a higher f'c — 23–37% short, and lap length feeds the cut length on
   the bar schedule, so bars were being cut short on site.
+- **Code coefficients are derived, not transcribed.** NSR-10 writes the shear
+  expressions in MPa only; the working-unit forms are computed from them with the
+  exact conversion. Writing them pre-rounded (0.53 for 0.5429, 1.06 for 1.0538)
+  made the same rule give 2.4% different answers depending on which module you
+  entered through.
 - **Steel weights** are computed from the geometric area of the bar diameter and
   match the ASTM A615 catalogue within 0.7% across all nine bar sizes, so the
   bar schedule reconciles with the BIM model rather than approximating it.
@@ -122,7 +127,7 @@ python -m unittest discover -s tests -v
 ```
 
 ```
-Ran 454 tests ... OK
+Ran 460 tests ... OK
 ```
 
 ## Tech stack (full application)
