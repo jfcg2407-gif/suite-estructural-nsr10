@@ -9,8 +9,11 @@ ambos extremos:
 
 En la zona de confinamiento (2h desde la cara), si el cortante sísmico ≥ ½·Ve y
 la carga axial es baja, se toma Vc = 0 (C.21.5.4.2). Estribos:
-    Vs = Ve/φ − Vc      (φ = 0.75);   Av·fy·d / s = Vs
-    s_conf ≤ min(d/4, 6·db_long, 150 mm);  s_resto ≤ d/2;  1er estribo ≤ 50 mm.
+    Vs = Ve/φ − Vc      (φ = 0.75);   Av·fyt·d / s = Vs   (fyt ≤ 420, C.11.4.2)
+    s_conf: `s_max_zona_confinada`, distinta para DES (C.21.5.3.2, Decreto 092
+            de 2011) y DMO (C.21.3.4.6);  1er estribo ≤ 50 mm.
+    s_resto: `s_max_cortante`, d/2 y 600 mm, o la mitad si Vs es alto (C.11.4.5).
+    En las dos zonas, el estribo mínimo si Ve > ½·φ·Vc: `s_max_av_min` (C.11.4.6).
 
 Puro. M en kN·m, longitudes en m, f'c/fy en MPa, V en kN.
 """
@@ -36,9 +39,43 @@ def _redondea(s_mm, lo=50.0):
     return max(lo, math.floor(s_mm / 25.0) * 25.0)   # múltiplo de 25 mm, ≥ lo
 
 
+def s_max_zona_confinada(d_mm, db_long_mm, db_estribo_mm, nivel="DES"):
+    """Separación máxima (mm) de los estribos de confinamiento de una VIGA, en
+    2h desde la cara del apoyo. Fuente única: la usan `disenar_cortante` y
+    `despiece.estribos_viga`.
+
+      DES — C.21.5.3.2, como lo dejó el Decreto 092 de 2011 (anexo técnico,
+            pág. 30 de 97): mín(d/4; 6·db; 150 mm)
+      DMO — C.21.3.4.6: mín(d/4; 8·db; 24·db del estribo; 300 mm)
+
+    ⚠ El texto de 2010 (Decreto 926) trae en C.21.5.3.2 los límites de DMO. Ya
+    no rige: con él los estribos de una viga DES quedan más separados de lo
+    permitido.
+
+    db_long_mm = barra longitudinal principal MÁS PEQUEÑA. Sin nivel, DES."""
+    if str(nivel).upper() == "DES":
+        return min(d_mm / 4.0, 6.0 * db_long_mm, 150.0)            # C.21.5.3.2
+    return min(d_mm / 4.0, 8.0 * db_long_mm, 24.0 * db_estribo_mm, 300.0)  # C.21.3.4.6
+
+
+def s_max_cortante(d_mm, vs_MPa, fc):
+    """Separación máxima (mm) de los estribos que toman cortante: mín(d/2; 600 mm)
+    (C.11.4.5.1), y la mitad si vs = Vs/(bw·d) pasa de 0.33·√f'c (C.11.4.5.3).
+    Fuente única: la usan `disenar_cortante` y, en `despiece`, vigas y columnas."""
+    s_max = min(d_mm / 2.0, 600.0)
+    return s_max / 2.0 if vs_MPa > 0.33 * math.sqrt(fc) else s_max
+
+
+def s_max_av_min(Av_mm2, bw_mm, fc, fyt):
+    """Separación (mm) a la que `Av_mm2` da justo el acero mínimo de cortante,
+    Av,mín = máx(0.062·√f'c; 0.35)·bw·s/fyt (C.11.4.6.3). Se exige donde
+    Vu > ½·φ·Vc (C.11.4.6.1). La usan `disenar_cortante` y `despiece`."""
+    return Av_mm2 * fyt / (max(0.062 * math.sqrt(fc), 0.35) * bw_mm)
+
+
 def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
                      Vg_kN=0.0, db_long_mm=15.9, recub=0.05, nivel="DES",
-                     Av_mm2=AV_3_MM2, V2max_kN=None):
+                     Av_mm2=AV_3_MM2, V2max_kN=None, db_estribo_mm=9.5):
     """
     Cortante de viga por CAPACIDAD según el nivel de disipación:
       DES (C.21.5.4): Ve con Mpr (1.25·fy); Vc=0 en zona confinada si el sismo
@@ -55,6 +92,8 @@ def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
     V2max_kN = |V2| máx de las combos de RESISTENCIA (lector momentos_viga); la
     parte sísmica se reconstruye como E ≈ V2max − Vg → (b) = 2·V2max − Vg. Sin
     V2max (None/0) la ruta (b) no aplica (queda solo capacidad, conservador).
+    db_long_mm = diámetro de la barra longitudinal MÁS PEQUEÑA; db_estribo_mm =
+    diámetro del estribo (solo cuenta en DMO), #3 por defecto.
     Devuelve M (Mpr o Mn), Ve, Vc, Vs, la `ruta` que gobernó y estribos.
     """
     es_des = str(nivel).upper() == "DES"
@@ -81,14 +120,20 @@ def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
 
     # Vc = 0 en zona confinada si el sismo domina (≥ ½ Ve) — C.21.5.4.2 (SOLO DES)
     vc_cero = bool(es_des and Ve > 0 and V_cap >= 0.5 * Ve)
-    Vc = 0.0 if vc_cero else 0.17 * math.sqrt(fc) * b * d / 1000.0   # kN
+    Vc_seccion = 0.17 * math.sqrt(fc) * b * d / 1000.0               # kN
+    Vc = 0.0 if vc_cero else Vc_seccion
     Vs = max(Ve / PHI_V - Vc, 0.0)             # kN
 
     Vs_N = Vs * 1000.0
-    s_req = (Av_mm2 * fy * d / Vs_N) if Vs_N > 0 else d / 2.0        # mm
-    s_conf_max = min(d / 4.0, 6.0 * db_long_mm, 150.0)
-    s_conf = _redondea(min(s_req, s_conf_max))
-    s_resto = _redondea(min(s_req, d / 2.0))
+    fyt = min(fy, 420.0)                       # C.11.4.2
+    s_req = (Av_mm2 * fyt * d / Vs_N) if Vs_N > 0 else d / 2.0       # mm
+    s_conf_max = s_max_zona_confinada(d, db_long_mm, db_estribo_mm, nivel)
+    s_max = s_max_cortante(d, Vs_N / (b * d), fc)
+    # C.11.4.6.1 con el Vc de la sección: C.21.5.4.2 solo lo anula en 2h
+    if Ve > 0.5 * PHI_V * Vc_seccion:
+        s_max = min(s_max, s_max_av_min(Av_mm2, b, fc, fyt))
+    s_conf = _redondea(min(s_req, s_conf_max, s_max))
+    s_resto = _redondea(min(s_req, s_max))
 
     avisos = []
     # Tope C.11.4.7.9: Vs ≤ 0.66·√f'c·b·d (fc en MPa — 2.2 es el coef. de kg/cm²)
@@ -116,6 +161,11 @@ def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
             f"El estribo de {Av_mm2:.0f} mm² a {s_min_provisto:.0f} mm no alcanza el Vs "
             f"requerido (pide {s_req:.0f} mm y el mínimo constructivo son 50 mm) — "
             f"subir el diámetro del estribo, agregar ramas o aumentar la sección.")
+    if s_min_provisto > s_max + 1e-9:
+        cumple_cortante = False
+        avisos.append(
+            f"La separación máxima por cortante es {s_max:.0f} mm (C.11.4.5) y el "
+            f"mínimo constructivo son 50 mm — aumentar la altura.")
 
     return {
         "nivel": "DES" if es_des else "DMO",

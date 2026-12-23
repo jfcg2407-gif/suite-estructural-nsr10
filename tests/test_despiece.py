@@ -116,24 +116,67 @@ class TestProponerBarras(unittest.TestCase):
 
 
 class TestEstribosViga(unittest.TestCase):
-    """NSR-10 C.21.3.4 — zona confinada 2h, s ≤ mín(d/4, 8db, 24de, 30)."""
+    """Zona confinada de 2h, según el nivel de disipación:
+      DES, C.21.5.3.2 (Decreto 092 de 2011): s ≤ mín(d/4; 6·db; 15 cm)
+      DMO, C.21.3.4.6: s ≤ mín(d/4; 8·db; 24·de; 30 cm)"""
 
-    def _r(self, Av=0.0006, b=30.0, h=50.0, db=1.59, L=6.0):
-        return despiece.estribos_viga(Av, b, h, db, L)
+    # (b, h, db) en cm
+    VIGAS = ((25.0, 40.0, 1.27), (30.0, 50.0, 1.59), (40.0, 70.0, 2.54),
+             (20.0, 30.0, 1.27), (30.0, 60.0, 1.27), (40.0, 90.0, 2.54))
 
-    def test_confinamiento_respeta_los_cuatro_limites(self):
-        for b, h, db in ((25.0, 40.0, 1.27), (30.0, 50.0, 1.59),
-                         (40.0, 70.0, 2.54), (20.0, 30.0, 1.27)):
-            r = self._r(b=b, h=h, db=db)
-            d = h - 6.0
-            limite = min(d / 4, 8 * db, 24 * despiece.ESTRIBO_DE, 30.0)
-            self.assertLessEqual(r["s_conf_cm"], limite + 1e-9,
-                                 msg=f"{b}x{h}, db={db}")
+    def _r(self, Av=0.0006, b=30.0, h=50.0, db=1.59, L=6.0, **kw):
+        return despiece.estribos_viga(Av, b, h, db, L, **kw)
+
+    def test_sin_nivel_rige_el_limite_de_des(self):
+        """V30x60 con barra #4 y sin cortante que gobierne: d = 54 cm →
+        mín(13.5; 6·1.27 = 7.62; 15) = 7.62 → @7.5. Con el 8·db del texto de
+        2010 salía 10.16 → @10, más separado de lo permitido."""
+        r = self._r(Av=0.0, h=60.0, db=1.27)
+        self.assertEqual(r["s_conf_cm"], 7.5)
+        self.assertIn("@7.5 en 2h", r["texto"])
+
+    def test_des_respeta_los_tres_limites_del_decreto_092(self):
+        for b, h, db in self.VIGAS:
+            limite = min((h - 6.0) / 4, 6 * db, 15.0)
+            self.assertLessEqual(self._r(Av=0.0, b=b, h=h, db=db, nivel="DES")["s_conf_cm"],
+                                 limite + 1e-9, msg=f"{b}x{h}, db={db}")
+
+    def test_dmo_respeta_los_cuatro_limites(self):
+        for b, h, db in self.VIGAS:
+            limite = min((h - 6.0) / 4, 8 * db, 24 * despiece.ESTRIBO_DE, 30.0)
+            self.assertLessEqual(self._r(Av=0.0, b=b, h=h, db=db, nivel="DMO")["s_conf_cm"],
+                                 limite + 1e-9, msg=f"{b}x{h}, db={db}")
+
+    def test_dmo_conserva_el_ocho_db(self):
+        """La misma V30x60 en DMO: mín(13.5; 8·1.27 = 10.16; 22.8; 30) → @10."""
+        r = self._r(Av=0.0, h=60.0, db=1.27, nivel="DMO")
+        self.assertEqual(r["s_conf_cm"], 10.0)
 
     def test_resto_no_pasa_de_medio_peralte(self):
         for h in (30.0, 50.0, 70.0):
             r = self._r(h=h)
             self.assertLessEqual(r["s_resto_cm"], (h - 6.0) / 2 + 1e-9)
+
+    def test_cortante_alto_reduce_el_limite_a_la_mitad(self):
+        """C.11.4.5.3. V30x40, d = 34 cm, f'c 21: con Av = 11 cm²/m, Vs/(bw·d) =
+        0.0011·420/0.30 = 1.54 MPa > 0.33·√21 = 1.512 → d/4 = 8.5 → @7.5. Por
+        resistencia alcanza con 12.9 y salía @12.5. Con 10 cm²/m son 1.40 MPa."""
+        self.assertEqual(self._r(Av=11e-4, h=40.0)["s_resto_cm"], 7.5)
+        self.assertEqual(self._r(Av=10e-4, h=40.0)["s_resto_cm"], 12.5)
+
+    def test_el_limite_del_cortante_alto_depende_del_concreto(self):
+        """La misma viga con f'c 28: 0.33·√28 = 1.746 MPa y sigue en d/2."""
+        self.assertEqual(self._r(Av=11e-4, h=40.0, fc=28.0)["s_resto_cm"], 12.5)
+
+    def test_marca_que_no_llega_a_d_cuartos(self):
+        """V25x25 con cortante alto: d/4 = 4.75 y el mínimo constructivo es 5."""
+        self.assertFalse(self._r(Av=10e-4, b=25.0, h=25.0)["cumple_cortante"])
+
+    def test_el_resto_no_pasa_del_estribo_minimo(self):
+        """C.11.4.6.3. V65x80 con 3 ramas #3 y acero de 280 MPa: 213·280/(0.35·
+        650) = 262 mm → @25. Con 420 son 393 y manda el tope práctico de 30."""
+        self.assertEqual(self._r(Av=0.0, b=65.0, h=80.0, fyt=280.0)["s_resto_cm"], 25.0)
+        self.assertEqual(self._r(Av=0.0, b=65.0, h=80.0)["s_resto_cm"], 30.0)
 
     def test_confinada_mas_apretada_que_el_resto(self):
         r = self._r()
@@ -171,30 +214,181 @@ class TestEstribosViga(unittest.TestCase):
 
 
 class TestEstribosColumna(unittest.TestCase):
-    """NSR-10 C.21.4.4 — lo = máx(b, h, L/6, 45 cm); s ≤ mín(8db, b/2, 15)."""
+    """Columna DMO, NSR-10 C.21.3.5 (la cita vieja, C.21.4.4, es de muros).
 
-    def _r(self, Av=0.0006, b=40.0, h=40.0, db=1.59, L=3.0):
-        return despiece.estribos_columna(Av, b, h, db, L)
+    Separación en ℓo, la menor de:
+      C.21.3.5.6: 8·db; 16·de; un tercio del lado menor; 15 cm
+      C.21.3.5.7: la que da Ash ≥ 0.2·(s·bc·f'c/fyt)·(Ag/Ach − 1)  (C.21-2)
+                  y Ash ≥ 0.06·s·bc·f'c/fyt                        (C.21-3)
+    ℓo ≥ máx(ℓn/6; lado mayor; 50 cm). Fuera de ℓo, 2·s (C.21.3.5.11)."""
 
-    def test_confinamiento_respeta_los_tres_limites(self):
-        for b, h, db in ((30.0, 30.0, 1.27), (40.0, 40.0, 1.59),
-                         (30.0, 60.0, 2.22)):
-            r = self._r(b=b, h=h, db=db)
-            self.assertLessEqual(r["s_conf_cm"],
-                                 min(8 * db, min(b, h) / 2, 15.0) + 1e-9,
-                                 msg=f"{b}x{h}")
+    def _r(self, Av=0.0, b=40.0, h=40.0, db=1.91, L=3.0, **kw):
+        return despiece.estribos_columna(Av, b, h, db, L, **kw)
+
+    def test_un_tercio_del_lado_menor(self):
+        """C40x40, #6, f'c 17: mín(15.3; 15.2; 40/3 = 13.3; 15) y Ash pide 14.6
+        → 13.3 → @12.5. Con la mitad del lado salía @15."""
+        self.assertEqual(self._r(fc=17.0)["s_conf_cm"], 12.5)
+
+    def test_ocho_db_de_la_longitudinal(self):
+        """C60x60, #4, f'c 21: 8·1.27 = 10.16 manda sobre 15.2, 20, 15 y Ash
+        (3 ramas: 3·0.71/(0.0033136·52) = 12.4) → @10."""
+        self.assertEqual(self._r(b=60.0, h=60.0, db=1.27)["s_conf_cm"], 10.0)
+
+    def test_ash_ecuacion_c21_2(self):
+        """C40x40 con 2 ramas y f'c 21: Ag/Ach = 1600/32² = 1.5625 →
+        ρ = 0.2·0.5625·21/420 = 0.005625 → s = 1.42/(0.005625·32) = 7.89 → @7.5."""
+        r = self._r(n_long=4)
+        self.assertAlmostEqual(r["s_ash_cm"], 7.89, places=2)
+        self.assertEqual(r["s_conf_cm"], 7.5)
+        self.assertTrue(r["cumple_confinamiento"])
+
+    def test_ash_ecuacion_c21_3(self):
+        """C90x90: Ag/Ach − 1 = 0.2046 y 0.2·0.2046 = 0.041 < 0.06, manda la
+        C.21-3. Con 4 ramas: s = 4·0.71/(0.06·21/420·82) = 11.54 → @10."""
+        r = self._r(b=90.0, h=90.0, db=2.54, n_long=16)
+        self.assertEqual((r["n_ramas_x"], r["n_ramas_y"]), (4, 4))
+        self.assertAlmostEqual(r["s_ash_cm"], 11.54, places=2)
+        self.assertEqual(r["s_conf_cm"], 10.0)
+
+    def test_ash_se_revisa_en_las_dos_direcciones(self):
+        """C30x60: ρ = 0.2·(1800/(22·52) − 1)·0.05 = 0.0057343. Con bc = 52 hay
+        3 ramas (7.14 cm) y con bc = 22 hay 2 (11.26 cm): manda la menor, y
+        girar la columna no la cambia."""
+        r = self._r(b=30.0, h=60.0)
+        self.assertEqual((r["n_ramas_x"], r["n_ramas_y"]), (3, 2))
+        self.assertAlmostEqual(r["s_ash_cm"], 7.14, places=2)
+        self.assertEqual(self._r(b=60.0, h=30.0)["s_ash_cm"], r["s_ash_cm"])
+
+    def test_diez_exactos_no_bajan_a_siete_y_medio(self):
+        """C40x110, f'c 21, 5 ramas contra bc = 102: 3.55/0.355 = 10 justos. El
+        decimal flotante da 9.999… y el redondeo hacia abajo lo dejaba en 7.5."""
+        r = self._r(b=40.0, h=110.0, db=2.54)
+        self.assertEqual((r["n_ramas_x"], r["n_ramas_y"]), (5, 3))
+        self.assertEqual(r["s_conf_cm"], 10.0)
+
+    def test_alternativa_de_estribos_cada_10_cm(self):
+        """C.21.3.5.9: con f'c ≤ 35 MPa y ramas a ≤ mín(b/2; 20 cm) vale @10 en
+        vez de Ash. C40x40 con 3 ramas (a 16 cm) y f'c 28: Ash pide 8.88."""
+        r = self._r(fc=28.0)
+        self.assertAlmostEqual(r["s_ash_cm"], 8.88, places=2)
+        self.assertEqual(r["s_conf_cm"], 10.0)
+        self.assertTrue(r["cumple_confinamiento"])
+
+    def test_la_alternativa_no_aplica_sobre_35_mpa(self):
+        """f'c 42: vuelve Ash, 2.13/(0.01125·32) = 5.92 → @5."""
+        self.assertEqual(self._r(fc=42.0)["s_conf_cm"], 5.0)
+
+    def test_la_alternativa_no_aplica_con_ramas_separadas(self):
+        """Dos ramas en una C40x40 quedan a 32 cm, más de 20."""
+        self.assertLess(self._r(fc=28.0, n_long=4)["s_conf_cm"], 10.0)
+
+    def test_marca_que_no_confina(self):
+        """2 ramas y f'c 42: Ash pide 1.42/(0.01125·32) = 3.94 cm y el mínimo
+        constructivo son 5. No se calla, como con el cortante."""
+        r = self._r(fc=42.0, n_long=4)
+        self.assertAlmostEqual(r["s_ash_cm"], 3.94, places=2)
+        self.assertFalse(r["cumple_confinamiento"])
+
+    def test_ramas_a_mas_de_35_cm_no_cumplen(self):
+        """C.21.3.5.8. C30x100, f'c 17. Con 6 barras hay 3 por cara larga y las
+        ramas quedan a 92/2 = 46 cm: no cumple aunque el Ash alcance. Con 8 son
+        4 por cara, a 92/3 = 30.7 cm."""
+        r = self._r(b=30.0, h=100.0, fc=17.0, n_long=6)
+        self.assertGreaterEqual(r["s_ash_cm"], r["s_conf_cm"])
+        self.assertAlmostEqual(r["sep_ramas_cm"], 46.0)
+        self.assertFalse(r["cumple_confinamiento"])
+        r = self._r(b=30.0, h=100.0, fc=17.0, n_long=8)
+        self.assertAlmostEqual(r["sep_ramas_cm"], 30.7)
+        self.assertTrue(r["cumple_confinamiento"])
 
     def test_longitud_de_confinamiento(self):
-        self.assertEqual(self._r(b=30.0, h=30.0, L=3.0)["lo_cm"], 50)   # L/6=50
-        self.assertEqual(self._r(b=30.0, h=30.0, L=2.4)["lo_cm"], 45)   # piso 45
+        """C.21.3.5.6 (e)–(g)."""
+        self.assertEqual(self._r(b=30.0, h=30.0, L=2.4)["lo_cm"], 50)   # piso 50
+        self.assertEqual(self._r(b=30.0, h=30.0, L=3.6)["lo_cm"], 60)   # L/6
         self.assertEqual(self._r(b=60.0, h=60.0, L=2.4)["lo_cm"], 60)   # manda h
 
-    def test_resto_no_pasa_del_lado_menor(self):
-        for b, h in ((25.0, 25.0), (30.0, 60.0), (40.0, 40.0)):
-            self.assertLessEqual(self._r(b=b, h=h)["s_resto_cm"], min(b, h))
+    def test_fuera_de_lo_el_doble_de_la_confinada(self):
+        for b, h in ((25.0, 25.0), (30.0, 60.0), (40.0, 40.0), (90.0, 90.0)):
+            r = self._r(b=b, h=h)
+            self.assertEqual(r["s_resto_cm"], 2 * r["s_conf_cm"], msg=f"{b}x{h}")
+
+    def test_primer_estribo_a_media_separacion(self):
+        """C.21.3.5.10."""
+        self.assertAlmostEqual(self._r()["s_primer_estribo_cm"], 5.0)   # @10
+
+    def test_mas_ramas_dan_mas_av(self):
+        """C40x40, Av = 12 cm²/m: con 3 ramas s = 3·0.71/12 = 17.75 cm; con las
+        2 que permiten 4 barras, 11.83."""
+        self.assertAlmostEqual(self._r(Av=12e-4)["s_req_cortante_cm"], 17.75, places=2)
+        self.assertAlmostEqual(self._r(Av=12e-4, n_long=4)["s_req_cortante_cm"],
+                               11.83, places=2)
+
+    def test_con_cortante_el_resto_no_pasa_de_medio_peralte(self):
+        """C.11.4.5.1. C40x40, d = 34 cm: si el análisis no pide Av, el resto va
+        @20 (2·10); si lo pide, no puede pasar de 17 → @15."""
+        self.assertEqual(self._r()["s_resto_cm"], 20.0)
+        r = self._r(Av=6e-4)
+        self.assertEqual((r["s_conf_cm"], r["s_resto_cm"]), (10.0, 15.0))
+
+    def test_cortante_alto_reduce_el_limite_a_la_mitad(self):
+        """C.11.4.5.3. C40x40, f'c 21: con Av = 15 cm²/m, Vs/(bw·d) =
+        0.0015·420/0.40 = 1.575 MPa > 0.33·√21 = 1.512 → d/4 = 8.5 → @7.5 en
+        toda la altura, aunque por resistencia alcance con 14.2. Con 14 cm²/m
+        son 1.47 MPa y sigue en d/2."""
+        r = self._r(Av=15e-4)
+        self.assertEqual((r["s_conf_cm"], r["s_resto_cm"]), (7.5, 7.5))
+        r = self._r(Av=14e-4)
+        self.assertEqual((r["s_conf_cm"], r["s_resto_cm"]), (10.0, 15.0))
+
+    def test_cada_direccion_con_su_ancho_y_su_peralte(self):
+        """C25x50, f'c 21, Av = 10 cm²/m (no se sabe en cuál dirección). Contra
+        h: bw = 25, 1.68 MPa > 1.512 → 44/4 = 11. Contra b: bw = 50, 0.84 MPa →
+        19/2 = 9.5. Manda 9.5, no los 19/4 = 4.75 de mezclar las dos."""
+        r = self._r(Av=10e-4, b=25.0, h=50.0, fc=21.0)
+        self.assertLessEqual(r["s_resto_cm"], 9.5)
+        self.assertTrue(r["cumple_cortante"])
+
+    def test_marca_que_no_llega_a_d_cuartos(self):
+        """C25x25 con cortante alto: d/4 = 4.75 y el mínimo constructivo es 5."""
+        self.assertFalse(self._r(Av=10e-4, b=25.0, h=25.0)["cumple_cortante"])
 
     def test_columna_mas_alta_lleva_mas_acero(self):
         self.assertGreater(self._r(L=4.5)["kg"], self._r(L=2.5)["kg"])
+
+    def test_los_ganchos_salen_en_el_texto_y_en_el_peso(self):
+        con, sin = self._r(fc=17.0), self._r(fc=17.0, n_long=4)
+        self.assertIn("2 gancho(s) suplem. (3×3 ramas)", con["texto"])
+        self.assertNotIn("gancho", sin["texto"])
+        # C40x40, @10 en 50 cm y @20 en el resto: 2·50/10 + 200/20 + 2 = 22
+        # juegos de estribo 1.43 m + 2 ganchos de 0.47 m, a 0.557 kg/m.
+        self.assertAlmostEqual(self._r()["kg"], 22 * (1.43 + 0.94) * 0.557, places=1)
+
+
+class TestRamasColumna(unittest.TestCase):
+    """Una rama cada ≤ 30 cm de cara útil y ninguna sin barra que enlazar."""
+
+    def test_crecen_con_la_seccion(self):
+        self.assertEqual(despiece.ramas_columna(30.0, 30.0), (2, 2))
+        self.assertEqual(despiece.ramas_columna(40.0, 40.0), (3, 3))
+        self.assertEqual(despiece.ramas_columna(90.0, 90.0), (4, 4))
+
+    def test_cada_direccion_por_separado(self):
+        """Las paralelas a X se reparten sobre h; las paralelas a Y, sobre b."""
+        self.assertEqual(despiece.ramas_columna(60.0, 30.0), (2, 3))
+
+    def test_cada_rama_intermedia_pide_dos_barras(self):
+        """C.21.3.5.8: cada extremo del gancho enlaza una barra del perímetro.
+        Fuera de las 4 de esquina, hay barras para (n − 4)/2 ganchos."""
+        self.assertEqual(despiece.ramas_columna(40.0, 40.0, n_long=4), (2, 2))
+        self.assertEqual(sum(despiece.ramas_columna(40.0, 40.0, n_long=6)), 5)
+        self.assertEqual(despiece.ramas_columna(40.0, 40.0, n_long=8), (3, 3))
+
+    def test_en_la_columna_alargada_van_a_la_cara_larga(self):
+        """C30x100 con 8 barras: 4 en cada cara larga, no 3 por cara."""
+        self.assertEqual(despiece.ramas_columna(30.0, 100.0, n_long=8), (4, 2))
+        self.assertEqual(despiece.ramas_columna(100.0, 30.0, n_long=8), (2, 4))
+        self.assertEqual(despiece.ramas_columna(40.0, 60.0, n_long=6), (3, 2))
 
 
 class TestCortanteNoSeCalla(unittest.TestCase):
@@ -298,6 +492,21 @@ class TestProcesarColumnas(unittest.TestCase):
         self.assertEqual(f["nombre"], "C-12")
         self.assertEqual(f["piso"], "Piso 3")
 
+    def test_los_estribos_cuentan_las_barras_propuestas(self):
+        """20 cm² en una C40x40 salen con 4#8: 2 ramas, @7.5 (C.21.3.5.7)."""
+        f = self._una(Av_m2m=0.0)
+        self.assertIn("(#8)", f["propuesta"])
+        self.assertEqual(despiece._n_barras(f["propuesta"]), 4)
+        self.assertIn("@7.5 en lo=50", f["estribos"])
+        self.assertTrue(f["cumple_confinamiento"])
+
+    def test_la_que_no_confina_sale_en_error(self):
+        col = {"seccion": "C40x40", "L": 3.0, "As_pmm_m2": 20e-4, "Av_m2m": 0.0}
+        self.assertEqual(despiece.procesar_columnas([col])[0]["estado"], "ok")
+        f = despiece.procesar_columnas([col], fc=42.0)[0]
+        self.assertFalse(f["cumple_confinamiento"])
+        self.assertEqual(f["estado"], "error")
+
 
 class TestProcesarVigas(unittest.TestCase):
 
@@ -338,6 +547,37 @@ class TestProcesarVigas(unittest.TestCase):
             n = despiece._n_barras(f["sup_propuesta"])
             libre = (b - 8 - 2 * 0.95 - n * 1.91) / max(n - 1, 1)
             self.assertGreater(libre, 0.0, msg=f"{sec}: {f['sup_propuesta']}")
+
+    def test_confina_con_la_barra_mas_delgada_y_el_nivel(self):
+        """El db de C.21.5.3.2(b) y C.21.3.4.6(b) es el de la barra más pequeña
+        de las dos caras, no el de la superior. V25x60: arriba 2#8, abajo 4#4.
+          DES: mín(13.5; 6·1.27 = 7.62; 15) → @7.5
+          DMO: mín(13.5; 8·1.27 = 10.16; 22.8; 30) → @10
+        Con la #8 de arriba las dos daban 13.5 → @12.5."""
+        viga = {"seccion": "V25x60", "L": 6.0, "As_top_m2": 10e-4,
+                "As_bot_m2": 1e-4, "Av_m2m": 0.0}
+        sin_nivel = despiece.procesar_vigas([viga])[0]
+        self.assertIn("(#8)", sin_nivel["sup_propuesta"])
+        self.assertIn("(#4)", sin_nivel["inf_propuesta"])
+        self.assertIn("@7.5 en 2h", sin_nivel["estribos"])
+        for nivel, esperado in (("DES", "@7.5 en 2h"), ("DMO", "@10 en 2h")):
+            f = despiece.procesar_vigas([viga], nivel=nivel)[0]
+            self.assertIn(esperado, f["estribos"], msg=nivel)
+
+    def test_el_cortante_alto_usa_los_materiales_del_proyecto(self):
+        """C.11.4.5.3 en V30x40. Con 12 cm²/m y fy 414 son 1.66 MPa: pasa de
+        0.33·√21 = 1.51 (→ d/4, @7.5) y no de 0.33·√28 = 1.75 (→ @10). Con acero
+        de 280 son 1.12. El fyt no cuenta más de 420 (C.11.4.2): 10.5 cm²/m con
+        fy 500 son 1.47, no 1.75."""
+        def resto(Av, **kw):
+            viga = {"seccion": "V30x40", "L": 6.0, "As_top_m2": 8e-4,
+                    "As_bot_m2": 6e-4, "Av_m2m": Av}
+            texto = despiece.procesar_vigas([viga], **kw)[0]["estribos"]
+            return texto.split("resto ")[1]
+        self.assertEqual(resto(12e-4), "@7.5 cm")
+        self.assertEqual(resto(12e-4, fc=28.0), "@10 cm")
+        self.assertEqual(resto(12e-4, fy=280.0), "@10 cm")
+        self.assertEqual(resto(10.5e-4, fy=500.0), "@12.5 cm")
 
     def test_seccion_desconocida_usa_el_default(self):
         self.assertEqual(despiece._dims_cm("PLACA"), (30.0, 30.0))

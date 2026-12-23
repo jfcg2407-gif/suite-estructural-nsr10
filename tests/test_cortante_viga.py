@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from engine import cortante_viga as CV
+from engine import despiece
 from engine.cortante_viga import AV_3_MM2, disenar_cortante
 
 
@@ -47,10 +48,157 @@ class TestCortante(unittest.TestCase):
         r = CV.disenar_cortante(10.0, 6.0, 0.30, 0.50, 6.0, fc=28, fy=420,
                                 Vg_kN=40, db_long_mm=15.9)
         d = 0.45
-        # zona confinada s ≤ min(d/4, 6db, 150mm)
+        # zona confinada DES (C.21.5.3.2): s ≤ min(d/4, 6db, 150mm)
         self.assertLessEqual(r["s_conf_m"] - 1e-9, min(d / 4, 6 * 0.0159, 0.150))
         self.assertGreaterEqual(r["s_conf_m"], 0.05)       # ≥ 5 cm
         self.assertLessEqual(r["s_resto_m"] - 1e-9, d / 2)
+
+
+class TestZonaConfinada(unittest.TestCase):
+    """Separación máxima en 2h desde la cara del apoyo, en mm:
+      DES, C.21.5.3.2 (Decreto 092 de 2011, anexo técnico, pág. 30 de 97):
+           mín(d/4; 6·db; 150)
+      DMO, C.21.3.4.6: mín(d/4; 8·db; 24·db del estribo; 300)
+    El texto de 2010 traía en C.21.5.3.2 los mismos límites de DMO; el decreto
+    lo reemplazó."""
+
+    def test_des_cada_limite_gobierna_en_su_caso(self):
+        s = CV.s_max_zona_confinada
+        self.assertAlmostEqual(s(340.0, 25.4, 9.5, "DES"), 85.0)       # d/4
+        self.assertAlmostEqual(s(590.0, 15.9, 9.5, "DES"), 95.4)       # 6·db
+        self.assertAlmostEqual(s(900.0, 32.3, 9.5, "DES"), 150.0)      # 150 mm
+
+    def test_dmo_cada_limite_gobierna_en_su_caso(self):
+        s = CV.s_max_zona_confinada
+        self.assertAlmostEqual(s(340.0, 25.4, 9.5, "DMO"), 85.0)       # d/4
+        self.assertAlmostEqual(s(590.0, 15.9, 9.5, "DMO"), 127.2)      # 8·db
+        self.assertAlmostEqual(s(1200.0, 32.3, 9.5, "DMO"), 228.0)     # 24·db,e
+        self.assertAlmostEqual(s(1600.0, 43.0, 12.7, "DMO"), 300.0)    # 300 mm
+
+    def _s_conf_mm(self, **kw):
+        # V30x60, d = 540 mm, barra #4, sin cortante de gravedad: gobierna el
+        # confinamiento, no la resistencia.
+        r = CV.disenar_cortante(5.0, 5.0, 0.30, 0.60, 6.0, fc=28.0, fy=420.0,
+                                db_long_mm=12.7, recub=0.06, **kw)
+        return r["s_conf_m"] * 1000.0
+
+    def test_disenar_cortante_aplica_el_limite_de_su_nivel(self):
+        self.assertAlmostEqual(self._s_conf_mm(nivel="DES"), 75.0)     # 76.2
+        self.assertAlmostEqual(self._s_conf_mm(nivel="DMO"), 100.0)    # 101.6
+
+    def test_los_dos_modulos_dan_la_misma_separacion(self):
+        """Eran dos copias de la regla y ya se habían separado: `despiece` se
+        quedó con el 8·db mientras acá regía el 6·db."""
+        for kw in ({}, {"nivel": "DES"}, {"nivel": "DMO"}):
+            de = despiece.estribos_viga(0.0, 30.0, 60.0, 1.27, 6.0, **kw)
+            self.assertAlmostEqual(self._s_conf_mm(**kw), de["s_conf_cm"] * 10.0,
+                                   msg=str(kw))
+
+
+class TestSeparacionMaximaPorCortante(unittest.TestCase):
+    """C.11.4.5.1: s ≤ mín(d/2; 600 mm). C.11.4.5.3: la mitad si Vs pasa de
+    0.33·√f'c·bw·d. Con f'c 21 MPa, 0.33·√21 = 1.512 MPa."""
+
+    def test_los_dos_topes(self):
+        s = CV.s_max_cortante
+        self.assertAlmostEqual(s(340.0, 1.0, 21.0), 170.0)       # d/2
+        self.assertAlmostEqual(s(1400.0, 1.0, 21.0), 600.0)      # 600 mm
+
+    def test_la_mitad_con_cortante_alto(self):
+        s = CV.s_max_cortante
+        self.assertAlmostEqual(s(340.0, 1.51, 21.0), 170.0)
+        self.assertAlmostEqual(s(340.0, 1.52, 21.0), 85.0)       # d/4
+        self.assertAlmostEqual(s(1400.0, 1.52, 21.0), 300.0)
+
+    def _r(self, As, **kw):
+        # V30x40, d = 340 mm, luz 3 m: 0.33·√21·300·340 = 154.2 kN
+        return CV.disenar_cortante(As, As, 0.30, 0.40, 3.0, fc=21.0, fy=420.0,
+                                   Vg_kN=40.0, recub=0.06, **kw)
+
+    def test_disenar_cortante_baja_a_d_cuartos(self):
+        """9 cm² por cara: Mpr = 139.8 kN·m, Ve = 133.2 y Vs = 177.6 kN > 154.2
+        → d/4 = 85 → @75. Por resistencia alcanza con 114 y salía @100."""
+        r = self._r(9.0)
+        self.assertAlmostEqual(r["Vs"], 177.6, delta=0.1)
+        self.assertEqual(r["s_resto_m"], 0.075)
+
+    def test_por_debajo_del_limite_manda_la_resistencia(self):
+        """7 cm² por cara: Vs = 153.2 kN, pide 132 mm → @125."""
+        r = self._r(7.0)
+        self.assertAlmostEqual(r["Vs"], 153.2, delta=0.1)
+        self.assertEqual(r["s_resto_m"], 0.125)
+
+    def test_en_dmo_rige_igual(self):
+        """20 cm² por cara: Vs = 248.6 − 79.5 = 169.2 kN > 154.2."""
+        r = self._r(20.0, nivel="DMO")
+        self.assertAlmostEqual(r["Vs"], 169.2, delta=0.1)
+        self.assertEqual(r["s_resto_m"], 0.075)
+
+    def test_los_dos_modulos_dan_la_misma_separacion(self):
+        for As in (7.0, 9.0):
+            r = self._r(As)
+            Av_m2m = r["Vs"] / (420.0 * 340.0)       # kN / (MPa·mm) = m²/m
+            de = despiece.estribos_viga(Av_m2m, 30.0, 40.0, 1.59, 3.0, fc=21.0)
+            self.assertAlmostEqual(r["s_resto_m"] * 100.0, de["s_resto_cm"],
+                                   msg=f"As={As}")
+
+    def test_avisa_si_d_cuartos_baja_de_50_mm(self):
+        """V25x24, d = 190 mm, Vs = 86.6 kN > 71.8: d/4 = 47.5 y el mínimo
+        constructivo son 50. El Ø3/8" da el Vs, así que subir el diámetro no lo
+        arregla: el aviso tiene que nombrar la separación."""
+        r = CV.disenar_cortante(4.0, 4.0, 0.25, 0.24, 2.0, fc=21.0, fy=420.0,
+                                Vg_kN=30.0)
+        self.assertGreater(r["s_req_mm"], 50.0)
+        self.assertFalse(r["cumple_cortante"])
+        self.assertEqual(len(r["avisos"]), 1, r["avisos"])
+        self.assertIn("C.11.4.5", r["avisos"][0])
+
+
+class TestEstriboMinimo(unittest.TestCase):
+    """C.11.4.6.3: Av ≥ máx(0.062·√f'c; 0.35)·bw·s/fyt donde Vu > ½·φ·Vc
+    (C.11.4.6.1). Con dos ramas #3 (142 mm²) manda en vigas grandes."""
+
+    def test_los_dos_coeficientes(self):
+        s = CV.s_max_av_min
+        self.assertAlmostEqual(s(142.0, 600.0, 28.0, 420.0), 284.0)     # 0.35
+        # 0.062·√42 = 0.4018 → 59640/(0.4018·600)
+        self.assertAlmostEqual(s(142.0, 600.0, 42.0, 420.0), 247.4, places=1)
+
+    def _r(self, As, nivel="DMO"):
+        # V60x80, d = 740 mm, luz 4 m: d/2 = 370 mm, Vc = 0.17·√28·600·740 =
+        # 399.4 kN y ½·φ·Vc = 149.8 kN
+        return CV.disenar_cortante(As, As, 0.60, 0.80, 4.0, fc=28.0, fy=420.0,
+                                   Vg_kN=10.0, recub=0.06, nivel=nivel)
+
+    def test_el_resto_no_pasa_del_estribo_minimo(self):
+        """18 cm² por cara: Ve = 279.7 kN. El concreto solo alcanza (Vs = 0) y
+        por d/2 salía @350, pero 279.7 > 149.8 y el mínimo pide 284 → @275."""
+        r = self._r(18.0)
+        self.assertAlmostEqual(r["Ve"], 279.7, delta=0.1)
+        self.assertEqual(r["Vs"], 0.0)
+        self.assertEqual(r["s_resto_m"], 0.275)
+
+    def test_con_poco_cortante_no_se_exige(self):
+        """5 cm² por cara: Ve = 86.9 kN < 149.8 → d/2 = 370 → @350."""
+        r = self._r(5.0)
+        self.assertAlmostEqual(r["Ve"], 86.9, delta=0.1)
+        self.assertEqual(r["s_resto_m"], 0.35)
+
+    def test_en_des_el_umbral_usa_el_vc_de_la_seccion(self):
+        """C.21.5.4.2 anula Vc en la zona confinada, no en el resto de la viga.
+        5 cm² por cara: Ve = 105.9 kN < 149.8, no se exige el mínimo y manda la
+        resistencia, 312 mm → @300."""
+        r = self._r(5.0, nivel="DES")
+        self.assertTrue(r["vc_cero"])
+        self.assertAlmostEqual(r["Ve"], 105.9, delta=0.1)
+        self.assertEqual(r["s_resto_m"], 0.3)
+
+    def test_el_estribo_cuenta_con_420_como_maximo(self):
+        """C.11.4.2: con acero de 500 MPa el estribo se calcula con 420."""
+        r = CV.disenar_cortante(9.0, 9.0, 0.30, 0.40, 3.0, fc=21.0, fy=500.0,
+                                Vg_kN=40.0, recub=0.06)
+        self.assertAlmostEqual(r["s_req_mm"], 142 * 420 * 340 / (r["Vs"] * 1000),
+                               delta=0.1)
 
 
 class TestTopeVnMax(unittest.TestCase):
