@@ -124,7 +124,7 @@ def as_flexion(Mu_Tnm: float, b_cm: float, d_cm: float, fc: float, fy: float,
 _K = math.sqrt(10.19716213)
 K_VC_UNI = _K * 0.17      # C.11.2.1.1 — Vc de una dirección (≈0.5429)
 K_VC_PUN = _K * 0.33      # C.11.11.2.1(c) — tercera expresión (≈1.0538)
-K_VS_MAX = _K * 0.66      # C.11.5.7.9 — tope de Vs (≈2.1076)
+K_VS_MAX = _K * 0.66      # C.11.4.7.9 — tope de Vs (≈2.1076)
 ALFA_S = {"interior": 40, "borde": 30, "esquina": 20}   # C.11.11.2.1
 
 
