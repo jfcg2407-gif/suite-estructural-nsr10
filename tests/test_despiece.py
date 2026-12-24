@@ -242,6 +242,24 @@ class TestEstribosViga(unittest.TestCase):
         de_mas = self._r(n_cara=4, **kw)["kg"] - self._r(n_cara=3, **kw)["kg"]
         self.assertAlmostEqual(de_mas, 12.7, delta=0.1)
 
+    def test_en_una_viga_corta_las_zonas_de_2h_llegan_a_media_luz(self):
+        """V30x65 de 1.05 m en DMO con #4: las dos zonas de 130 cm no entran y va @10
+        en toda la luz, 105/10 + 2 = 12.5 estribos de 1.73 m. Sumando 2h por extremo
+        salían 28. Con 5 barras por cara, cada uno lleva un gancho de 0.72 m."""
+        kw = dict(Av=0.0, h=65.0, db=1.27, L=1.05, nivel="DMO")
+        self.assertEqual(self._r(**kw)["s_conf_cm"], 10.0)
+        for n_cara, largo in ((3, 1.73), (5, 1.73 + 0.72)):
+            self.assertAlmostEqual(self._r(n_cara=n_cara, **kw)["kg"],
+                                   12.5 * largo * 0.557, places=1, msg=n_cara)
+
+    def test_el_peso_crece_con_la_luz_tambien_por_debajo_de_4h(self):
+        """V30x50, 4h = 2 m, todo @7.5 hasta ahí: medio metro más de luz son siempre
+        0.5/0.075 = 6.7 estribos de 1.43 m, 5.3 kg. Después de 4h va el resto, @20."""
+        luces = (0.5, 1.0, 1.5, 2.0, 2.5, 3.0)
+        kg = [self._r(Av=0.0, L=L)["kg"] for L in luces]
+        for i, esperado in enumerate((5.3, 5.3, 5.3, 2.0, 2.0)):
+            self.assertAlmostEqual(kg[i + 1] - kg[i], esperado, delta=0.1, msg=luces[i])
+
 
 class TestRamasViga(unittest.TestCase):
     """Ramas (en 2h, en el resto): una cada ≤ 30 cm de ancho útil y, en 2h, nunca

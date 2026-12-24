@@ -109,7 +109,8 @@ def estribos_viga(Av_m2m: float, b_cm: float, h_cm: float,
     """
     Estribos de viga según el `nivel` de disipación ("DES" o "DMO"):
       Zona confinada 2h desde la cara: `cortante_viga.s_max_zona_confinada`
-      (C.21.5.3.2 en DES, C.21.3.4.6 en DMO), primer estribo a 5 cm.
+      (C.21.5.3.2 en DES, C.21.3.4.6 en DMO), primer estribo a 5 cm. Si la viga
+      mide menos de 4h, las dos zonas se juntan a media luz y no hay resto.
       Resto: s ≤ d/2 (C.11.4.5.1), o d/4 si el cortante es alto (C.11.4.5.3), y
       lo que pida el cortante.
       En las dos, el estribo mínimo de C.11.4.6.3: acá no llega el Vu, así que se
@@ -139,9 +140,9 @@ def estribos_viga(Av_m2m: float, b_cm: float, h_cm: float,
     # alcanza y el dato salía sin avisar. Se reporta en vez de callarse: la salida
     # es la sección o el diámetro de estribo, y eso lo decide quien llama.
     cumple_cortante = max(s_zona, s_resto) <= min(s_cort, s_max_v) + 1e-9
-    Lconf = 2 * h_cm / 100          # m por extremo
+    Lconf = min(2 * h_cm / 100, L_m / 2)                     # m por extremo, sin montarse
     n_2h = 2 * Lconf / (s_zona / 100) + 2                    # estribos en las dos zonas
-    n_est = n_2h + max(L_m - 2 * Lconf, 0) / (s_resto / 100)
+    n_est = n_2h + (L_m - 2 * Lconf) / (s_resto / 100)
     long_estribo = 2 * ((b_cm - 8) + (h_cm - 8)) / 100 + 0.15           # estribo rectang. (2 ramas)
     long_rama = (h_cm - 8) / 100 + 0.15                                 # gancho/rama suplementaria
     long_set = long_estribo + (n_ramas - 2) * long_rama                 # estribo + ganchos suplem.
