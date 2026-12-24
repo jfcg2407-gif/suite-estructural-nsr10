@@ -14,6 +14,7 @@ es una fuente independiente del código.
 cortante alto el estribo Ø3/8" a 5 cm no da el Av requerido, y el módulo lo
 devolvía sin decirlo.
 """
+import itertools
 import math
 import sys
 import unittest
@@ -198,7 +199,7 @@ class TestEstribosViga(unittest.TestCase):
             previo = s
 
     def test_viga_ancha_pide_ramas_suplementarias(self):
-        """C.21.3.3: ninguna longitudinal a más de 15 cm libres de una rama."""
+        """C.7.10.5.3: ninguna longitudinal a más de 15 cm libres de una rama."""
         self.assertEqual(self._r(b=25.0)["n_ramas"], 2)
         self.assertGreater(self._r(b=60.0)["n_ramas"], 2)
 
@@ -211,6 +212,76 @@ class TestEstribosViga(unittest.TestCase):
 
     def test_viga_mas_larga_lleva_mas_acero(self):
         self.assertGreater(self._r(L=8.0)["kg"], self._r(L=4.0)["kg"])
+
+    def test_el_gancho_de_la_barra_alterna_va_solo_en_2h(self):
+        """El apoyo lateral se pide donde van estribos de confinamiento (C.21.5.3.3
+        en DES, C.21.3.4.7 en DMO). El resto sigue con las ramas de siempre."""
+        sin, con = self._r(), self._r(n_cara=4)
+        self.assertEqual((con["n_ramas_conf"], con["n_ramas"]), (3, 2))
+        self.assertEqual(con["texto"],
+                         sin["texto"] + " + 1 gancho(s) suplem. en 2h (3 ramas)")
+        self.assertIn("+ 2 gancho(s) suplem. en 2h (4 ramas) y 1 en el resto (3 ramas)",
+                      self._r(b=50.0, h=60.0, n_cara=6)["texto"])
+
+    def test_el_gancho_de_2h_no_cuenta_para_el_cortante(self):
+        """El Av llega para toda la viga y fuera de 2h ese gancho no está. V30x50 con
+        14 cm²/m: 1.42/14 → @10 (con 3 ramas sería @15). V80x80 con acero de 280:
+        manda el Av mínimo, 4·71·280/(0.35·800) = 284 mm → @27.5."""
+        for kw, resto in ((dict(Av=14e-4), 10.0),
+                          (dict(Av=0.0, b=80.0, h=80.0, fyt=280.0), 27.5)):
+            sin, con = self._r(**kw), self._r(n_cara=10, **kw)
+            self.assertGreater(con["n_ramas_conf"], con["n_ramas"], msg=kw)
+            self.assertEqual(con["s_resto_cm"], resto, msg=kw)
+            for k in ("s_conf_cm", "s_resto_cm", "s_req_cortante_cm", "cumple_cortante"):
+                self.assertEqual(con[k], sin[k], msg=(kw, k))
+
+    def test_el_gancho_de_2h_pesa_solo_en_2h(self):
+        """V30x60 con #4: @7.5 en 120 cm de cada extremo → 240/7.5 + 2 = 34 estribos
+        con un gancho de 0.52 + 0.15 = 0.67 m: 34·0.67·0.557 = 12.7 kg."""
+        kw = dict(Av=0.0, h=60.0, db=1.27)
+        de_mas = self._r(n_cara=4, **kw)["kg"] - self._r(n_cara=3, **kw)["kg"]
+        self.assertAlmostEqual(de_mas, 12.7, delta=0.1)
+
+
+class TestRamasViga(unittest.TestCase):
+    """Ramas (en 2h, en el resto): una cada ≤ 30 cm de ancho útil y, en 2h, nunca
+    dos barras seguidas sin apoyo."""
+
+    def test_la_barra_alterna_queda_apoyada(self):
+        """C.7.10.5.3 (Decreto 092): entre dos barras apoyadas cabe una sin apoyo,
+        no dos. En una V30, 2 ramas alcanzan para 3 barras por cara y cada gancho
+        más, para otras 2."""
+        for n, en_2h in ((0, 2), (2, 2), (3, 2), (4, 3), (5, 3)):
+            self.assertEqual(despiece.ramas_viga(30.0, n), (en_2h, 2), msg=n)
+
+    def test_en_la_viga_ancha_manda_la_mayor_de_las_dos_reglas(self):
+        """V50: 40.1 cm útiles → 3 ramas en toda la viga, que alcanzan para 5."""
+        self.assertEqual(despiece.ramas_viga(50.0, 5), (3, 3))
+        self.assertEqual(despiece.ramas_viga(50.0, 6), (4, 3))
+        self.assertEqual(despiece.ramas_viga(50.0, 8), (5, 3))
+
+    def test_con_dos_capas_cuenta_la_de_afuera(self):
+        """C.21.5.3.3 pide el apoyo de las barras más cercanas a la cara. En una V25
+        caben 4 por capa: 6 van en dos, y se apoyan las 4 de afuera."""
+        self.assertEqual(despiece.ramas_viga(25.0, 6), despiece.ramas_viga(25.0, 4))
+
+
+class TestBarrasViga(unittest.TestCase):
+    """C.2.2: el gancho suplementario abraza una barra en cada extremo, así que
+    ninguna cara puede llevar menos barras que ramas tiene el estribo."""
+
+    def test_si_alcanzan_quedan_las_de_menor_exceso(self):
+        sup, inf = despiece.barras_viga(8.0, 6.0, 30.0, 5)
+        self.assertEqual(sup, despiece.proponer_barras(8.0, n_max=5))
+        self.assertEqual(inf, despiece.proponer_barras(6.0, n_max=5))
+
+    def test_la_cara_corta_queda_con_una_barra_por_rama(self):
+        """V50: abajo 4 #8 piden 3 ramas; arriba, para 10.1 cm², salían 2 #8. Pasan
+        a 3 #7, no a las 8 #4 que darían menos exceso: ésas pedirían 5 ramas y, por
+        ser más delgadas, estribos más juntos."""
+        sup, inf = despiece.barras_viga(10.1, 20.0, 50.0, 9)
+        self.assertEqual(inf["texto"], '4Ø1" (#8)')
+        self.assertEqual(sup["texto"], '3Ø7/8" (#7)')
 
 
 class TestEstribosColumna(unittest.TestCase):
@@ -366,7 +437,8 @@ class TestEstribosColumna(unittest.TestCase):
 
 
 class TestRamasColumna(unittest.TestCase):
-    """Una rama cada ≤ 30 cm de cara útil y ninguna sin barra que enlazar."""
+    """Una rama cada ≤ 30 cm de cara útil, ninguna sin barra que enlazar y nunca
+    dos barras seguidas sin apoyo."""
 
     def test_crecen_con_la_seccion(self):
         self.assertEqual(despiece.ramas_columna(30.0, 30.0), (2, 2))
@@ -389,6 +461,79 @@ class TestRamasColumna(unittest.TestCase):
         self.assertEqual(despiece.ramas_columna(30.0, 100.0, n_long=8), (4, 2))
         self.assertEqual(despiece.ramas_columna(100.0, 30.0, n_long=8), (2, 4))
         self.assertEqual(despiece.ramas_columna(40.0, 60.0, n_long=6), (3, 2))
+
+    def test_la_barra_alterna_queda_apoyada(self):
+        """C.7.10.5.3 (Decreto 092): entre dos barras apoyadas cabe una sin apoyo,
+        no dos. En una C60x60, 3×3 ramas apoyan las 4 de esquina y 2 por gancho,
+        8 en total, y dejan 8 espacios: hasta 16 barras. Cada gancho más, 4 más."""
+        self.assertEqual(despiece.ramas_columna(60.0, 60.0, n_long=16), (3, 3))
+        self.assertEqual(despiece.ramas_columna(60.0, 60.0, n_long=18), (3, 4))
+        self.assertEqual(despiece.ramas_columna(60.0, 60.0, n_long=20), (3, 4))
+        self.assertEqual(despiece.ramas_columna(60.0, 60.0, n_long=22), (4, 4))
+
+    def test_el_gancho_de_mas_va_donde_deja_mas_espacio(self):
+        """C35x50 con 14 barras: 3×2 ramas alcanzan para 12. Con otra sobre la cara
+        de 50 quedan a 42/3 = 14 cm; sobre la de 35, a 27/2 = 13.5. Va a la de 50."""
+        self.assertEqual(despiece.ramas_columna(35.0, 50.0, n_long=12), (3, 2))
+        self.assertEqual(despiece.ramas_columna(35.0, 50.0, n_long=14), (4, 2))
+        self.assertEqual(despiece.ramas_columna(50.0, 35.0, n_long=14), (2, 4))
+        self.assertEqual(despiece.ramas_columna(30.0, 95.0, n_long=18), (5, 2))
+
+    def test_no_cuenta_un_lugar_donde_la_barra_no_entra(self):
+        """C.7.6.3: 1.5·db o 4 cm libres. C25x65 con 12 barras. Una #7 entra en el
+        medio de la cara de 25 (12.88/2 − 2.22 = 4.2 cm) y alcanzan 3×2 ramas. Una #8
+        no (12.56/2 − 2.54 = 3.7): van 6 en cada cara de 65, con un gancho más."""
+        self.assertEqual(despiece.ramas_columna(25.0, 65.0, 12, 2.22), (3, 2))
+        self.assertEqual(despiece.ramas_columna(25.0, 65.0, 12, 2.54), (4, 2))
+        self.assertEqual(despiece.ramas_columna(65.0, 25.0, 12, 2.54), (2, 4))
+        # #10 en 28 cm: 14.87/2 − 3.23 = 4.2 cm, más de 4 pero menos de 1.5·3.23 = 4.8
+        self.assertEqual(despiece.ramas_columna(28.0, 65.0, 12, 3.23), (4, 2))
+
+    def test_el_gancho_de_mas_va_donde_entran_mas_barras(self):
+        """C35x60 con #6: entran 4 barras en la cara de 35 y 9 en la de 60. Con 4×2
+        ramas hay lugar para 16. Para 18 sirve otra en cualquiera de las dos y va a la
+        de 35, que queda a 13.5 cm y no a 13. Para 20, solo en la de 60."""
+        self.assertEqual(despiece.ramas_columna(35.0, 60.0, 16, 1.91), (4, 2))
+        self.assertEqual(despiece.ramas_columna(35.0, 60.0, 18, 1.91), (4, 3))
+        self.assertEqual(despiece.ramas_columna(35.0, 60.0, 20, 1.91), (5, 2))
+
+    def test_si_no_entran_en_el_perimetro_cuenta_como_sin_diametro(self):
+        """C45x70 con 26 #8: entran 5 y 9 por cara, 24 en total. Eso lo arregla otra
+        sección, no un gancho."""
+        self.assertEqual(despiece.ramas_columna(45.0, 70.0, 26, 2.54),
+                         despiece.ramas_columna(45.0, 70.0, 26))
+
+    def test_si_las_barras_entran_hay_un_reparto_que_cumple(self):
+        """Una barra en cada rama, a lo sumo una suelta entre rama y rama y ninguna
+        cara con más de las que entran."""
+        for b, h, n, db in itertools.product(range(25, 125, 5), range(25, 125, 5),
+                                             range(4, 42, 2), (1.59, 2.54)):
+            entran_b, entran_h = (int((lado - 9.9 - db) / (db + 4.0)) + 1 for lado in (b, h))
+            en_b = range(max(2, (n + 4) // 2 - entran_h), min(entran_b, n // 2) + 1)
+            if not en_b:
+                continue
+            n_x, n_y = despiece.ramas_columna(float(b), float(h), n, db)
+            self.assertTrue(any(n_y <= m <= 2 * n_y - 1
+                                and n_x <= (n + 4) // 2 - m <= 2 * n_x - 1 for m in en_b),
+                            msg=(b, h, n, db, n_x, n_y))
+
+    def test_las_dos_reglas_a_la_vez_en_cualquier_columna(self):
+        """Ningún gancho sin barra en cada extremo, y ninguna barra alterna suelta."""
+        for b in range(25, 125, 5):
+            for h in range(25, 125, 5):
+                for n in range(4, 42, 2):
+                    n_x, n_y = despiece.ramas_columna(float(b), float(h), n_long=n)
+                    apoyadas = 4 + 2 * (n_x - 2) + 2 * (n_y - 2)
+                    self.assertLessEqual(apoyadas, n, msg=(b, h, n))
+                    self.assertLessEqual(n - apoyadas, apoyadas, msg=(b, h, n))
+
+
+class TestGanchosColumna(unittest.TestCase):
+    def test_procesar_columnas_pasa_el_diametro(self):
+        """C25x65 al 3.7 %: 12 #8, que piden 4×2 ramas y no 3×2 (TestRamasColumna)."""
+        f = despiece.procesar_columnas([{"seccion": "C25x65", "As_pmm_m2": 0.0060}])[0]
+        self.assertEqual(f["propuesta"], '12Ø1" (#8)')
+        self.assertIn("2 gancho(s) suplem. (4×2 ramas)", f["estribos"])
 
 
 class TestCortanteNoSeCalla(unittest.TestCase):
@@ -500,6 +645,16 @@ class TestProcesarColumnas(unittest.TestCase):
         self.assertIn("@7.5 en lo=50", f["estribos"])
         self.assertTrue(f["cumple_confinamiento"])
 
+    def test_con_muchas_barras_se_agregan_ganchos(self):
+        """C60x60 al 2.5 %: 90 cm² salen con 18#8, y 3×3 ramas solo apoyan 16
+        (C.7.10.5.3). El gancho de más también pesa."""
+        f = self._una(seccion="C60x60", As_pmm_m2=90e-4, Av_m2m=0.0)
+        self.assertEqual(despiece._n_barras(f["propuesta"]), 18)
+        self.assertIn("3 gancho(s) suplem. (3×4 ramas)", f["estribos"])
+        # @10 en 60 cm y @20 en el resto: 2·60/10 + 180/20 + 2 = 23 juegos de
+        # estribo 2.23 m + 3 ganchos de 0.67 m, a 0.557 kg/m.
+        self.assertAlmostEqual(f["kg_estribos"], 23 * (2.23 + 3 * 0.67) * 0.557, places=1)
+
     def test_la_que_no_confina_sale_en_error(self):
         col = {"seccion": "C40x40", "L": 3.0, "As_pmm_m2": 20e-4, "Av_m2m": 0.0}
         self.assertEqual(despiece.procesar_columnas([col])[0]["estado"], "ok")
@@ -550,11 +705,11 @@ class TestProcesarVigas(unittest.TestCase):
 
     def test_confina_con_la_barra_mas_delgada_y_el_nivel(self):
         """El db de C.21.5.3.2(b) y C.21.3.4.6(b) es el de la barra más pequeña
-        de las dos caras, no el de la superior. V25x60: arriba 2#8, abajo 4#4.
+        de las dos caras, no el de la superior. V25x60: arriba 3#8, abajo 4#4.
           DES: mín(13.5; 6·1.27 = 7.62; 15) → @7.5
           DMO: mín(13.5; 8·1.27 = 10.16; 22.8; 30) → @10
         Con la #8 de arriba las dos daban 13.5 → @12.5."""
-        viga = {"seccion": "V25x60", "L": 6.0, "As_top_m2": 10e-4,
+        viga = {"seccion": "V25x60", "L": 6.0, "As_top_m2": 15e-4,
                 "As_bot_m2": 1e-4, "Av_m2m": 0.0}
         sin_nivel = despiece.procesar_vigas([viga])[0]
         self.assertIn("(#8)", sin_nivel["sup_propuesta"])
@@ -573,7 +728,7 @@ class TestProcesarVigas(unittest.TestCase):
             viga = {"seccion": "V30x40", "L": 6.0, "As_top_m2": 8e-4,
                     "As_bot_m2": 6e-4, "Av_m2m": Av}
             texto = despiece.procesar_vigas([viga], **kw)[0]["estribos"]
-            return texto.split("resto ")[1]
+            return texto.split("resto ")[1].split(" + ")[0]
         self.assertEqual(resto(12e-4), "@7.5 cm")
         self.assertEqual(resto(12e-4, fc=28.0), "@10 cm")
         self.assertEqual(resto(12e-4, fy=280.0), "@10 cm")
@@ -581,6 +736,41 @@ class TestProcesarVigas(unittest.TestCase):
 
     def test_seccion_desconocida_usa_el_default(self):
         self.assertEqual(despiece._dims_cm("PLACA"), (30.0, 30.0))
+
+    def test_la_barra_alterna_lleva_gancho(self):
+        """V30x50 con 3 #6 arriba y 5 #4 abajo: con 2 ramas, abajo quedan 3 barras
+        seguidas sin apoyo. Con 3 #6 en cada cara alcanza el estribo solo."""
+        f = self._una()
+        self.assertEqual(f["sup_propuesta"], '3Ø3/4" (#6)')
+        self.assertEqual(f["inf_propuesta"], '5Ø1/2" (#4)')
+        self.assertIn("+ 1 gancho(s) suplem. en 2h (3 ramas)", f["estribos"])
+        self.assertNotIn("gancho", self._una(As_bot_m2=8e-4)["estribos"])
+
+    def test_cada_rama_tiene_barra_arriba_y_abajo(self):
+        """C.2.2: el gancho suplementario abraza una barra en cada extremo. V25x60:
+        abajo 4 #4, que piden 3 ramas. Arriba bastaban 2 #8 para los 10 cm², pero
+        la rama del medio no tenía de dónde agarrarse → 3 #7."""
+        f = self._una(seccion="V25x60", As_top_m2=10e-4, As_bot_m2=1e-4)
+        self.assertEqual(f["inf_propuesta"], '4Ø1/2" (#4)')
+        self.assertEqual(f["n_ramas_conf"], 3)
+        self.assertEqual(f["sup_propuesta"], '3Ø7/8" (#7)')
+
+    def test_las_dos_reglas_a_la_vez_en_cualquier_viga(self):
+        """Ninguna rama sin barra arriba y abajo, y ninguna barra alterna suelta."""
+        areas = (0.0, 4e-4, 7.7e-4, 10e-4, 16e-4, 25e-4, 40e-4)
+        for b in (20, 25, 30, 35, 40, 50, 60, 80, 100):
+            caben = int((b - 9.9 + 2.5) / 4.4)          # barras en una capa
+            for h, sup, inf in itertools.product((30, 50, 70), areas, areas):
+                f = self._una(seccion=f"V{b}x{h}", As_top_m2=sup, As_bot_m2=inf)
+                n_sup = despiece._n_barras(f["sup_propuesta"])
+                n_inf = despiece._n_barras(f["inf_propuesta"])
+                caso = (f["seccion"], sup, inf, f["estribos"])
+                ramas = f["n_ramas_conf"]
+                self.assertLessEqual(ramas, min(n_sup, n_inf), msg=caso)
+                self.assertLessEqual(min(caben, max(n_sup, n_inf)), 2 * ramas - 1,
+                                     msg=caso)
+                self.assertGreaterEqual(f["As_sup_prop"], round(sup * 1e4, 2), msg=caso)
+                self.assertGreaterEqual(f["As_inf_prop"], round(inf * 1e4, 2), msg=caso)
 
 
 class TestRenombrarPorDims(unittest.TestCase):

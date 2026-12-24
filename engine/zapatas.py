@@ -23,7 +23,8 @@ import math
 import re
 
 from engine import flexion
-from engine.despiece import BARRAS, NUM_BARRA, proponer_barras
+from engine.despiece import (BARRAS, NUM_BARRA, _n_barras, barras_viga,
+                             proponer_barras, ramas_viga)
 
 COMBO_NSR10 = (1.2, 1.6)
 COMBO_E060 = (1.4, 1.7)
@@ -84,10 +85,12 @@ def _db_min(*textos) -> float:
 
 
 def _estribos_cortante(Vu: float, b_cm: float, d_cm: float, fc: float, fy: float,
-                       db_long_cm: float) -> dict:
+                       db_long_cm: float, n_cara: int) -> dict:
     """Diseña los estribos por CORTANTE de una viga (NSR-10 C.11 + confinamiento C.21.5.3.2),
     en unidades de obra (Vu en Tn, fc/fy en kg/cm², dims en cm). Estribo Ø3/8\" (#3) de 2
-    ramas. Devuelve {texto, s_conf, s_resto, Vs, Vc, seccion_ok}; el texto trae las DOS
+    ramas y, en 2h, los ganchos suplementarios que apoyan las barras (C.21.5.3.3), que no
+    se cuentan para el cortante. `n_cara` = barras de la cara que más tiene.
+    Devuelve {texto, s_conf, s_resto, Vs, Vc, seccion_ok}; el texto trae las DOS
     zonas ('@s_conf en 2h, resto @s_resto') que el plano dibuja."""
     Vc = _vc_uni(b_cm, d_cm, fc)                          # Tn
     phiVc = PHI_CORTE * Vc
@@ -109,7 +112,10 @@ def _estribos_cortante(Vu: float, b_cm: float, d_cm: float, fc: float, fy: float
     _r = lambda s: max(5.0, math.floor(s / 2.5) * 2.5)   # múltiplo práctico de 2.5 cm, mín 5
     s_resto, s_conf = _r(s_resto), _r(s_conf)
     seccion_ok = Vs <= flexion.K_VS_MAX * raiz * b_cm * d_cm / 1000.0   # C.11.4.7.9
-    return {"texto": f'Ø3/8" (#3): @{s_conf:g} en 2h, resto @{s_resto:g} cm',
+    n_ramas = ramas_viga(b_cm, n_cara)[0]
+    ganchos = ("" if n_ramas <= 2 else
+               f" + {n_ramas - 2} gancho(s) suplem. en 2h ({n_ramas} ramas)")
+    return {"texto": f'Ø3/8" (#3): @{s_conf:g} en 2h, resto @{s_resto:g} cm{ganchos}',
             "s_conf": s_conf, "s_resto": s_resto, "Vs": round(Vs, 2),
             "Vc": round(Vc, 2), "seccion_ok": seccion_ok}
 
@@ -126,15 +132,16 @@ def _estribos_desde_viga(v: dict) -> str:
         return 'Ø3/8" (#3) @15 cm'
     raiz = phiVc * 1000.0 / (PHI_CORTE * 0.53 * b_cm * d_cm)   # phiVc = 0.75·0.53·√fc·b·d/1000
     fc = raiz ** 2
-    db = _db_min(v.get("barras_sup"), v.get("barras_inf"))
-    return _estribos_cortante(Vu, b_cm, d_cm, fc, 4200.0, db)["texto"]
+    caras = v.get("barras_sup"), v.get("barras_inf")
+    return _estribos_cortante(Vu, b_cm, d_cm, fc, 4200.0, _db_min(*caras),
+                              max(map(_n_barras, caras)))["texto"]
 
 
 def _barras_texto(As_cm2: float, n_min: int = 2, ancho: float | None = None,
                   s_max: float = 0.45, rec: float = 0.075) -> dict:
     """Propone barras para As. Si se pasa `ancho` (m) es una PARRILLA de zapata: además
     de As, fuerza un mínimo de barras para que la separación NO exceda s_max (NSR-10
-    C.7.6.5 / C.10.5.4: s ≤ min(3h, 450 mm)). Sin `ancho` se comporta como antes (vigas)."""
+    C.7.6.5 / C.10.5.4: s ≤ min(3h, 450 mm)). Sin `ancho` solo mira As."""
     n = n_min
     nmax = 24
     if ancho:
@@ -512,8 +519,7 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     As_sup = _as_flexion(Mu_v, b_v * 100, d_v, fc, fy)
     As_min_v = (14 / fy) * b_v * 100 * d_v            # C.10.5 (14/fy)
     As_inf = max(As_min_v, As_sup / 3)
-    prop_sup = _barras_texto(max(As_sup, As_min_v), n_min=2)
-    prop_inf = _barras_texto(As_inf, n_min=2)
+    prop_sup, prop_inf = barras_viga(max(As_sup, As_min_v), As_inf, b_v * 100, n_max=24)
     mem.append(f"RNU = {RNU:.2f} Tn → WNU = {WNU:.1f} Tn/m · Xo = {Xo:.2f} m "
                f"{'≤' if Xo <= S1 else '> ⚠'} S1")
     mem.append(f"Mu viga = {Mu_v:.1f} Tn·m (negativo → refuerzo principal "
@@ -525,7 +531,8 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     Vc_v = _vc_uni(b_v * 100, d_v, fc)
     ok_corte = abs(V2u) <= PHI_CORTE * Vc_v
     est_v = _estribos_cortante(abs(V2u), b_v * 100, d_v, fc, fy,
-                               _db_min(prop_sup["texto"], prop_inf["texto"]))
+                               _db_min(prop_sup["texto"], prop_inf["texto"]),
+                               max(prop_sup["n"], prop_inf["n"]))
     mem.append(f"Vu viga = {abs(V2u):.1f} Tn vs φVc = {PHI_CORTE*Vc_v:.1f} Tn · "
                f"Vs = {est_v['Vs']:.1f} Tn → estribos {est_v['texto']}"
                f"{'' if est_v['seccion_ok'] else ' ⚠ Vs alto: agrandar sección'}")

@@ -3,7 +3,9 @@ Pruebas de engine/zapatas.py — VALIDADO contra la hoja de referencia de Jorge
 'ZAPATA CONECTADA.xlsx' (método clásico, combos E.060 1.4D+1.7L). Los 12
 valores del método se fijan como regresión; producción usa NSR-10 (1.2D+1.6L).
 """
+import itertools
 import math
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -56,6 +58,44 @@ class TestValidacionHoja(unittest.TestCase):
         self._cerca(self.r["interior"]["P2ef"], 161.011)
         self._cerca(self.r["interior"]["P2uef"], 238.341)
         self._cerca(self.r["interior"]["Az_req"], 5.095)
+
+
+class TestGanchosVigaConexion(unittest.TestCase):
+    """La viga de conexión la flecta la columna, así que cumple C.21.5 (C.21.12.3.3).
+    Ya cerraba los estribos en 2h (C.21.5.3.2); ahí también va el apoyo lateral de
+    las barras (C.21.5.3.3 → C.7.10.5.3)."""
+
+    V30 = dict(PD1=24.5, PL1=10.5, PD2=35, PL2=15, L=3.5, t1=0.3, t2=0.4,
+               sigma_t=10, hf=1.5, gamma_m=1.8, b_viga=0.30)
+
+    def test_la_barra_alterna_lleva_gancho(self):
+        """V30x50 con 4 #4 en cada cara: 2 ramas alcanzan para 3."""
+        v = zapata_conectada(**self.V30)["viga"]
+        self.assertEqual((v["barras_sup"], v["barras_inf"]),
+                         ('4Ø1/2" (#4)', '4Ø1/2" (#4)'))
+        self.assertEqual(v["barras_transv"],
+                         'Ø3/8" (#3): @7.5 en 2h, resto @20 cm'
+                         ' + 1 gancho(s) suplem. en 2h (3 ramas)')
+
+    def test_la_viga_ya_guardada_dice_los_mismos_ganchos(self):
+        for kw in (self.V30, HOJA):
+            v = zapata_conectada(**kw)["viga"]
+            self.assertEqual(zapatas._estribos_desde_viga(v).split(" + ")[1],
+                             v["barras_transv"].split(" + ")[1])
+
+    def test_ninguna_rama_sin_barra_ni_barra_alterna_suelta(self):
+        for P1, L, b in itertools.product((20, 35, 50, 70), (3.5, 5.0, 6.5),
+                                          (0.30, 0.40, 0.50)):
+            v = zapata_conectada(PD1=0.7 * P1, PL1=0.3 * P1, PD2=63, PL2=27, L=L,
+                                 t1=0.3, t2=0.4, sigma_t=15, hf=1.5, gamma_m=1.8,
+                                 b_viga=b)["viga"]
+            n = [int(re.match(r"\d+", v[k]).group()) for k in ("barras_sup", "barras_inf")]
+            m = re.search(r"\((\d+) ramas\)", v["barras_transv"])
+            ramas = int(m.group(1)) if m else 2
+            caben = int((100 * b - 9.9 + 2.5) / 4.4)          # barras en una capa
+            caso = (P1, L, b, v["barras_sup"], v["barras_inf"], v["barras_transv"])
+            self.assertLessEqual(ramas, min(n), msg=caso)
+            self.assertLessEqual(min(caben, max(n)), 2 * ramas - 1, msg=caso)
 
 
 class TestModoNSR10(unittest.TestCase):

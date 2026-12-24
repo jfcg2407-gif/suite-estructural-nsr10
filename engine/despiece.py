@@ -77,9 +77,35 @@ def _s_max_cortante_cm(Av_m2m: float, bw_cm: float, h_cm: float,
     return s_max_cortante((h_cm - 6.0) * 10.0, Av_m2m * fyt / (bw_cm / 100), fc) / 10.0
 
 
+def _caben_por_capa(b_cm: float) -> int:
+    """Barras que caben en una capa de una viga de ancho b (C.7.6.1: centro a centro
+    ≥ Ø + máx(Ø, 2.5 cm)), con el paso de una #6 y 2.5 cm libres: ~4.4 cm."""
+    b_util = max(b_cm - 2 * 4.0 - 2 * ESTRIBO_DE, 4.0)      # ancho − 2·recubr − 2·Ø estribo
+    return max(2, int((b_util + 2.5) / 4.4))
+
+
+def ramas_viga(b_cm: float, n_cara: int = 0) -> tuple[int, int]:
+    """Ramas del estribo de viga, (en 2h desde cada apoyo, en el resto).
+
+    En toda la viga, una rama cada ≤ 30 cm de ancho útil: ninguna barra queda a
+    más de 150 mm libres de una apoyada. En 2h van estribos de confinamiento, y ahí
+    C.21.5.3.3 (DES) y C.21.3.4.7 (DMO) piden todo el apoyo lateral de C.7.10.5.3
+    (Decreto 092 de 2011), también el de la barra alterna: entre dos ramas cabe una
+    sola barra sin apoyo, así que r ramas alcanzan para 2r − 1 barras por cara.
+    Supone una barra en cada rama y las demás, de a una entre rama y rama.
+    `n_cara` = barras de la cara que más tiene; si no entran en una capa cuentan las
+    de afuera, que son las que manda apoyar C.21.5.3.3. Sin ese dato la barra
+    alterna no se revisa.
+    """
+    util = max(b_cm - 2 * 4.0 - 2 * ESTRIBO_DE, 4.0)
+    resto = max(2, int(math.ceil(util / 30.0)) + 1)
+    capa = min(int(n_cara), _caben_por_capa(b_cm))
+    return max(resto, capa // 2 + 1), resto
+
+
 def estribos_viga(Av_m2m: float, b_cm: float, h_cm: float,
                   db_long_cm: float, L_m: float, *, nivel: str = "DES",
-                  fc: float = 21.0, fyt: float = 420.0) -> dict:
+                  fc: float = 21.0, fyt: float = 420.0, n_cara: int = 0) -> dict:
     """
     Estribos de viga según el `nivel` de disipación ("DES" o "DMO"):
       Zona confinada 2h desde la cara: `cortante_viga.s_max_zona_confinada`
@@ -88,16 +114,18 @@ def estribos_viga(Av_m2m: float, b_cm: float, h_cm: float,
       lo que pida el cortante.
       En las dos, el estribo mínimo de C.11.4.6.3: acá no llega el Vu, así que se
       exige siempre.
+      Ramas: las de `ramas_viga`. `n_cara` = barras de la cara que más tiene; sin ese
+      dato la barra alterna no se revisa. Devuelve `n_ramas`, las de todos los
+      estribos, y `n_ramas_conf`, las de 2h.
     `db_long_cm` = la barra longitudinal MÁS PEQUEÑA. Sin `nivel` rige DES, el
     más estricto. `fc` y `fyt` en MPa; el fyt cuenta hasta 420 (C.11.4.2).
     Av_m2m = área de cortante requerida por metro (de ETABS, 2 ramas).
     """
     d = h_cm - 6.0
     fyt = min(fyt, 420.0)
-    # RAMAS del estribo (C.21.3.3 / C.7.10.5): ninguna barra longitudinal a > 150 mm (libre) de
-    # una rama soportada → vigas angostas = 2 ramas; anchas = ganchos/ramas suplementarias.
-    b_util = max(b_cm - 2 * 4.0 - 2 * ESTRIBO_DE, 4.0)         # ancho útil (cm)
-    n_ramas = max(2, int(math.ceil(b_util / 30.0)) + 1)        # ramas cada ≤ 30 cm
+    # Los ganchos que solo pide la barra alterna van en 2h y no se cuentan para el
+    # cortante: el Av que llega es uno para toda la viga, y en el resto no están.
+    n_ramas_conf, n_ramas = ramas_viga(b_cm, n_cara)
     s_conf = s_max_zona_confinada(d * 10.0, db_long_cm * 10.0,
                                   ESTRIBO_DE * 10.0, nivel) / 10.0
     Av_cm2m = Av_m2m * 1e4
@@ -112,22 +140,30 @@ def estribos_viga(Av_m2m: float, b_cm: float, h_cm: float,
     # es la sección o el diámetro de estribo, y eso lo decide quien llama.
     cumple_cortante = max(s_zona, s_resto) <= min(s_cort, s_max_v) + 1e-9
     Lconf = 2 * h_cm / 100          # m por extremo
-    n_est = (2 * Lconf / (s_zona / 100)
-             + max(L_m - 2 * Lconf, 0) / (s_resto / 100)) + 2
+    n_2h = 2 * Lconf / (s_zona / 100) + 2                    # estribos en las dos zonas
+    n_est = n_2h + max(L_m - 2 * Lconf, 0) / (s_resto / 100)
     long_estribo = 2 * ((b_cm - 8) + (h_cm - 8)) / 100 + 0.15           # estribo rectang. (2 ramas)
     long_rama = (h_cm - 8) / 100 + 0.15                                 # gancho/rama suplementaria
-    long_set = long_estribo + max(n_ramas - 2, 0) * long_rama          # estribo + ganchos suplem.
-    rama_txt = "" if n_ramas <= 2 else f" + {n_ramas - 2} gancho(s) suplem. ({n_ramas} ramas)"
+    long_set = long_estribo + (n_ramas - 2) * long_rama                 # estribo + ganchos suplem.
+    de_mas_2h = n_2h * (n_ramas_conf - n_ramas) * long_rama             # los de la barra alterna
+    if n_ramas_conf > n_ramas:
+        rama_txt = f" + {n_ramas_conf - 2} gancho(s) suplem. en 2h ({n_ramas_conf} ramas)"
+        if n_ramas > 2:
+            rama_txt += f" y {n_ramas - 2} en el resto ({n_ramas} ramas)"
+    else:
+        rama_txt = "" if n_ramas <= 2 else f" + {n_ramas - 2} gancho(s) suplem. ({n_ramas} ramas)"
     return {
         "texto": f'Ø3/8" (#3): 1@5, @{s_zona:g} en 2h={2*h_cm:g} cm, resto @{s_resto:g} cm{rama_txt}',
-        "s_conf_cm": s_zona, "s_resto_cm": s_resto, "n_ramas": n_ramas,
+        "s_conf_cm": s_zona, "s_resto_cm": s_resto,
+        "n_ramas": n_ramas, "n_ramas_conf": n_ramas_conf,
         "s_req_cortante_cm": round(s_cort, 2),
         "cumple_cortante": cumple_cortante,
-        "kg": round(n_est * long_set * ESTRIBO_KG_M, 1),
+        "kg": round((n_est * long_set + de_mas_2h) * ESTRIBO_KG_M, 1),
     }
 
 
-def ramas_columna(b_cm: float, h_cm: float, n_long: int | None = None) -> tuple[int, int]:
+def ramas_columna(b_cm: float, h_cm: float, n_long: int | None = None,
+                  db_long_cm: float = 0.0) -> tuple[int, int]:
     """Ramas del estribo de columna en cada dirección, (n_x, n_y): las n_x corren
     paralelas a X y se reparten sobre h; las n_y, paralelas a Y, sobre b.
 
@@ -135,24 +171,49 @@ def ramas_columna(b_cm: float, h_cm: float, n_long: int | None = None) -> tuple[
     suplementario enlaza una barra del perímetro en cada extremo (C.21.3.5.8): con
     `n_long`, descontadas las 4 de esquina, alcanza para (n_long − 4)/2 ganchos.
     Si faltan barras se quita el gancho que deja menos separación entre ramas.
-    Supone las barras intermedias colocadas donde van las ramas: en una columna
-    alargada, en las caras largas.
+    Si sobran, se agrega el que deja más separación, hasta que entre dos barras
+    apoyadas quede a lo sumo una sin apoyo (C.7.10.5.3, Decreto 092 de 2011).
+    Supone las barras intermedias colocadas donde van las ramas y las que no llevan
+    gancho, de a una entre rama y rama: en una columna alargada, en las caras largas.
+    Con `db_long_cm`, en ninguna cara cuenta más barras de las que entran a 1.5·db o
+    4 cm libres (C.7.6.3). Si no entran en el perímetro, un gancho no lo arregla: va
+    otra sección, y las ramas salen como sin ese dato.
     """
     def ramas(lado_cm):
         util = max(lado_cm - 2 * 4.0 - 2 * ESTRIBO_DE, 4.0)
         return max(2, int(math.ceil(util / 30.0)) + 1)
 
-    def separacion_sin_una(lado_cm, n):
-        return (lado_cm - 8.0) / (n - 2) if n > 2 else math.inf
+    def entran(lado_cm):
+        util = lado_cm - 2 * 4.0 - 2 * ESTRIBO_DE - db_long_cm
+        return int(util / (db_long_cm + max(1.5 * db_long_cm, 4.0))) + 1
+
+    def separacion(lado_cm, n):
+        return (lado_cm - 8.0) / (n - 1) if n > 1 else math.inf
 
     n_x, n_y = ramas(h_cm), ramas(b_cm)
     if n_long:
         ganchos = max(int(n_long) - 4, 0) // 2
         while n_x + n_y - 4 > ganchos:
-            if separacion_sin_una(h_cm, n_x) <= separacion_sin_una(b_cm, n_y):
+            if separacion(h_cm, n_x - 1) <= separacion(b_cm, n_y - 1):
                 n_x -= 1
             else:
                 n_y -= 1
+        n = int(n_long)
+        en_h, en_b = entran(h_cm), entran(b_cm)
+        if not db_long_cm or 2 * (en_h + en_b) - 4 < n:
+            en_h = en_b = math.inf
+
+        def lugares(n_x, n_y):
+            # Por cara, una barra en cada rama y, si entra, una suelta entre rama y
+            # rama. Las 4 de esquina están en dos caras a la vez.
+            return 2 * (min(2 * n_x - 1, en_h) + min(2 * n_y - 1, en_b)) - 4
+
+        while lugares(n_x, n_y) < n:
+            con_x, con_y = min(lugares(n_x + 1, n_y), n), min(lugares(n_x, n_y + 1), n)
+            if (con_x, separacion(h_cm, n_x + 1)) > (con_y, separacion(b_cm, n_y + 1)):
+                n_x += 1
+            else:
+                n_y += 1
     return n_x, n_y
 
 
@@ -170,14 +231,15 @@ def estribos_columna(Av_m2m: float, b_cm: float, h_cm: float,
       Fuera de ℓo: el doble de la usada en ℓo (C.21.3.5.11), y la del cortante.
       Donde el análisis pide Av, s ≤ d/2 (C.11.4.5.1) o d/4 si el cortante es
       alto (C.11.4.5.3).
-    `n_long` = nº de barras longitudinales; limita las ramas (`ramas_columna`).
+    `n_long` = nº de barras longitudinales; con él y `db_long_cm` se ajustan las ramas
+    (`ramas_columna`).
     `cumple_confinamiento` es False si el Ø3/8" a 5 cm no da el Ash o si las ramas
     quedan a más de 35 cm (C.21.3.5.8).
 
     ⚠ Solo DMO. Una columna DES va por C.21.6.4, que este módulo no trae.
     """
     lado_min = min(b_cm, h_cm)
-    n_x, n_y = ramas_columna(b_cm, h_cm, n_long)
+    n_x, n_y = ramas_columna(b_cm, h_cm, n_long, db_long_cm)
     # bc: el núcleo entre bordes externos del estribo
     nucleo_b, nucleo_h = max(b_cm - 8.0, 1.0), max(h_cm - 8.0, 1.0)
 
@@ -261,6 +323,23 @@ def proponer_barras(As_cm2: float, n_min: int = 2, n_max: int = 20,
     return {"texto": f"{n}{nombre}" + (f" (#{num})" if num else ""),
             "n": n, "barra": nombre,
             "As_prop_cm2": round(As_prop, 2)}
+
+
+def barras_viga(As_sup_cm2: float, As_inf_cm2: float, b_cm: float,
+                n_max: int) -> tuple[dict, dict]:
+    """Propuesta de `proponer_barras` para las dos caras de una viga, (sup, inf).
+
+    Cada rama intermedia abraza una barra arriba y otra abajo (C.2.2, gancho
+    suplementario). La cara que sale con menos barras que ramas en 2h se vuelve a
+    proponer con una por rama: más barras y más delgadas cerrarían los estribos.
+    """
+    areas = (As_sup_cm2, As_inf_cm2)
+    props = [proponer_barras(As, n_min=2, n_max=n_max) for As in areas]
+    ramas = ramas_viga(b_cm, max(p["n"] for p in props))[0]
+    sup, inf = (p if p["n"] >= ramas else
+                proponer_barras(As, n_min=ramas, n_max=ramas)
+                for As, p in zip(areas, props))
+    return sup, inf
 
 
 def renombrar_por_dims(datos: dict) -> dict:
@@ -361,37 +440,32 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
         b, h = _dims_cm(v.get("seccion", ""))
         d = max(h - 6.0, 0.8 * h)                   # peralte efectivo aprox (cm)
         As_min = max(0.25 * math.sqrt(fc) / fy, 1.4 / fy) * b * d   # cm²
-        # Nº MÁX de barras que CABEN en una capa por el ancho (C.7.6.1: c.a.c. ≥ Ø + máx(Ø,2.5cm)).
-        # Pitch repr. ~4.4 cm (#6 + 2.5 libre); si pide más As, proponer_barras usa barras MÁS grandes.
-        b_util = max(b - 2 * 4.0 - 2 * 0.95, 4.0)   # ancho − 2·recubr − 2·Ø estribo (cm)
-        n_cabe = max(2, min(12, int((b_util + 2.5) / 4.4)))
-        filas = {}
-        for cara, clave in (("sup", "As_top_m2"), ("inf", "As_bot_m2")):
-            As_req = float(v.get(clave, 0)) * 1e4
-            As_dis = max(As_req, As_min)
-            prop = proponer_barras(As_dis, n_min=2, n_max=n_cabe)
-            filas[cara] = {"req": round(As_req, 2), "prop": prop}
+        As_sup, As_inf = (float(v.get(k, 0)) * 1e4 for k in ("As_top_m2", "As_bot_m2"))
+        # Si no entran en una capa, proponer_barras usa barras MÁS grandes.
+        sup, inf = barras_viga(max(As_sup, As_min), max(As_inf, As_min), b,
+                               n_max=min(12, _caben_por_capa(b)))
         estado = "error" if v.get("error") else "ok"
         # C.21.5.3.2(b) / C.21.3.4.6(b): el db de la barra MÁS PEQUEÑA de las dos
         # caras. La superior sola suele ser la mayor y deja los estribos flojos.
-        db_min = min(DB_CM.get(filas[cara]["prop"]["barra"], 1.59)
-                     for cara in ("sup", "inf"))
+        db_min = min(DB_CM.get(cara["barra"], 1.59) for cara in (sup, inf))
         est = estribos_viga(float(v.get("Av_m2m", 0)), b, h, db_min,
-                            float(v.get("L", 5.0)), nivel=nivel, fc=fc, fyt=fy)
+                            float(v.get("L", 5.0)), nivel=nivel, fc=fc, fyt=fy,
+                            n_cara=max(sup["n"], inf["n"]))
         if not est["cumple_cortante"]:
             estado = "error"     # ver nota en procesar_columnas
         out.append({
             **v,
             "As_min_cm2": round(As_min, 2),
-            "As_sup_req": filas["sup"]["req"],
-            "sup_propuesta": filas["sup"]["prop"]["texto"],
-            "As_sup_prop": filas["sup"]["prop"]["As_prop_cm2"],
-            "As_inf_req": filas["inf"]["req"],
-            "inf_propuesta": filas["inf"]["prop"]["texto"],
-            "As_inf_prop": filas["inf"]["prop"]["As_prop_cm2"],
+            "As_sup_req": round(As_sup, 2),
+            "sup_propuesta": sup["texto"],
+            "As_sup_prop": sup["As_prop_cm2"],
+            "As_inf_req": round(As_inf, 2),
+            "inf_propuesta": inf["texto"],
+            "As_inf_prop": inf["As_prop_cm2"],
             "estribos": est["texto"],
             "kg_estribos": est["kg"],
-            "n_ramas": est.get("n_ramas", 2),
+            "n_ramas": est["n_ramas"],
+            "n_ramas_conf": est["n_ramas_conf"],
             "cumple_cortante": est["cumple_cortante"],
             "estado": estado,
         })
