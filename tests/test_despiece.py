@@ -862,11 +862,11 @@ class TestProcesarColumnas(unittest.TestCase):
         self.assertEqual(f["piso"], "Piso 3")
 
     def test_los_estribos_cuentan_las_barras_propuestas(self):
-        """20 cm² en una C40x40 salen con 4#8: 2 ramas, @7.5 (C.21.3.5.7)."""
-        f = self._una(Av_m2m=0.0)
+        """20 cm² en una C40x40 de 4 m salen con 4#8: 2 ramas, @7.5 (C.21.3.5.7)."""
+        f = self._una(Av_m2m=0.0, L=4.0)
         self.assertIn("(#8)", f["propuesta"])
         self.assertEqual(despiece._n_barras(f["propuesta"]), 4)
-        self.assertIn("@7.5 en lo=50", f["estribos"])
+        self.assertIn("@7.5 en lo=67", f["estribos"])
         self.assertTrue(f["cumple_confinamiento"])
 
     def test_con_muchas_barras_se_agregan_ganchos(self):
@@ -1010,7 +1010,7 @@ class TestProcesarVigas(unittest.TestCase):
             viga = {"seccion": "V30x40", "L": 6.0, "As_top_m2": 8e-4,
                     "As_bot_m2": 6e-4, "Av_m2m": Av}
             texto = despiece.procesar_vigas([viga], **kw)[0]["estribos"]
-            return texto.split("resto ")[1].split(" + ")[0]
+            return texto.split("resto ")[1].split(" + ")[0].split(",")[0]
         self.assertEqual(resto(12e-4), "@7.5 cm")
         self.assertEqual(resto(12e-4, fc=28.0), "@10 cm")
         self.assertEqual(resto(12e-4, fy=280.0), "@10 cm")
@@ -1117,7 +1117,7 @@ class TestRenombrarPorDims(unittest.TestCase):
         escala con Ag, así que si gobierna el mínimo la mentira se disimula
         sola. Por eso As_req = 150 cm², por encima del 1 % de la sección
         inventada."""
-        col = {"seccion": "C120x120", "L": 3.0, "As_pmm_m2": 150e-4,
+        col = {"seccion": "C120x120", "L": 4.0, "As_pmm_m2": 150e-4,
                "Av_m2m": 0.0006}
         mintiendo = despiece.procesar_columnas([dict(col)])[0]
         datos = despiece.renombrar_por_dims(
@@ -1227,6 +1227,171 @@ class TestResumenAcero(unittest.TestCase):
         r = self._portico()
         self.assertGreater(r["total_kg"], 200.0)
         self.assertLess(r["total_kg"], 3000.0)
+
+
+class TestDondeVanLosTraslapos(unittest.TestCase):
+    """C.21.6.3 (DES) y C.21.3.5.3 (DMO): en columnas, solo en la mitad central; en DES, con
+    los estribos de C.21.6.4.3. En vigas DES, fuera de 2h y cada d/4 o 10 cm (C.21.5.2.3).
+    No se decía, y la mitad de las columnas de vivienda llevaba barras que no se pueden
+    traslapar ahí."""
+
+    def test_columna_prefiere_barras_que_se_puedan_traslapar(self):
+        """C60x60 al 1 %: 10 #7 dejan menos acero de sobra, pero su traslapo mide
+        1.3·420/(1.7·√21)·0.0222 = 1.556 m y la mitad de 2.80 son 1.40. Van 14 #6: 1.081 m."""
+        columna = {"seccion": "C60x60", "L": 2.8, "As_pmm_m2": 0.0}
+        r = despiece.procesar_columnas([columna])[0]
+        self.assertEqual((r["propuesta"], r["traslapo_m"]), ('14Ø3/4" (#6)', 1.081))
+        self.assertTrue(r["cabe_traslapo"])
+        # y con f'c 28 (1.347 m), en 2.80 también
+        r = despiece.procesar_columnas([columna], fc=28.0, nivel="DMO")[0]
+        self.assertEqual((r["propuesta"], r["traslapo_m"]), ('10Ø7/8" (#7)', 1.347))
+        # C40x40 al 2 %: 12 #6 van a 9.4 cm, más juntas que las 10 de costumbre
+        r = despiece.procesar_columnas([{"seccion": "C40x40", "L": 2.8, "As_pmm_m2": 32e-4}])[0]
+        self.assertEqual((r["propuesta"], r["cabe_traslapo"]), ('12Ø3/4" (#6)', True))
+        # con 3.20 m de alto ya entran las #7
+        r = despiece.procesar_columnas([{**columna, "L": 3.2}])[0]
+        self.assertEqual((r["propuesta"], r["traslapo_m"]), ('10Ø7/8" (#7)', 1.556))
+
+    def test_si_ninguna_alcanza_lo_avisa(self):
+        """C40x40 al 2.3 %: harían falta 14 #6 y, con el traslapo al lado, entran 12 (4 por
+        cara: 28.2/(2·1.91 + 4) = 3.6 espacios). Van #7, que no hay dónde traslapar. No es que
+        la columna falle: pide empalme mecánico."""
+        columna = {"seccion": "C40x40", "L": 2.8, "As_pmm_m2": 36.8e-4}
+        self.assertEqual(despiece.caben_en_columna(40.0, 40.0, 1.91, con_traslapo=True), 12)
+        r = despiece.procesar_columnas([columna], nivel="DMO")[0]
+        self.assertEqual((r["propuesta"], r["cabe_traslapo"], r["estado"]),
+                         ('10Ø7/8" (#7)', False, "warn"))
+        r = despiece.procesar_columnas([{**columna, "L": 3.2}], nivel="DMO")[0]
+        self.assertEqual((r["cabe_traslapo"], r["estado"]), (True, "ok"))
+        # un error no se vuelve aviso
+        r = despiece.procesar_columnas([{**columna, "As_pmm_m2": 70e-4}], nivel="DMO")[0]
+        self.assertEqual((r["cabe_traslapo"], r["estado"]), (False, "error"))
+
+    def test_el_peso_de_la_columna_cuenta_su_traslapo(self):
+        """C40x60 de 3.6 m con #7: 40/4 = 10 en el traslapo y 6·2.22 = 13.3 → 12.5 en el resto."""
+        r = despiece.procesar_columnas([{"seccion": "C40x60", "L": 3.6, "As_pmm_m2": 38e-4}])[0]
+        self.assertIn("resto @12.5 cm, @10 en el traslapo", r["estribos"])
+        n = despiece._n_barras(r["propuesta"])
+        sin, con = (despiece.estribos_columna(0.0, 40.0, 60.0, 2.22, 3.6, n_long=n, traslapo_m=t)["kg"]
+                    for t in (0.0, r["traslapo_m"]))
+        self.assertEqual(r["kg_estribos"], con)
+        self.assertGreater(con, sin)
+
+    def test_estribos_en_el_traslapo_de_columna(self):
+        """C30x30 con #8, DES: 30/4 = 7.5 cm en el traslapo y 15 en el resto. Con 3 m de alto y
+        ℓo = 50 cm van 2·0.5/0.05 + 2/0.15 + 2 = 35.33 estribos; 1.20 m de traslapo suman
+        1.20·(1/0.075 − 1/0.15) = 8."""
+        sin, con = (despiece.estribos_columna(0.0, 30.0, 30.0, 2.54, 3.0, traslapo_m=t)
+                    for t in (0.0, 1.2))
+        self.assertEqual((con["s_conf_cm"], con["s_resto_cm"], con["s_traslapo_cm"]), (5.0, 15.0, 7.5))
+        self.assertIn("resto @15 cm, @7.5 en el traslapo", con["texto"])
+        self.assertAlmostEqual(con["kg"] / sin["kg"], (35.3333 + 8) / 35.3333, places=2)
+        # el traslapo no se cuenta más allá de los 2 m que hay entre las dos zonas de ℓo
+        largo = despiece.estribos_columna(0.0, 30.0, 30.0, 2.54, 3.0, traslapo_m=9.0)
+        self.assertAlmostEqual(largo["kg"] / sin["kg"], (35.3333 + 2 / 0.15) / 35.3333, places=2)
+
+    def test_en_dmo_el_traslapo_no_pide_mas_estribos(self):
+        sin, con = (despiece.estribos_columna(0.0, 30.0, 30.0, 2.54, 3.0, nivel="DMO", traslapo_m=t)
+                    for t in (0.0, 1.2))
+        self.assertEqual(sin, con)
+        self.assertEqual(con["s_traslapo_cm"], con["s_resto_cm"])
+        self.assertNotIn("traslapo", con["texto"])
+
+    def test_el_cortante_tambien_manda_en_el_traslapo(self):
+        for Av in (0.0, 0.002, 0.003):
+            r = despiece.estribos_columna(Av, 30.0, 60.0, 2.54, 3.0)
+            self.assertLessEqual(r["s_traslapo_cm"], r["s_resto_cm"])
+            r = despiece.estribos_viga(Av, 30.0, 60.0, 2.54, 6.0)
+            self.assertLessEqual(r["s_traslapo_cm"], r["s_resto_cm"])
+
+    def test_estribos_en_el_traslapo_de_viga(self):
+        """V30x50: d/4 = 11 y 10 cm: manda 10. V30x36: d/4 = 7.5."""
+        for h, s in ((50.0, 10.0), (36.0, 7.5)):
+            r = despiece.estribos_viga(0.0, 30.0, h, 1.91, 6.0)
+            self.assertEqual(r["s_traslapo_cm"], s)
+            self.assertIn(f"@{s:g} en los traslapos", r["texto"])
+        r = despiece.estribos_viga(0.0, 30.0, 50.0, 1.91, 6.0, nivel="DMO")
+        self.assertEqual(r["s_traslapo_cm"], r["s_resto_cm"])
+        self.assertNotIn("traslapo", r["texto"])
+
+    def test_viga_procesada(self):
+        """V30x50 de 6 m con 2 #6 abajo y 3 #6 arriba, a f'c 21 y fy 420: 1.081 m abajo y
+        1.3 veces arriba, con 4 m libres fuera de 2h."""
+        viga = {"seccion": "V30x50", "L": 6.0, "As_top_m2": 8.4e-4, "As_bot_m2": 5.6e-4, "Av_m2m": 0.0}
+        r = despiece.procesar_vigas([viga], fy=420.0)[0]
+        self.assertEqual((r["sup_propuesta"], r["inf_propuesta"]), ('3Ø3/4" (#6)', '2Ø3/4" (#6)'))
+        self.assertEqual((r["traslapo_sup_m"], r["traslapo_inf_m"], r["cabe_traslapo"]),
+                         (1.405, 1.081, True))
+        e = despiece.estribos_viga(0.0, 30.0, 50.0, 1.91, 6.0, fyt=420.0, n_cara=3)
+        s, resto = e["s_conf_cm"] / 100, e["s_resto_cm"] / 100
+        n = 2 / s + 4 / resto + 2
+        self.assertAlmostEqual(r["kg_estribos"] / e["kg"],
+                               (n + 2.486 * (1 / 0.10 - 1 / resto)) / n, places=2)
+        # de 3.20 m quedan 1.20 fuera de 2h: entra el de abajo y el de arriba no. Las barras
+        # tienen que pasar corridas, y la viga sigue siendo buena
+        r = despiece.procesar_vigas([{**viga, "L": 3.2}], fy=420.0)[0]
+        self.assertEqual((r["cabe_traslapo"], r["estado"]), (False, "ok"))
+        # en DMO alcanza con no hacerlo dentro del nudo (C.21.3.4.5)
+        r = despiece.procesar_vigas([{**viga, "L": 3.0}], fy=420.0, nivel="DMO")[0]
+        self.assertTrue(r["cabe_traslapo"])
+
+    def test_otros_casos(self):
+        """C.12.2.2, segunda fila: barras apretadas o sin estribos, 1.4 y 1.1 en vez de 2.1 y 1.7."""
+        for n, veces in ((4, 2.1 / 1.4), (6, 2.1 / 1.4), (7, 1.7 / 1.1), (8, 1.7 / 1.1)):
+            self.assertAlmostEqual(despiece.traslapo_clase_b(n, otros_casos=True)
+                                   / despiece.traslapo_clase_b(n), veces, places=2)
+
+
+class TestTraslaposPorCara(unittest.TestCase):
+    """Los traslapos de `resumen_acero` pesan cada cara con su propio ψt y con el f'c y el fy
+    del proyecto. C.12.2.4(a): ψt = 1.3 con más de 300 mm de concreto fresco debajo (refuerzo
+    horizontal, o sea la cara de arriba de una viga; el Decreto 092 no tocó el literal (a)).
+    C.12.15.1: empalme clase B = 1.3·ℓd, mínimo 300 mm."""
+
+    def _viga(self, sup, inf, L=6.0):
+        return [{"L": L, "sup_propuesta": sup, "inf_propuesta": inf}]
+
+    def test_la_cara_de_arriba_lleva_psi_t(self):
+        """2Ø1" arriba y nada abajo: el traslapo es el de ψt = 1.3."""
+        r = despiece.resumen_acero([], self._viga('2Ø1" (#8)', "—"), fc=21.0, fy=414.0)
+        esperado = despiece.kg_m_barra(8) * 2 * despiece.traslapo_clase_b(8, 21.0, 414.0, superior=True)
+        self.assertAlmostEqual(r["kg_traslapos"], round(esperado, 1), places=6)
+
+    def test_la_de_arriba_pesa_30_por_ciento_mas_que_la_de_abajo(self):
+        arriba = despiece.resumen_acero([], self._viga('2Ø1" (#8)', "—"))["kg_traslapos"]
+        abajo = despiece.resumen_acero([], self._viga("—", '2Ø1" (#8)'))["kg_traslapos"]
+        # La razón de los traslapos sin redondear (ψt 1.3 contra 1.0), no la de los kg redondeados.
+        self.assertAlmostEqual(arriba / abajo, despiece.traslapo_clase_b(8, superior=True)
+                               / despiece.traslapo_clase_b(8), delta=0.01)
+
+    def test_usa_el_fc_y_el_fy_del_proyecto(self):
+        """4Ø3/4 de columna con f'c 28 y fy 420: el traslapo sale con esos materiales."""
+        col = [{"propuesta": '4Ø3/4" (#6)', "L": 3.0}]
+        r = despiece.resumen_acero(col, [], fc=28.0, fy=420.0)
+        esperado = despiece.kg_m_barra(6) * 4 * despiece.traslapo_clase_b(6, 28.0, 420.0)
+        self.assertAlmostEqual(r["kg_traslapos"], round(esperado, 1), places=6)
+
+    def test_sin_materiales_queda_21_y_414(self):
+        """Sin f'c y fy, lo mismo que antes: 21 MPa y 414 MPa."""
+        col = [{"propuesta": '4Ø3/4" (#6)', "L": 3.0}]
+        self.assertEqual(despiece.resumen_acero(col, [])["kg_traslapos"],
+                         despiece.resumen_acero(col, [], fc=21.0, fy=414.0)["kg_traslapos"])
+
+    def test_los_bastones_no_llevan_traslapo(self):
+        """4Ø1" arriba: solo las 2 perchas corridas empalman; los bastones van cortados."""
+        r = despiece.resumen_acero([], self._viga('4Ø1" (#8)', "—"), fc=21.0, fy=414.0)
+        esperado = despiece.kg_m_barra(8) * 2 * despiece.traslapo_clase_b(8, 21.0, 414.0, superior=True)
+        self.assertAlmostEqual(r["kg_traslapos"], round(esperado, 1), places=6)
+
+    def test_dos_corridas_arriba_son_la_norma(self):
+        """C.21.5.2.1 y C.21.3.4.3: al menos dos barras continuas arriba y abajo. Con 2 barras
+        arriba no hay bastones; con 4, dos corridas de toda la luz y dos bastones de 2L/3."""
+        L = 6.0
+        k8 = despiece.kg_m_barra(8)
+        dos = despiece.resumen_acero([], self._viga('2Ø1" (#8)', "—", L))["total_kg"]
+        cuatro = despiece.resumen_acero([], self._viga('4Ø1" (#8)', "—", L))["total_kg"]
+        self.assertAlmostEqual(dos, round(k8 * 2 * L, 1), places=6)
+        self.assertAlmostEqual(cuatro, round(k8 * (2 * L + 2 * 2 * L / 3), 1), places=6)
 
 
 class TestTraslapos(unittest.TestCase):
@@ -1456,6 +1621,8 @@ class TestColumnasContraLaNorma(unittest.TestCase):
         n, (db, area) = int(r["propuesta"].split("Ø")[0]), self.BARRA[int(r["propuesta"][-2])]
         s, lo, resto = (10 * float(x) for x in re.search(
             r"@([\d.]+) en lo=(\d+) cm, resto @([\d.]+)", r["estribos"]).groups())
+        en_lap = re.search(r"@([\d.]+) en el traslapo", r["estribos"])
+        en_lap = 10 * float(en_lap[1]) if en_lap else resto
         menor, mayor, nucleo_b, nucleo_h = min(b, h), max(b, h), b - 2 * self.REC, h - 2 * self.REC
         ramas_h, ramas_b = r["n_ramas_x"], r["n_ramas_y"]          # las que se reparten en h y en b
         hx = max(nucleo_h / (ramas_h - 1), nucleo_b / (ramas_b - 1))
@@ -1468,7 +1635,7 @@ class TestColumnasContraLaNorma(unittest.TestCase):
         if des:
             so = min(150, max(100, 100 + (350 - hx) / 3))
             minimo = 0.35 if menor <= 300 else 0.25 if menor <= 500 else 0.20
-            malo.update(ash=poco_ash, s=s > min(menor / 4, 6 * db, so) + 0.1,
+            malo.update(ash=poco_ash, s=max(s, en_lap) > min(menor / 4, 6 * db, so) + 0.1,
                         resto=resto > min(6 * db, 150) + 0.1, lo=lo < max(mayor, L / 6, 450),
                         forma=menor < 300 or menor / mayor < minimo - 1e-9)
         else:
@@ -1576,6 +1743,7 @@ class TestVigasContraLaNorma(unittest.TestCase):
                                   for t in (r["sup_propuesta"], r["inf_propuesta"]))
         s, resto = (10 * float(x) for x in re.search(
             r"@([\d.]+) en 2h=[\d.]+ cm, resto @([\d.]+)", r["estribos"]).groups())
+        en_lap = re.search(r"@([\d.]+) en los traslapos", r["estribos"])
         d, db, raiz = h - 60, min(db_s, db_i), math.sqrt(fc)
         minimo = max(0.25 * raiz / 420, 1.4 / 420) * b * d                          # C.10.5.1
         cara, luz = (1 / 2, 1 / 4) if des else (1 / 3, 1 / 5)       # C.21.5.2.2 y C.21.3.4.4
@@ -1586,6 +1754,7 @@ class TestVigasContraLaNorma(unittest.TestCase):
                 "caras": Ai < cara * As - 1 or As < luz * Ai - 1,
                 "s en 2h": s > s_2h + 0.1,
                 "s resto": resto > (d / 4 if vs > 0.33 * raiz else d / 2) + 0.1,
+                "traslapo": des and (float(en_lap[1]) * 10 if en_lap else resto) > min(d / 4, 100) + 0.1,
                 "Av": r["n_ramas"] * self.AE / max(s, resto)
                 < 0.999 * max(Av, max(0.062 * raiz, 0.35) * b / 420),
                 "Vs": vs > 0.661 * raiz,
@@ -1706,11 +1875,10 @@ class TestDimensionesColumna(unittest.TestCase):
         self.assertTrue(self._una(25, 40, nivel="DMO")["cumple_lado"])
 
     def test_dmo_no_pide_proporcion(self):
-        """C25x120 tiene 0.21 y DMO no lo pide: cumple_proporcion queda en True. Su error es
-        de confinamiento (4×2 ramas, hx = 37 cm > 35), no de forma."""
+        """C25x120 tiene 0.21: en DMO sale ok y en DES, no."""
         f = self._una(25, 120, nivel="DMO")
-        self.assertTrue(f["cumple_proporcion"])
-        self.assertFalse(f["cumple_confinamiento"])
+        self.assertEqual((f["cumple_proporcion"], f["estado"]), (True, "ok"))
+        self.assertFalse(self._una(25, 120)["cumple_proporcion"])
 
     def test_lado_de_menos_de_30_se_dice_aunque_el_resto_cumpla(self):
         """C20x20 tiene barras y estribos de sobra; igual sale en error por lado."""

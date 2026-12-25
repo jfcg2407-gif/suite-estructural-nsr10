@@ -120,7 +120,8 @@ def ramas_viga(b_cm: float, n_cara: int = 0) -> tuple[int, int]:
 
 def estribos_viga(Av_m2m: float, b_cm: float, h_cm: float,
                   db_long_cm: float, L_m: float, *, nivel: str = "DES",
-                  fc: float = 21.0, fyt: float = 420.0, n_cara: int = 0) -> dict:
+                  fc: float = 21.0, fyt: float = 420.0, n_cara: int = 0,
+                  traslapo_m: float = 0.0) -> dict:
     """
     Estribos de viga según el `nivel` de disipación ("DES" o "DMO"):
       Zona confinada 2h desde la cara: `cortante_viga.s_max_zona_confinada`
@@ -130,6 +131,8 @@ def estribos_viga(Av_m2m: float, b_cm: float, h_cm: float,
       lo que pida el cortante.
       En las dos, el estribo mínimo de C.11.4.6.3: acá no llega el Vu, así que se
       exige siempre.
+      Traslapos: en DES van fuera de 2h y con estribos cada d/4 o 10 cm (C.21.5.2.3).
+      `traslapo_m` = lo que miden entre todos los de la viga; solo cuenta para el peso.
       Ramas: las de `ramas_viga`. `n_cara` = barras de la cara que más tiene; sin ese
       dato la barra alterna no se revisa. Devuelve `n_ramas`, las de todos los
       estribos, y `n_ramas_conf`, las de 2h.
@@ -154,6 +157,7 @@ def estribos_viga(Av_m2m: float, b_cm: float, h_cm: float,
                   s_max_av_min(n_ramas * ESTRIBO_AREA * 100.0, b_cm * 10.0, fc, fyt) / 10.0)
     s_zona  = _floor_cm(min(s_conf, s_cort, s_max_v))
     s_resto = _floor_cm(min(s_max_v, s_cort, 30.0))
+    s_tras = min(s_resto, _floor_cm(min(d / 4, 10.0))) if es_nivel_des(nivel) else s_resto
     # El redondeo de `_floor_cm` es conservador (baja el espaciamiento) SALVO en su
     # piso de 5 cm: si el cortante pide menos de eso, el estribo Ø3/8" a 5 cm NO
     # alcanza y el dato salía sin avisar. Se reporta en vez de callarse: la salida
@@ -163,7 +167,8 @@ def estribos_viga(Av_m2m: float, b_cm: float, h_cm: float,
                        and _vs_MPa(Av_m2m, b_cm, fyt) <= vs_maximo(fc) + 1e-9)
     Lconf = min(2 * h_cm / 100, L_m / 2)                     # m por extremo, sin montarse
     n_2h = 2 * Lconf / (s_zona / 100) + 2                    # estribos en las dos zonas
-    n_est = n_2h + (L_m - 2 * Lconf) / (s_resto / 100)
+    n_est = (n_2h + (L_m - 2 * Lconf) / (s_resto / 100)
+             + min(traslapo_m, L_m - 2 * Lconf) * (100 / s_tras - 100 / s_resto))
     long_estribo = 2 * ((b_cm - 8) + (h_cm - 8)) / 100 + 0.15           # estribo rectang. (2 ramas)
     long_rama = (h_cm - 8) / 100 + 0.15                                 # gancho/rama suplementaria
     long_set = long_estribo + (n_ramas - 2) * long_rama                 # estribo + ganchos suplem.
@@ -174,9 +179,11 @@ def estribos_viga(Av_m2m: float, b_cm: float, h_cm: float,
             rama_txt += f" y {n_ramas - 2} en el resto ({n_ramas} ramas)"
     else:
         rama_txt = "" if n_ramas <= 2 else f" + {n_ramas - 2} gancho(s) suplem. ({n_ramas} ramas)"
+    if s_tras < s_resto:
+        rama_txt = f", @{s_tras:g} en los traslapos" + rama_txt
     return {
         "texto": f'Ø3/8" (#3): 1@5, @{s_zona:g} en 2h={2*h_cm:g} cm, resto @{s_resto:g} cm{rama_txt}',
-        "s_conf_cm": s_zona, "s_resto_cm": s_resto,
+        "s_conf_cm": s_zona, "s_resto_cm": s_resto, "s_traslapo_cm": s_tras,
         "cumple_confinamiento": s_zona <= s_conf + 1e-9,
         "n_ramas": n_ramas, "n_ramas_conf": n_ramas_conf,
         "s_req_cortante_cm": round(s_cort, 2),
@@ -185,17 +192,17 @@ def estribos_viga(Av_m2m: float, b_cm: float, h_cm: float,
     }
 
 
-def _caben_por_cara(lado_cm: float, db_cm: float) -> int:
+def _caben_por_cara(lado_cm: float, db_cm: float, con_traslapo: bool = False) -> int:
     """Barras que caben en una cara de columna, contando las dos de esquina. C.7.6.3:
-    separación libre ≥ 1.5·db y ≥ 4 cm."""
+    separación libre ≥ 1.5·db y ≥ 4 cm; `con_traslapo`, con la otra barra al lado (C.7.6.4)."""
     util = lado_cm - 2 * 4.0 - 2 * ESTRIBO_DE - db_cm       # entre ejes de las de esquina
-    return int(util / (db_cm + max(1.5 * db_cm, 4.0))) + 1
+    return int(util / (db_cm * (2 if con_traslapo else 1) + max(1.5 * db_cm, 4.0))) + 1
 
 
-def caben_en_columna(b_cm: float, h_cm: float, db_cm: float) -> int:
+def caben_en_columna(b_cm: float, h_cm: float, db_cm: float, con_traslapo: bool = False) -> int:
     """Barras que caben en el perímetro de una columna, en una fila (C.7.6.3). Las 4 de
-    esquina están en dos caras a la vez."""
-    return 2 * (_caben_por_cara(b_cm, db_cm) + _caben_por_cara(h_cm, db_cm)) - 4
+    esquina están en dos caras a la vez. `con_traslapo`: todas empalmadas al mismo nivel."""
+    return 2 * sum(_caben_por_cara(lado, db_cm, con_traslapo) for lado in (b_cm, h_cm)) - 4
 
 
 def ramas_columna(b_cm: float, h_cm: float, n_long: int | None = None,
@@ -253,7 +260,7 @@ def ramas_columna(b_cm: float, h_cm: float, n_long: int | None = None,
 def estribos_columna(Av_m2m: float, b_cm: float, h_cm: float,
                      db_long_cm: float, L_m: float, *, fc: float = 21.0,
                      fyt: float = 420.0, n_long: int | None = None,
-                     nivel: str = "DES") -> dict:
+                     nivel: str = "DES", traslapo_m: float = 0.0) -> dict:
     """
     Estribos Ø3/8" de columna según el `nivel` de disipación ("DES" o "DMO"). Sin él
     rige DES, el más estricto. `fc` y `fyt` en MPa.
@@ -270,6 +277,8 @@ def estribos_columna(Av_m2m: float, b_cm: float, h_cm: float,
       Fuera de ℓo, la del cortante y: en DES, 6·db y 15 cm (C.21.6.4.5); en DMO, el
       doble de la usada en ℓo (C.21.3.5.11). Si la columna mide menos de 2ℓo, las dos
       zonas se juntan a media altura.
+      Traslapo: va en la mitad central, y en DES con la separación de C.21.6.4.3
+      (C.21.6.3). `traslapo_m` = lo que mide; solo cuenta para el peso.
       Donde el análisis pide Av, s ≤ d/2 (C.11.4.5.1) o d/4 si el cortante es
       alto (C.11.4.5.3).
     `n_long` = nº de barras longitudinales; con él y `db_long_cm` se ajustan las ramas
@@ -294,7 +303,8 @@ def estribos_columna(Av_m2m: float, b_cm: float, h_cm: float,
     sep_ramas = max(nucleo_b / (n_y - 1), nucleo_h / (n_x - 1))
     if des:
         so = min(15.0, max(10.0, 10.0 + (35.0 - sep_ramas) / 3.0))        # C.21-5
-        s_conf = min(6 * db_long_cm, lado_min / 4, so, s_ash)
+        s_21643 = min(6 * db_long_cm, lado_min / 4, so)
+        s_conf = min(s_21643, s_ash)
     else:
         # C.21.3.5.9: en vez de Ash, N.º 3 @ 10 cm con f'c ≤ 35 MPa y ramas a
         # ≤ mín(lado menor/2, 20 cm). El acero de 420 MPa también se escribe 414.
@@ -311,6 +321,7 @@ def estribos_columna(Av_m2m: float, b_cm: float, h_cm: float,
                       _s_max_cortante_cm(Av_m2m, h_cm, b_cm, fc, fyt))
     s_zona  = _floor_cm(min(s_conf, s_cort, s_max_v))
     s_resto = _floor_cm(min(min(6 * db_long_cm, 15.0) if des else 2 * s_zona, s_cort, s_max_v))
+    s_tras = min(s_resto, _floor_cm(s_21643)) if des else s_resto
     # ver nota en estribos_viga
     cumple_cortante = (max(s_zona, s_resto) <= min(s_cort, s_max_v) + 1e-9
                        and _vs_MPa(Av_m2m, min(b_cm, h_cm), fyt) <= vs_maximo(fc) + 1e-9)
@@ -320,15 +331,18 @@ def estribos_columna(Av_m2m: float, b_cm: float, h_cm: float,
     lo = lo_cm / 100                                     # m
     Lconf = min(lo, L_m / 2)                             # m por extremo, sin montarse
     n_est = (2 * Lconf / (s_zona / 100)
-             + (L_m - 2 * Lconf) / (s_resto / 100)) + 2
+             + (L_m - 2 * Lconf) / (s_resto / 100)
+             + min(traslapo_m, L_m - 2 * Lconf) * (100 / s_tras - 100 / s_resto)) + 2
     long_estribo = 2 * (nucleo_b + nucleo_h) / 100 + 0.15
     long_set = (long_estribo + (n_x - 2) * (nucleo_b / 100 + 0.15)
                 + (n_y - 2) * (nucleo_h / 100 + 0.15))         # estribo + ganchos suplem.
     n_supl = n_x + n_y - 4
     rama_txt = "" if n_supl == 0 else f" + {n_supl} gancho(s) suplem. ({n_x}×{n_y} ramas)"
+    if s_tras < s_resto:
+        rama_txt = f", @{s_tras:g} en el traslapo" + rama_txt
     return {
         "texto": f'Ø3/8" (#3): @{s_zona:g} en lo={lo_cm} cm, resto @{s_resto:g} cm{rama_txt}',
-        "s_conf_cm": s_zona, "s_resto_cm": s_resto, "lo_cm": lo_cm,
+        "s_conf_cm": s_zona, "s_resto_cm": s_resto, "s_traslapo_cm": s_tras, "lo_cm": lo_cm,
         "s_primer_estribo_cm": s_zona / 2,
         "n_ramas_x": n_x, "n_ramas_y": n_y, "sep_ramas_cm": round(sep_ramas, 1),
         "s_ash_cm": round(s_ash, 2), "cumple_confinamiento": cumple_confinamiento,
@@ -344,11 +358,13 @@ def _dims_cm(seccion: str) -> tuple[float, float]:
 
 
 def proponer_barras(As_cm2: float, n_min: int = 2, n_max: int = 20,
-                    simetrica: bool = False, b_cm: float | None = None) -> dict:
+                    simetrica: bool = False, b_cm: float | None = None,
+                    caben: dict | None = None) -> dict:
     """
     Elige la combinación de barras de UN diámetro que cubre As_cm2 con el
     menor exceso. simetrica=True fuerza número par (columnas). Con `b_cm`, el
-    ancho de una viga, cuentan solo las que entran en una capa.
+    ancho de una viga, cuentan solo las que entran en una capa. `caben` = {barra: cuántas
+    se pueden poner}, en vez de `n_max`; las que no están no se usan.
     Devuelve {texto, n, barra, As_prop_cm2, cabe}. Si ninguna alcanza dentro del
     tope van las #8 que hagan falta, y `cabe` en False avisa que no entran: van en
     2 capas o en otra sección. Con As infinito (`flexion.as_flexion`: el momento no cabe
@@ -364,7 +380,8 @@ def proponer_barras(As_cm2: float, n_min: int = 2, n_max: int = 20,
         n = max(n_min, math.ceil(As_cm2 / area))
         if simetrica and n % 2:
             n += 1
-        if n > n_max or (b_cm and n > _caben_por_capa(b_cm, DB_CM[nombre])):
+        tope = n_max if caben is None else caben.get(nombre, 0)
+        if n > tope or (b_cm and n > _caben_por_capa(b_cm, DB_CM[nombre])):
             continue
         As_prop = n * area
         exceso = As_prop - As_cm2
@@ -486,7 +503,11 @@ def procesar_columnas(columnas: list[dict], fc: float = 21.0,
     alargada, `cumple_proporcion`. Son de columnas de pórtico con Pu > 0.1·f'c·Ag; como
     acá no llega el Pu, se exigen siempre.
     Si las barras no entran en el perímetro (`caben_en_columna`) sale `cabe` en False
-    y estado «error», aunque la cuantía no llegue al 4 %."""
+    y estado «error», aunque la cuantía no llegue al 4 %.
+    El traslapo (`traslapo_m`, clase B con `fyt` como fy de las barras) tiene que entrar en
+    la mitad central de la altura (C.21.6.3 y C.21.3.5.3): se prefieren las barras a las
+    que les entra, más juntas si hace falta. Si ninguna da, sale `cabe_traslapo` en False y
+    estado «warn»: pide empalme mecánico, otra sección u otro concreto."""
     revisar_materiales(fc, fyt, "MPa")
     out = []
     for c in columnas:
@@ -507,7 +528,13 @@ def procesar_columnas(columnas: list[dict], fc: float = 21.0,
         # columna es más grande, C.21 pide barra intermedia arriostrada por cara
         # (hx ≤ 35 cm) → mínimo 8. Evita el '4Ø1\"' en una C45 (cara de 37 cm).
         n_min = 4 if (max(b, h) - 8) <= 35 else 8
-        prop = proponer_barras(As_diseno, n_min=n_min, n_max=n_max, simetrica=True)
+        L = float(c.get("L", 3.0))
+        se_traslapan = [x for x in DB_CM if _lap_m(x, fc, fyt) <= L / 2]
+        for caben in ({x: n_max for x in se_traslapan},
+                      {x: caben_en_columna(b, h, DB_CM[x], True) for x in se_traslapan}, None):
+            prop = proponer_barras(As_diseno, n_min=n_min, n_max=n_max, simetrica=True, caben=caben)
+            if prop["cabe"]:
+                break
         cuantia = prop["As_prop_cm2"] / Ag
         estado = "ok"
         if c.get("error"):
@@ -518,9 +545,12 @@ def procesar_columnas(columnas: list[dict], fc: float = 21.0,
             estado = "warn" if cuantia > 0.03 else "ok"
         db = DB_CM.get(prop["barra"], 1.59)
         cabe = 0 < prop["n"] <= caben_en_columna(b, h, db)
-        est = estribos_columna(float(c.get("Av_m2m", 0)), b, h, db,
-                               float(c.get("L", 3.0)), fc=fc, fyt=fyt,
-                               n_long=prop["n"], nivel=nivel)
+        traslapo = _lap_m(prop["barra"], fc, fyt)
+        cabe_traslapo = traslapo <= L / 2
+        if estado == "ok" and not cabe_traslapo:
+            estado = "warn"
+        est = estribos_columna(float(c.get("Av_m2m", 0)), b, h, db, L, fc=fc, fyt=fyt,
+                               n_long=prop["n"], nivel=nivel, traslapo_m=traslapo)
         cumple_lado, cumple_prop = _dimensiones_columna(b, h, nivel)
         if not (cabe and est["cumple_cortante"] and est["cumple_confinamiento"]
                 and cumple_lado and cumple_prop):
@@ -541,6 +571,7 @@ def procesar_columnas(columnas: list[dict], fc: float = 21.0,
             "cumple_cortante": est["cumple_cortante"],
             "cumple_confinamiento": est["cumple_confinamiento"],
             "cumple_lado": cumple_lado, "cumple_proporcion": cumple_prop,
+            "traslapo_m": traslapo, "cabe_traslapo": cabe_traslapo,
             "estado": estado,
         })
     return out
@@ -560,7 +591,10 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
     irían a menos de 5 cm (`estribos_viga`).
     Si el acero de una cara no entra en una capa (C.7.6.1) sale `cabe` en False y
     estado «error». Si las barras de una cara pasan de `RHO_MAX_VIGA`, o son tantas que
-    no llegan a εt = 0.004 (`flexion.chequeo_cuantia`), lo mismo en `cumple_cuantia`."""
+    no llegan a εt = 0.004 (`flexion.chequeo_cuantia`), lo mismo en `cumple_cuantia`.
+    `traslapo_sup_m` y `traslapo_inf_m` = lo que mide cada traslapo. Si no entra fuera de 2h
+    (DES, C.21.5.2.3) o de los nudos (DMO, C.21.3.4.5) sale `cabe_traslapo` en False: las
+    barras tienen que pasar corridas por esa luz."""
     revisar_materiales(fc, fy, "MPa")
     out = []
     for v in vigas:
@@ -581,8 +615,9 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
         cumple_ancho = b * 10.0 >= ancho_minimo(h * 10.0, nivel) - 1e-6
         cumple_cuantia = cumple_cuantia_viga(sup, inf, b, h, d, fc * KGCM2_POR_MPA,
                                              fy * KGCM2_POR_MPA)
-        est = estribos_viga(float(v.get("Av_m2m", 0)), b, h, db_min, luz,
-                            nivel=nivel, fc=fc, fyt=fy, n_cara=max(sup["n"], inf["n"]))
+        lap_sup, lap_inf = _lap_m(sup["barra"], fc, fy, superior=True), _lap_m(inf["barra"], fc, fy)
+        est = estribos_viga(float(v.get("Av_m2m", 0)), b, h, db_min, luz, nivel=nivel, fc=fc,
+                            fyt=fy, n_cara=max(sup["n"], inf["n"]), traslapo_m=lap_sup + lap_inf)
         if not (est["cumple_cortante"] and est["cumple_confinamiento"] and cumple_luz
                 and cumple_ancho and cumple_cuantia):
             estado = "error"     # ver nota en procesar_columnas
@@ -605,6 +640,9 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
             "cumple_luz": cumple_luz,
             "cumple_ancho": cumple_ancho,
             "cumple_cuantia": cumple_cuantia,
+            "traslapo_sup_m": lap_sup, "traslapo_inf_m": lap_inf,
+            "cabe_traslapo": max(lap_sup, lap_inf)
+            <= luz - (4 * h / 100 if es_nivel_des(nivel) else 0) + 1e-9,
             "estado": estado,
         })
     return out
@@ -631,15 +669,18 @@ PSI_T_SUPERIOR = 1.3    # C.12.2.4(a): barra con >300 mm de concreto fresco deba
 def traslapo_clase_b(num: int, fc_MPa: float = FC_DEFAULT_MPA,
                      fy_MPa: float = FY_DEFAULT_MPA, *,
                      superior: bool = False, psi_e: float = 1.0,
-                     lam: float = 1.0) -> float:
+                     lam: float = 1.0, otros_casos: bool = False) -> float:
     """Longitud (m) del empalme por traslapo CLASE B de una barra #num.
 
     `superior=True` aplica ψt=1.3 (C.12.2.4(a)) — acero superior de viga, que se
     funde con más de 300 mm de concreto fresco debajo.
+    Vale con recubrimiento ≥ db y, entre barras (contando las que se empalman, C.7.6.4),
+    db libre y los estribos mínimos, o 2·db libres. Con menos van los «otros casos» de
+    C.12.2.2: `otros_casos=True`, la mitad más largo.
     """
     n = int(num)
     db = NUM_DIAM_MM.get(n, 19.05) / 1000.0
-    k = 2.1 if n <= 6 else 1.7
+    k = (1.4 if n <= 6 else 1.1) if otros_casos else (2.1 if n <= 6 else 1.7)
     fc, fy = float(fc_MPa or FC_DEFAULT_MPA), float(fy_MPa or FY_DEFAULT_MPA)
     revisar_materiales(fc, fy, "MPa")
     psi_t = PSI_T_SUPERIOR if superior else 1.0
@@ -655,14 +696,17 @@ def tabla_traslapos(fc_MPa: float = FC_DEFAULT_MPA, fy_MPa: float = FY_DEFAULT_M
 
 
 def _lap_m(barra_txt: str, fc_MPa: float = FC_DEFAULT_MPA,
-           fy_MPa: float = FY_DEFAULT_MPA) -> float:
-    """Longitud de traslapo clase B (m) según el #N que trae el texto de barra."""
+           fy_MPa: float = FY_DEFAULT_MPA, *, superior: bool = False) -> float:
+    """Longitud de traslapo clase B (m) de un texto con «#6» o que sea «Ø3/4"». 0 sin barra."""
     m = re.search(r"#(\d+)", barra_txt or "")
-    return traslapo_clase_b(int(m.group(1)), fc_MPa, fy_MPa) if m else 0.0
+    num = int(m.group(1)) if m else NUM_BARRA.get(barra_txt)
+    return traslapo_clase_b(num, fc_MPa, fy_MPa, superior=superior) if num else 0.0
 
 
-def resumen_acero(cols_proc: list[dict], vigas_proc: list[dict]) -> dict:
-    """Peso de acero longitudinal por diámetro y total (kg).
+def resumen_acero(cols_proc: list[dict], vigas_proc: list[dict], fc: float = FC_DEFAULT_MPA,
+                  fy: float = FY_DEFAULT_MPA) -> dict:
+    """Peso de acero longitudinal por diámetro y total (kg). `fc` y `fy` (MPa), los del
+    proyecto, entran en los traslapos; los de arriba de las vigas llevan ψt = 1.3 (C.12.2.4(a)).
 
     `total_kg` = NETO (barra a lo largo del elemento, sin empalmes). Además se
     calcula el peso de los TRASLAPOS clase B aparte (`kg_traslapos`): columnas
@@ -672,7 +716,7 @@ def resumen_acero(cols_proc: list[dict], vigas_proc: list[dict]) -> dict:
     kg_por_barra: dict[str, float] = {}
     kg_lap = 0.0
 
-    def acum(barra_txt: str, n_bars: float, L: float, n_laps: int = 0):
+    def acum(barra_txt: str, n_bars: float, L: float, n_laps: int = 0, superior: bool = False):
         # Pesa por Nº de barras × kg/m REAL (Ø geométrico = peso de fábrica), NO por área
         # nominal × densidad (que sobre-reporta ~1.9%). Así el cuadro pesa lo MISMO que el
         # modelo de Revit (bim.refuerzo), que dibuja la barra real → reconcilian EXACTO.
@@ -683,7 +727,7 @@ def resumen_acero(cols_proc: list[dict], vigas_proc: list[dict]) -> dict:
         mn = re.search(r"#(\d+)", barra_txt)
         klm = kg_m_barra(int(mn.group(1)) if mn else 6)
         kg_por_barra[nombre] = kg_por_barra.get(nombre, 0.0) + klm * n_bars * L
-        kg_lap += klm * n_bars * n_laps * _lap_m(barra_txt)
+        kg_lap += klm * n_bars * n_laps * _lap_m(barra_txt, fc, fy, superior=superior)
 
     for c in cols_proc:
         acum(c.get("propuesta", ""), _n_barras(c.get("propuesta", "")),
@@ -697,7 +741,7 @@ def resumen_acero(cols_proc: list[dict], vigas_proc: list[dict]) -> dict:
         n_sup = _n_barras(sup_txt)
         if n_sup >= 1:
             n_per = min(2, n_sup); n_bas = n_sup - n_per                  # 2 perchas + resto bastones
-            acum(sup_txt, n_per, L, n_laps=1)                            # perchas corridas
+            acum(sup_txt, n_per, L, n_laps=1, superior=True)             # perchas corridas
             if n_bas > 0:
                 acum(sup_txt, n_bas, 2.0 * L / 3.0)                      # bastones (2 apoyos × L/3)
         acum(v.get("inf_propuesta", ""), _n_barras(v.get("inf_propuesta", "")), L, n_laps=1)

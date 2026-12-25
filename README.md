@@ -10,7 +10,7 @@ This repository is the **public, self-contained core** of a larger desktop
 application: the pure NSR-10 calculation modules and their test suite. The full
 app (Streamlit UI, live ETABS COM integration, Revit/BIM export, and client
 projects) is private. Everything here runs standalone with `numpy` and the
-standard library — **908 unit tests, all green**.
+standard library — **923 unit tests, all green**.
 
 > Built solo as an engineering + software portfolio by a civil engineer who
 > codes. Domain: earthquake-resistant design of concrete frames (NSR-10 Title A
@@ -68,7 +68,7 @@ flowchart LR
 | [`engine/nsr10_data.py`](engine/nsr10_data.py) | Code tables — 32 capital cities (Aa/Av), soil factors Fa/Fv, use groups, structural systems with their zone and height limits, irregularities and design R | A.2.3 / A.2.4 / A.3.2 / A.3.3 |
 | [`engine/cortante_viga.py`](engine/cortante_viga.py) | Beam shear by capacity design (probable moments, stirrups), minimum clear span and width | C.21.5.4 / C.21.5.1 / C.21.3.4.1 |
 | [`engine/secciones.py`](engine/secciones.py) | Section grammar / parsing (`C75x40`, `V30x50`, `C27,5x30`, `0.30x0.50`) | — |
-| [`engine/despiece.py`](engine/despiece.py) | Reinforcement detailing (bar selection, beam steel limits, column ties and minimum dimensions for DES and DMO, splices) | C.12 / C.21.5.2 / C.21.3.4 / C.21.6 / C.21.3.5 |
+| [`engine/despiece.py`](engine/despiece.py) | Reinforcement detailing (bar selection, beam steel limits, column ties and minimum dimensions for DES and DMO, lap splices and where they are allowed) | C.12 / C.21.5.2 / C.21.3.4 / C.21.6 / C.21.3.5 |
 | [`engine/zapatas.py`](engine/zapatas.py) | Footing design — isolated, connected, corner, biaxial pressure | C.15 / Title H |
 | [`engine/muro_contencion.py`](engine/muro_contencion.py) | Cantilever retaining wall — Rankine earth pressure, overturning, sliding with shear key, bearing, seismic check by Mononobe-Okabe, and stem / toe / heel reinforcement from the factored soil reactions of every C.9.2.1 combination, seismic included | Title H / C.9.2 / C.14 / C.15 |
 | [`engine/cabezal_pilotes.py`](engine/cabezal_pilotes.py) | Piles and pile cap — α and β skin friction with the code's interface reduction (H.4.7.2), end bearing, mixed stratigraphy with water table, group efficiency, load distribution for any layout, concrete limit of the pile (C.15.11.3), punching (both modes: pile-through-cap and column-through-cap), one-way shear, flexure, and uplift; service loads for the piles and factored loads for the cap | Title H / C.15 |
@@ -131,7 +131,7 @@ python -m unittest discover -s tests -v
 ```
 
 ```
-Ran 908 tests ... OK
+Ran 923 tests ... OK
 ```
 
 ## Tech stack (full application)
