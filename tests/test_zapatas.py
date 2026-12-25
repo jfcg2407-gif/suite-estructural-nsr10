@@ -687,7 +687,8 @@ class TestLaLosaDeLaExterior(unittest.TestCase):
         """(demanda, resistencia) de cada corte de la losa con peralte h: a través de T1, a lo
         largo de la viga y punzonamiento de borde. Las demandas en T1, con la presión lineal
         que da el momento que carga un lado de T1."""
-        e, v, t = r["exterior"], r["viga"], k["t1"]
+        e, v, t1 = r["exterior"], r["viga"], k["t1"]
+        ts, t = t1 if isinstance(t1, tuple) else (t1, t1)        # a lo largo de la viga y del lindero
         S, T = e["S1"], e["T1"]
         d_T, d_S, d = peraltes(h, e["barras"], e["barras_transv"])
         raiz = math.sqrt(k["fc"] / 10.197162)
@@ -698,16 +699,16 @@ class TestLaLosaDeLaExterior(unittest.TestCase):
         y = min(t / 2 + d_T, T / 2)
         corte = {"a través": (S * (q0 * (T / 2 - y) + g * (T ** 2 / 4 - y ** 2) / 2),
                               0.75 * 0.17 * raiz * S * d_T * 1000),
-                 "a lo largo": (abs(Pu - (q0 * T - w) * (t + d_S)) if t + d_S < S else 0.0,
+                 "a lo largo": (abs(Pu - (q0 * T - w) * (ts + d_S)) if ts + d_S < S else 0.0,
                                 0.75 * 0.17 * raiz * T * d_S * 1000)}
-        a, b = min(t + d / 2, S), min(t + d, T)
+        a, b = min(ts + d / 2, S), min(t + d, T)
         bo = 2 * a * (b < T) + b * (a < S)            # las caras que caen dentro de la zapata
-        vc = min(0.17 * 3, 0.083 * (30 * d / bo + 2), 0.33) * raiz      # C.11.11.2.1
+        vc = min(0.17 * (1 + 2 * min(ts, t) / max(ts, t)), 0.083 * (30 * d / bo + 2), 0.33) * raiz   # C.11.11.2.1
         # M1x gira la sección alrededor del eje de la viga (C.11.11.7)
         J = 2 * a * d * (b / 2) ** 2 + d * b ** 3 / 12 + b * d ** 3 / 12
         gamma_v = 1 - 1 / (1 + 2 / 3 * math.sqrt(b / a))
         giro = gamma_v * k.get("M1x", 0) * Pu / P * (b / 2) / J * bo * d
-        corte["punzonamiento"] = (Pu + w * (t + d / 2) - q0 * a * b + giro, 0.75 * vc * bo * d * 1000)
+        corte["punzonamiento"] = (Pu + w * (ts + d / 2) - q0 * a * b + giro, 0.75 * vc * bo * d * 1000)
         return corte
 
     def _pasa(self, **k):
@@ -753,6 +754,12 @@ class TestLaLosaDeLaExterior(unittest.TestCase):
         d = 100 * peraltes(e["h"], e["barras"], e["barras_transv"])[0]
         self.assertAlmostEqual(e["As"], max(flexion.as_flexion(e["Mu"], S * 100, d, 210, 4200),
                                             0.0018 * S * e["h"] * 1e4), delta=0.02)
+
+    def test_con_la_columna_rectangular(self):
+        """Los tres cortes con los lados de verdad, y los de las dos posiciones."""
+        for t1 in ((0.30, 0.90), (0.90, 0.30), (0.40, 1.20)):
+            self._pasa(PD1=60.0, PL1=20.0, PD2=90.0, PL2=30.0, L=5.0, t1=t1, sigma_t=2.0, fc=210.0, M1x=6.0)
+        self._pasa(PD1=75.0, PL1=25.0, PD2=90.0, PL2=30.0, L=6.0, t1=(0.4, 0.9), sigma_t=3.0, fc=210.0, S1=3.0)
 
     def test_corte_a_lo_largo_de_la_viga_si_s1_viene_dado(self):
         """S1 = 3.00 y T1 angosto: a d de la columna bajan casi 1000 kN. Con la S1 que elige
@@ -1488,6 +1495,138 @@ class TestEsquineraMomento(unittest.TestCase):
         a1 = con["esquinera"]["Lx"] * con["esquinera"]["Ly"]
         self.assertGreaterEqual(a1, a0 - 0.01)           # la esquina (exterior) crece
         self.assertIn("sin_despegue", con)
+
+
+class TestColumnasRectangulares(unittest.TestCase):
+    """La conectada y la esquinera recibían un solo lado por columna. Con una de 1.20×0.90 había
+    que mentirles: con 1.20 el voladizo del lado corto queda 15 cm más largo de lo que se
+    diseñó."""
+
+    CON = dict(PD1=63.0, PL1=27.0, PD2=90.0, PL2=40.0, L=6.0, sigma_t=2.5, hf=1.0, gamma_m=1.8)
+    ESQ = dict(PD=50.0, PL=20.0, PDx=90.0, PLx=40.0, Lx=6.0, PDy=80.0, PLy=30.0, Ly=5.5,
+               sigma_t=2.5, hf=1.0, gamma_m=1.8)
+    M = dict(M1x=6.0, M1y=4.0, M2x=5.0, M2y=3.0)
+
+    def test_dos_lados_iguales_es_la_cuadrada(self):
+        for kw in ({}, self.M):
+            self.assertEqual(zapata_conectada(**self.CON, **kw, t1=(0.4, 0.4), t2=(0.5, 0.5)),
+                             zapata_conectada(**self.CON, **kw, t1=0.4, t2=0.5))
+        self.assertEqual(zapata_esquinera(**self.ESQ, t_x=(0.5, 0.5), t_y=[0.4, 0.4], t_esq=(0.4, 0.4), Mex=3.0),
+                         zapata_esquinera(**self.ESQ, t_x=0.5, t_y=0.4, t_esq=0.4, Mex=3.0))
+
+    def test_los_lados_van_en_x_y_en_y(self):
+        """La viga en Y con la columna girada es la misma zapata. En la interior, Mx y My
+        también se cruzan."""
+        en_x = zapata_conectada(**self.CON, t1=(0.3, 0.6), t2=(0.4, 0.8), M1x=6.0, M1y=4.0, M2x=5.0, M2y=3.0)
+        en_y = zapata_conectada(**self.CON, t1=(0.6, 0.3), t2=(0.8, 0.4), M1x=4.0, M1y=6.0, M2x=3.0, M2y=5.0,
+                                eje_t1="y")
+        for parte in ("exterior", "interior", "viga"):
+            self.assertEqual(en_x[parte], en_y[parte], msg=parte)
+        a = zapata_esquinera(**self.ESQ, t_esq=(0.3, 0.6), t_x=(0.4, 0.8), t_y=(0.5, 0.7), Mex=2.0, Mey=5.0)
+        giro = {"PDx": "PDy", "PLx": "PLy", "Lx": "Ly", "PDy": "PDx", "PLy": "PLx", "Ly": "Lx"}
+        b = zapata_esquinera(**{giro.get(k, k): v for k, v in self.ESQ.items()},
+                             t_esq=(0.6, 0.3), t_y=(0.8, 0.4), t_x=(0.7, 0.5), Mex=5.0, Mey=2.0)
+        self.assertEqual((a["esquinera"]["Lx"], a["esquinera"]["Ly"]), (b["esquinera"]["Ly"], b["esquinera"]["Lx"]))
+        self.assertEqual(a["esquinera"]["h"], b["esquinera"]["h"])
+        self.assertEqual((a["viga_x"], a["viga_y"]), (b["viga_y"], b["viga_x"]))
+        self.assertEqual((a["interior_x"], a["interior_y"]), (b["interior_y"], b["interior_x"]))
+
+    def test_conectada_a_mano(self):
+        """Columna de 0.30 a lo largo de la viga y 0.90 a lo largo del lindero."""
+        r = zapata_conectada(**self.CON, t1=(0.30, 0.90), t2=(0.40, 1.00))
+        e, v = r["exterior"], r["viga"]
+        wv = 2.4 * v["b"] * v["h"]
+        # el brazo y el voladizo de la viga, con 0.30; el volado de la losa, con 0.90
+        self.assertAlmostEqual(e["RN"], (90 * 6.0 + wv * 6.15 ** 2 / 2) / (6.0 - (e["S1"] - 0.30) / 2), delta=0.01)
+        lv = (e["T1"] - 0.90) / 2
+        self.assertAlmostEqual(e["Mu"], e["RNU"] / e["T1"] * lv ** 2 / 2, delta=0.01)
+        Pu, wvu = 1.2 * 63 + 1.6 * 27, 1.2 * wv
+        self.assertAlmostEqual(e["RNU"], (Pu * 6.0 + wvu * 6.15 ** 2 / 2) / (6.0 - (e["S1"] - 0.30) / 2), delta=0.01)
+        w = e["RNU"] / e["S1"] - wvu
+        self.assertAlmostEqual(v["Mu"], w * v["Xo"] ** 2 / 2 - Pu * (v["Xo"] - 0.15), delta=0.1)
+        self.assertGreaterEqual(v["b"], min((6.0 - 0.35) / 20, 0.45) - 1e-9)
+        # la interior, cuadrada y con la parrilla del voladizo mayor: el de 0.40
+        i = r["interior"]
+        self.assertAlmostEqual(i["Mu"], i["P2uef"] / i["B"] * ((i["B"] - 0.40) / 2) ** 2 / 2, delta=0.02)
+        self.assertIn("columna de 0.30×0.90", " ".join(r["memoria"]))
+
+    def test_la_luz_libre_es_la_de_la_viga(self):
+        """De eje a eje, 7.40; libres, 7.40 − (0.30 + 0.40)/2 = 7.05: la viga DES va de 0.3525
+        o más, 0.40 (C.21.12.3.2). Con los otros lados daría 0.35."""
+        chica = dict(PD1=10.0, PL1=5.0, PD2=40.0, PL2=20.0, L=7.4, sigma_t=2.5, hf=1.0, gamma_m=1.8)
+        self.assertEqual(zapata_conectada(**chica, t1=(0.3, 1.2), t2=(0.4, 1.2))["viga"]["b"], 0.40)
+        self.assertEqual(zapata_conectada(**chica, t1=(1.2, 0.3), t2=(1.2, 0.4), eje_t1="y")["viga"]["b"], 0.40)
+        esq = {**self.ESQ, "PD": 10.0, "PL": 5.0, "Ly": 7.4}
+        self.assertEqual(zapata_esquinera(**esq, t_esq=0.3, t_x=0.4, t_y=(1.2, 0.4))["viga_y"]["b"], 0.40)
+
+    def test_nunca_mas_chicas_que_la_columna(self):
+        chica = dict(PD1=6.0, PL1=2.0, PD2=6.0, PL2=2.0, L=6.0, sigma_t=3.0, hf=1.0, gamma_m=1.8)
+        larga, honda = (zapata_conectada(**chica, t1=t, t2=(0.4, 1.6)) for t in ((0.3, 1.5), (1.5, 0.3)))
+        self.assertGreaterEqual(larga["exterior"]["T1"], 1.5)
+        self.assertLess(larga["exterior"]["S1"], 1.0)
+        self.assertGreaterEqual(honda["exterior"]["S1"], 1.5)
+        self.assertLess(honda["exterior"]["T1"], 1.0)
+        self.assertGreaterEqual(larga["interior"]["B"], 1.6)
+        esq = zapata_esquinera(**{**self.ESQ, "PD": 6.0, "PL": 2.0}, t_esq=(1.5, 0.3), t_x=0.4, t_y=0.4)["esquinera"]
+        self.assertGreaterEqual(esq["Lx"], 1.5)
+        self.assertLess(esq["Ly"], 1.0)
+
+    def test_columnas_juntas_segun_la_direccion_de_la_viga(self):
+        """A 1.00 entre ejes entran una de 0.30 y una de 0.40; que la primera mida 1.80 a lo
+        largo del lindero no estorba."""
+        k = dict(PD1=4.0, PL1=1.0, PD2=30.0, PL2=10.0, L=1.0, t2=0.4, sigma_t=3.0, hf=1.0, gamma_m=1.8)
+        self.assertEqual(zapata_conectada(**k, t1=(0.3, 1.8))["tipo"], "conectada")
+        with self.assertRaises(ValueError):
+            zapata_conectada(**k, t1=(1.8, 0.3))
+
+    def test_lo_que_se_montan(self):
+        r = zapata_conectada(**{**self.CON, "L": 2.2}, t1=(0.3, 0.8), t2=0.4)
+        S1, B = r["exterior"]["S1"], r["interior"]["B"]
+        self.assertGreater(r["solape"], 0.0)
+        self.assertAlmostEqual(r["solape"], S1 - 0.15 + B / 2 - 2.2, places=2)
+        r = zapata_esquinera(**{**self.ESQ, "Ly": 2.4, "Lx": 9.0}, t_esq=(0.9, 0.3), t_x=0.4, t_y=0.4)
+        self.assertGreater(r["solape"], 0.0)
+        self.assertAlmostEqual(r["solape"], r["esquinera"]["Ly"] - 0.15 + r["interior_y"]["B"] / 2 - 2.4, places=2)
+
+    def test_la_interior_punzona_con_sus_dos_lados(self):
+        """0.40×1.20: βc = 3, y el momento de cada dirección con su lado (C.11.11.7)."""
+        r = zapata_conectada(**self.CON, t1=0.4, t2=(0.40, 1.20), M2x=9.0, M2y=2.0)
+        i = r["interior"]
+        renglon = [m for m in r["memoria"] if m.startswith("Z.int: P2ef")][0]
+        vu, vc = map(float, re.search(r"Vu (\d+\.\d) con el momento \(C\.11\.11\.7\) ≤ φVc (\d+\.\d)", renglon).groups())
+        db = DB[int(re.search(r"#(\d+)", i["barras"]).group(1))]
+        d, f = i["h"] - 0.075 - db, i["P2uef"] / i["P2ef"]
+        V = i["P2uef"] * (1 - (0.40 + d) * (1.20 + d) / i["B"] ** 2)
+        self.assertAlmostEqual(vu, TestPunzonamientoConMomento._equivalente(V, 9.0 * f, 2.0 * f, 0.40, 1.20, d), delta=0.15)
+        self.assertAlmostEqual(vc, 0.75 * 0.2833333 * 3.193299 * math.sqrt(210) * 2 * (1.6 + 2 * d) * d * 10, delta=0.15)
+
+    def test_la_esquinera_con_sus_dos_lados(self):
+        """La viga en X puede ser tan ancha como la columna en Y, y al revés. A la columna le
+        cae encima el peso de cada viga en su propio lado."""
+        k = {**self.ESQ, "PD": 110.0, "PL": 40.0, "PDx": 200.0, "PDy": 200.0, "sigma_t": 4.0}
+        r = zapata_esquinera(**k, t_esq=(0.35, 1.10), t_x=0.6, t_y=0.6)
+        e, vx, vy = r["esquinera"], r["viga_x"], r["viga_y"]
+        self.assertGreaterEqual(vx["b"], 0.80)                  # P/(31·L) = 0.81, y entra en 1.10
+        self.assertLess(vy["b"], vx["b"])                       # arranca de 0.35
+        d = peraltes(e["h"], e["barras_x"], e["barras_y"])[2]
+        Pu = 1.2 * 110 + 1.6 * 40 + 1.2 * 2.4 * (vx["b"] * vx["h"] * (0.35 + d / 2) + vy["b"] * vy["h"] * (1.10 + d / 2))
+        V = zapatas._punz_lindero(Pu, e["RNU"] / e["Lx"] / e["Ly"], (0.35, 1.10), d * 100, e["Lx"], e["Ly"], 210.0,
+                                  esquina=True)[0]
+        renglon = [m for m in r["memoria"] if "punz. de esquina" in m][0]
+        self.assertAlmostEqual(float(re.search(r"punz\. de esquina: Vu (\d+\.\d)", renglon).group(1)), V, delta=0.15)
+
+    def test_punzonamiento_de_borde_con_dos_lados(self):
+        """Caras de 0.30 + d/2 hacia adentro y 0.90 + d a lo largo, y βc = 3 (C.11.11.2.1(a)):
+        0.17·(1 + 2/3) = 0.283 en vez de 0.33."""
+        V, fiVc = zapatas._punz_lindero(100.0, 10.0, (0.30, 0.90), 50.0, 3.0, 4.0, 210.0)
+        self.assertAlmostEqual(V, 100.0 - 10.0 * 0.55 * 1.40, places=9)
+        self.assertAlmostEqual(fiVc, 0.75 * 0.2833333 * 3.193299 * math.sqrt(210) * 250 * 50 / 1000, places=2)
+
+    def test_datos_que_no_sirven(self):
+        for t in ((0.3, 0.0), (0.3,), (0.3, 0.4, 0.5), 0.0, (-0.3, 0.4)):
+            with self.assertRaises(ValueError, msg=t) as e:
+                zapata_conectada(**self.CON, t1=t, t2=0.4)
+            self.assertIn("columna", str(e.exception))
 
 
 class TestSolapesZapatas(unittest.TestCase):
