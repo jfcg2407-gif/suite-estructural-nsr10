@@ -82,7 +82,7 @@ def _sigma_n(sigma_t: float, hf: float, gamma_m: float, s_piso: float, *cargas) 
 
 
 _MUY_JUNTAS = ("las columnas están muy juntas para una viga de conexión: "
-               "usar zapata combinada")
+               "usar zapata combinada (engine/zapata_combinada.py)")
 
 
 def _as_flexion(Mu_Tnm: float, b_cm: float, d_cm: float,
@@ -1045,7 +1045,7 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     solape = max(S1 - a1 / 2 + interior["B"] / 2 - L, 0.0)
     if solape > 1e-6:
         mem.append(f"⚠ Las zapatas se montan {solape:.2f} m: probar con S1 menor o pasar a "
-                   f"zapata combinada.")
+                   f"zapata combinada (engine/zapata_combinada.py).")
 
     r = {
         "tipo": "conectada", "sigma_n": round(sn, 2), "combo": combo,

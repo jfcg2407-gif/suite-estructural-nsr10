@@ -10,7 +10,7 @@ This repository is the **public, self-contained core** of a larger desktop
 application: the pure NSR-10 calculation modules and their test suite. The full
 app (Streamlit UI, live ETABS COM integration, Revit/BIM export, and client
 projects) is private. Everything here runs standalone with `numpy` and the
-standard library — **1103 unit tests, all green**.
+standard library — **1135 unit tests, all green**.
 
 > Built solo as an engineering + software portfolio by a civil engineer who
 > codes. Domain: earthquake-resistant design of concrete frames (NSR-10 Title A
@@ -71,6 +71,7 @@ flowchart LR
 | [`engine/despiece.py`](engine/despiece.py) | Reinforcement detailing (bar selection, beam steel limits, column ties and minimum dimensions for DES and DMO, lap splices and where they are allowed) | C.12 / C.21.5.2 / C.21.3.4 / C.21.6 / C.21.3.5 |
 | [`engine/nudos.py`](engine/nudos.py) | Beam-column joints, fed with the rows `despiece.py` returns — strong column / weak beam in both sway directions with the slab steel, joint shear with the 1.7/1.2/1.0 confinement cases, bars through or hooked into the joint, ties inside the joint, and column shear by capacity design for DES and DMO | C.21.6.2 / C.21.7 / C.21.6.5 / C.21.3.3 / C.21.3.6 / C.9.3.4 |
 | [`engine/zapatas.py`](engine/zapatas.py) | Footing design — isolated, connected and corner footings under square or rectangular columns: biaxial pressure, punching with moment transfer, strap beams with the column moment and the seismic tie force, live load absent wherever that is worse, bar anchorage and column-to-footing load transfer | C.15 / C.11.11 / C.12 / A.3.6.4.2 / Title H |
+| [`engine/zapata_combinada.py`](engine/zapata_combinada.py) | Combined footing — two columns on one rectangular footing, free or against the property line: live load on both, either or neither column, moments in both senses, top and bottom steel, transverse beams that carry the whole column load, punching on the controlling perimeter; keeps the one with the least concrete among those that pass everything | C.15.10 / C.11.11 / C.12 / B.2.3.1 |
 | [`engine/muro_contencion.py`](engine/muro_contencion.py) | Cantilever retaining wall — Rankine earth pressure (or at rest, for walls that cannot move, H.6.4), groundwater behind the wall (H.6.5: saturated fill, water thrust, uplift), overturning, sliding with shear key, bearing, seismic check by Mononobe-Okabe, and stem / toe / heel reinforcement from the factored soil reactions of every C.9.2.1 combination, seismic included | Title H / C.9.2 / C.14 / C.15 |
 | [`engine/cabezal_pilotes.py`](engine/cabezal_pilotes.py) | Piles and pile cap — α and β skin friction with the code's interface reduction (H.4.7.2), end bearing, mixed stratigraphy with water table, group efficiency, load distribution for any layout, concrete limit of the pile (C.15.11.3), punching (both modes: pile-through-cap and column-through-cap), one-way shear, flexure, and uplift; service loads for the piles and factored loads for the cap | Title H / C.15 |
 | [`engine/estabilidad_global.py`](engine/estabilidad_global.py) | Global (deep-seated) slope failure — method of slices, Fellenius and simplified Bishop, critical-circle search, pseudo-static seismic; checked against Taylor (1937) and the ACADS simple slope | Title H |
@@ -168,7 +169,7 @@ python -m unittest discover -s tests -v
 ```
 
 ```
-Ran 1103 tests ... OK
+Ran 1135 tests ... OK
 ```
 
 ## Tech stack (full application)
