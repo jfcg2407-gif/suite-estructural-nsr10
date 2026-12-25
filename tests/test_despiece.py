@@ -110,6 +110,34 @@ class TestProponerBarras(unittest.TestCase):
         self.assertGreater(p["n"], 20)
         self.assertEqual(p["barra"], 'Ø1"')
 
+    def test_con_el_ancho_cada_diametro_tiene_su_tope(self):
+        """C.7.6.1: en una capa, separación libre ≥ db y ≥ 2.5 cm. V30: entre
+        estribos hay 20.1 cm. 5 #7 piden 21.1 y no entran; 4 #8 piden 17.8."""
+        self.assertEqual(despiece.proponer_barras(19.0, n_max=5)["texto"],
+                         '5Ø7/8" (#7)')
+        self.assertEqual(despiece.proponer_barras(19.0, n_max=5, b_cm=30.0)["texto"],
+                         '4Ø1" (#8)')
+
+    def test_cuantas_entran_segun_el_diametro(self):
+        """Entre estribos: V25 15.1 cm, V30 20.1, V40 30.1, V58 48.1. La #4 y la #5
+        van con el paso de la #6. En la V58, 10 #8 piden 48.26: su separación libre
+        es el diámetro, 2.54, y no 2.5."""
+        for b, esperado in ((25.0, [4, 4, 4, 3, 3]), (30.0, [5, 5, 5, 4, 4]),
+                            (40.0, [7, 7, 7, 6, 6]), (58.0, [11, 11, 11, 10, 9])):
+            self.assertEqual([despiece._caben_por_capa(b, db)
+                              for db in despiece.DB_CM.values()], esperado, msg=b)
+
+    def test_dice_si_ninguna_entra(self):
+        self.assertTrue(despiece.proponer_barras(15.0, b_cm=25.0)["cabe"])
+        self.assertFalse(despiece.proponer_barras(17.0, b_cm=25.0)["cabe"])
+        self.assertFalse(despiece.proponer_barras(200.0, n_max=20)["cabe"])
+
+    def test_en_una_viga_ancha_entran_mas_de_doce(self):
+        """El tope de 12 es para elegir la barra, no lo que entra. V80: 13 #8 piden
+        63.5 cm y entre estribos hay 70.1."""
+        p = despiece.proponer_barras(65.0, n_max=12, b_cm=80.0)
+        self.assertEqual((p["texto"], p["cabe"]), ('13Ø1" (#8)', True))
+
     def test_el_texto_trae_el_numero_de_barra(self):
         p = despiece.proponer_barras(8.0)
         self.assertRegex(p["texto"], r"^\d+Ø.+\(#\d\)$")
@@ -738,6 +766,34 @@ class TestProcesarVigas(unittest.TestCase):
             libre = (b - 8 - 2 * 0.95 - n * 1.91) / max(n - 1, 1)
             self.assertGreater(libre, 0.0, msg=f"{sec}: {f['sup_propuesta']}")
 
+    def test_si_el_acero_no_entra_en_una_capa_es_error(self):
+        """C.7.6.1. V25x75 con 17 cm² arriba: salían 4 #8 y «ok». Piden 17.8 cm y
+        entre estribos hay 15.1. Lo más que entra son 3 #8, 15.3 cm²."""
+        for cara in ("As_top_m2", "As_bot_m2"):
+            f = self._una(seccion="V25x75", **{cara: 17e-4})
+            self.assertEqual((f["cabe"], f["estado"]), (False, "error"), msg=cara)
+        f = self._una(seccion="V25x75", As_top_m2=15e-4)
+        self.assertEqual((f["sup_propuesta"], f["cabe"], f["estado"]),
+                         ('3Ø1" (#8)', True, "ok"))
+
+    def test_error_de_entrada_se_propaga(self):
+        self.assertEqual(self._una(error="sin diseño")["estado"], "error")
+
+    def test_en_cualquier_ancho_las_barras_entran_o_lo_dice(self):
+        """El ancho que ocupan, con el diámetro de cada una, contra el que hay entre
+        estribos. Medio milímetro de tolerancia: 4 #6 en una V25 piden 15.14 cm y
+        hay 15.10."""
+        def entra(b, texto):
+            n = despiece._n_barras(texto)
+            db = despiece.DB_CM[texto[len(str(n)):].split(" ")[0]]
+            return n * db + (n - 1) * max(db, 2.5) <= b - 9.9 + 0.05
+        for b in range(20, 101, 5):
+            for sup in (4e-4, 10e-4, 13e-4, 16e-4, 19e-4, 25e-4, 40e-4, 70e-4):
+                f = self._una(seccion=f"V{b}x60", As_top_m2=sup, As_bot_m2=sup / 2)
+                caras = f["sup_propuesta"], f["inf_propuesta"]
+                self.assertEqual(f["cabe"], all(entra(b, c) for c in caras),
+                                 msg=(b, *caras))
+
     def test_confina_con_la_barra_mas_delgada_y_el_nivel(self):
         """El db de C.21.5.3.2(b) y C.21.3.4.6(b) es el de la barra más pequeña
         de las dos caras, no el de la superior. V25x60: arriba 3#8, abajo 4#4.
@@ -831,6 +887,8 @@ class TestProcesarVigas(unittest.TestCase):
                 self.assertLessEqual(ramas, min(n_sup, n_inf), msg=caso)
                 self.assertLessEqual(min(caben, max(n_sup, n_inf)), 2 * ramas - 1,
                                      msg=caso)
+                if f["cabe"]:                     # en una capa cuentan todas
+                    self.assertLessEqual(max(n_sup, n_inf), 2 * ramas - 1, msg=caso)
                 self.assertGreaterEqual(f["As_sup_prop"], round(sup * 1e4, 2), msg=caso)
                 self.assertGreaterEqual(f["As_inf_prop"], round(inf * 1e4, 2), msg=caso)
 

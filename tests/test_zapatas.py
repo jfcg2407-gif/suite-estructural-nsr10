@@ -77,6 +77,20 @@ class TestGanchosVigaConexion(unittest.TestCase):
                          'Ø3/8" (#3): @7.5 en 2h, resto @20 cm'
                          ' + 1 gancho(s) suplem. en 2h (3 ramas)')
 
+    def test_las_barras_entran_en_una_capa(self):
+        """C.7.6.1. Con el doble de carga y 40 cm de ancho salían 9 #4: piden 31.4 cm
+        y entre estribos hay 30.1. Con el triple y 30 cm no entra ninguna barra."""
+        def con(k, b):
+            cargas = {c: k * self.V30[c] for c in ("PD1", "PL1", "PD2", "PL2")}
+            return zapata_conectada(**{**self.V30, **cargas, "b_viga": b})
+        r = con(2, 0.40)
+        self.assertEqual((r["viga"]["barras_sup"], r["viga"]["cabe"]),
+                         ('3Ø7/8" (#7)', True))
+        self.assertNotIn("no cabe", " ".join(r["memoria"]))
+        r = con(3, 0.30)
+        self.assertFalse(r["viga"]["cabe"])
+        self.assertIn("⚠ no cabe en una capa", " ".join(r["memoria"]))
+
     def test_la_viga_ya_guardada_dice_los_mismos_ganchos(self):
         for kw in (self.V30, HOJA):
             v = zapata_conectada(**kw)["viga"]
@@ -96,6 +110,8 @@ class TestGanchosVigaConexion(unittest.TestCase):
             caso = (P1, L, b, v["barras_sup"], v["barras_inf"], v["barras_transv"])
             self.assertLessEqual(ramas, min(n), msg=caso)
             self.assertLessEqual(min(caben, max(n)), 2 * ramas - 1, msg=caso)
+            if v["cabe"]:                             # en una capa cuentan todas
+                self.assertLessEqual(max(n), 2 * ramas - 1, msg=caso)
 
 
 class TestModoNSR10(unittest.TestCase):
@@ -361,6 +377,17 @@ class TestEsquinera(unittest.TestCase):
         self.assertAlmostEqual(ez["Ly"], max(ry["exterior"]["T1"],
                                              rx["exterior"]["S1"]), places=2)
         self.assertEqual(ez["h"], max(rx["exterior"]["h"], ry["exterior"]["h"]))
+
+    def test_dice_en_que_direccion_no_caben_las_barras(self):
+        """C.7.6.1. La esquinera arma su propia memoria: si no copia el aviso de cada
+        viga, se pierde. Con estas cargas la viga de 5 m entra y la de 3.5 m no."""
+        def avisos(**kw):
+            r = zapata_esquinera(**{**self.KW, **kw})
+            return ["no cabe" in p for p in r["memoria"] if p.startswith("Dirección")]
+        self.assertEqual(avisos(), [False, False])
+        mucha = dict(PD=250, PL=150, PLx=80, PLy=80, t_esq=0.25, sigma_t=5, hf=1.5)
+        self.assertEqual(avisos(**mucha, PDx=300, Lx=5.0, PDy=500, Ly=3.5), [False, True])
+        self.assertEqual(avisos(**mucha, PDx=500, Lx=3.5, PDy=300, Ly=5.0), [True, False])
 
     def test_mas_carga_mas_zapata(self):
         chico = zapata_esquinera(**self.KW)

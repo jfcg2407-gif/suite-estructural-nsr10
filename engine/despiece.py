@@ -78,11 +78,15 @@ def _s_max_cortante_cm(Av_m2m: float, bw_cm: float, h_cm: float,
     return s_max_cortante((h_cm - 6.0) * 10.0, Av_m2m * fyt / (bw_cm / 100), fc) / 10.0
 
 
-def _caben_por_capa(b_cm: float) -> int:
-    """Barras que caben en una capa de una viga de ancho b (C.7.6.1: centro a centro
-    ≥ Ø + máx(Ø, 2.5 cm)), con el paso de una #6 y 2.5 cm libres: ~4.4 cm."""
+def _caben_por_capa(b_cm: float, db_cm: float = 0.0) -> int:
+    """Barras que caben en una capa de una viga de ancho b. C.7.6.1: separación libre
+    ≥ db y ≥ 2.5 cm. Hasta la #6 se usa el paso de la #6, que a las más delgadas les
+    deja holgura; de ahí para arriba, el de la barra: en una V25, 4 #6 pero 3 #8.
+    Medio milímetro de tolerancia: esas 4 #6 piden 15.14 cm y hay 15.10."""
     b_util = max(b_cm - 2 * 4.0 - 2 * ESTRIBO_DE, 4.0)      # ancho − 2·recubr − 2·Ø estribo
-    return max(2, int((b_util + 2.5) / 4.4))
+    db = max(db_cm, DB_CM['Ø3/4"'])
+    libre = max(db, 2.5)
+    return max(2, int((b_util + libre + 0.05) / (db + libre)))
 
 
 def ramas_viga(b_cm: float, n_cara: int = 0) -> tuple[int, int]:
@@ -297,51 +301,57 @@ def _dims_cm(seccion: str) -> tuple[float, float]:
 
 
 def proponer_barras(As_cm2: float, n_min: int = 2, n_max: int = 20,
-                    simetrica: bool = False) -> dict:
+                    simetrica: bool = False, b_cm: float | None = None) -> dict:
     """
     Elige la combinación de barras de UN diámetro que cubre As_cm2 con el
-    menor exceso. simetrica=True fuerza número par (columnas).
-    Devuelve {texto, n, barra, As_prop_cm2}.
+    menor exceso. simetrica=True fuerza número par (columnas). Con `b_cm`, el
+    ancho de una viga, cuentan solo las que entran en una capa.
+    Devuelve {texto, n, barra, As_prop_cm2, cabe}. Si ninguna alcanza dentro del
+    tope van las #8 que hagan falta, y `cabe` en False avisa que no entran: van en
+    2 capas o en otra sección.
     """
     if As_cm2 <= 0:
-        return {"texto": "—", "n": 0, "barra": "", "As_prop_cm2": 0.0}
+        return {"texto": "—", "n": 0, "barra": "", "As_prop_cm2": 0.0, "cabe": True}
     mejor = None
     for nombre, area in BARRAS:
         n = max(n_min, math.ceil(As_cm2 / area))
         if simetrica and n % 2:
             n += 1
-        if n > n_max:
+        if n > n_max or (b_cm and n > _caben_por_capa(b_cm, DB_CM[nombre])):
             continue
         As_prop = n * area
         exceso = As_prop - As_cm2
         if mejor is None or exceso < mejor[0]:
             mejor = (exceso, nombre, n, As_prop)
-    if mejor is None:   # ni la barra más grande alcanza con n_max
+    cabe = mejor is not None
+    if mejor is None:   # ni la barra más grande alcanza con ese tope
         nombre, area = BARRAS[-1]
         n = math.ceil(As_cm2 / area)
         if simetrica and n % 2:
             n += 1
         mejor = (n * area - As_cm2, nombre, n, n * area)
+        cabe = bool(b_cm) and n <= _caben_por_capa(b_cm, DB_CM[nombre])
     _, nombre, n, As_prop = mejor
     num = NUM_BARRA.get(nombre)
     return {"texto": f"{n}{nombre}" + (f" (#{num})" if num else ""),
             "n": n, "barra": nombre,
-            "As_prop_cm2": round(As_prop, 2)}
+            "As_prop_cm2": round(As_prop, 2), "cabe": cabe}
 
 
 def barras_viga(As_sup_cm2: float, As_inf_cm2: float, b_cm: float,
                 n_max: int) -> tuple[dict, dict]:
-    """Propuesta de `proponer_barras` para las dos caras de una viga, (sup, inf).
+    """Propuesta de `proponer_barras` para las dos caras de una viga, (sup, inf), en
+    una capa cada una (C.7.6.1). Si no entra, la cara sale con `cabe` en False.
 
     Cada rama intermedia abraza una barra arriba y otra abajo (C.2.2, gancho
     suplementario). La cara que sale con menos barras que ramas en 2h se vuelve a
     proponer con una por rama: más barras y más delgadas cerrarían los estribos.
     """
     areas = (As_sup_cm2, As_inf_cm2)
-    props = [proponer_barras(As, n_min=2, n_max=n_max) for As in areas]
+    props = [proponer_barras(As, n_min=2, n_max=n_max, b_cm=b_cm) for As in areas]
     ramas = ramas_viga(b_cm, max(p["n"] for p in props))[0]
     sup, inf = (p if p["n"] >= ramas else
-                proponer_barras(As, n_min=ramas, n_max=ramas)
+                proponer_barras(As, n_min=ramas, n_max=ramas, b_cm=b_cm)
                 for As, p in zip(areas, props))
     return sup, inf
 
@@ -442,7 +452,9 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
     `L` = luz libre de la viga entera, de cara a cara de las columnas (m). En DES, con
     menos de 4·d sale `cumple_luz` en False y estado «error» (C.21.5.1.2). Con menos
     del `ancho_minimo` de su nivel, lo mismo en `cumple_ancho`. Son mínimos de vigas de
-    pórtico: no aplican a viguetas ni a vigas que no resisten sismo."""
+    pórtico: no aplican a viguetas ni a vigas que no resisten sismo.
+    Si el acero de una cara no entra en una capa (C.7.6.1) sale `cabe` en False y
+    estado «error»."""
     out = []
     for v in vigas:
         b, h = _dims_cm(v.get("seccion", ""))
@@ -450,9 +462,9 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
         As_min = max(0.25 * math.sqrt(fc) / fy, 1.4 / fy) * b * d   # cm²
         As_sup, As_inf = (float(v.get(k, 0)) * 1e4 for k in ("As_top_m2", "As_bot_m2"))
         # Si no entran en una capa, proponer_barras usa barras MÁS grandes.
-        sup, inf = barras_viga(max(As_sup, As_min), max(As_inf, As_min), b,
-                               n_max=min(12, _caben_por_capa(b)))
-        estado = "error" if v.get("error") else "ok"
+        sup, inf = barras_viga(max(As_sup, As_min), max(As_inf, As_min), b, n_max=12)
+        cabe = sup["cabe"] and inf["cabe"]
+        estado = "ok" if cabe and not v.get("error") else "error"   # 2 capas u otra sección
         # C.21.5.3.2(b) / C.21.3.4.6(b): el db de la barra MÁS PEQUEÑA de las dos
         # caras. La superior sola suele ser la mayor y deja los estribos flojos.
         db_min = min(DB_CM.get(cara["barra"], 1.59) for cara in (sup, inf))
@@ -472,6 +484,7 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
             "As_inf_req": round(As_inf, 2),
             "inf_propuesta": inf["texto"],
             "As_inf_prop": inf["As_prop_cm2"],
+            "cabe": cabe,
             "estribos": est["texto"],
             "kg_estribos": est["kg"],
             "n_ramas": est["n_ramas"],

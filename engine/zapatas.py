@@ -415,6 +415,9 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
 # ZAPATA CONECTADA (viga de conexión) — método de la hoja de Jorge
 # ══════════════════════════════════════════════════════════════════════════════
 
+_NO_CABE = " ⚠ no cabe en una capa (C.7.6.1): agrandar sección o usar 2 capas"
+
+
 def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
                      L: float, t1: float, t2: float,
                      sigma_t: float, hf: float, gamma_m: float,
@@ -520,11 +523,13 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     As_min_v = (14 / fy) * b_v * 100 * d_v            # C.10.5 (14/fy)
     As_inf = max(As_min_v, As_sup / 3)
     prop_sup, prop_inf = barras_viga(max(As_sup, As_min_v), As_inf, b_v * 100, n_max=24)
+    cabe_v = prop_sup["cabe"] and prop_inf["cabe"]
     mem.append(f"RNU = {RNU:.2f} Tn → WNU = {WNU:.1f} Tn/m · Xo = {Xo:.2f} m "
                f"{'≤' if Xo <= S1 else '> ⚠'} S1")
     mem.append(f"Mu viga = {Mu_v:.1f} Tn·m (negativo → refuerzo principal "
                f"ARRIBA): As sup = {As_sup:.1f} cm² → {prop_sup['texto']} · "
-               f"inf {prop_inf['texto']}")
+               f"inf {prop_inf['texto']}"
+               f"{'' if cabe_v else _NO_CABE}")
 
     # cortante de la viga (en la cara interior de la zapata exterior) → DISEÑO de estribos
     V2u = (WNU - wvu) * S1 - P1u
@@ -636,6 +641,7 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
         "viga": {"b": b_v, "h": h_v, "Mu": round(Mu_v, 2), "Xo": round(Xo, 3),
                  "As_sup": As_sup, "barras_sup": prop_sup["texto"],
                  "As_inf": round(As_inf, 2), "barras_inf": prop_inf["texto"],
+                 "cabe": cabe_v,
                  "Vu": round(abs(V2u), 2), "phiVc": round(PHI_CORTE * Vc_v, 2),
                  "corte_ok": ok_corte, "barras_transv": est_v["texto"],
                  "Vs": est_v["Vs"]},
@@ -716,11 +722,13 @@ def zapata_esquinera(PD: float, PL: float,
         "dos volados (presión uniforme por dirección, lado seguro).",
         f"σn = {rx['sigma_n']:.1f} Tn/m² · P esquina = {PD + PL:.1f} Tn",
         f"Dirección X (L={Lx:g} m): viga {rx['viga']['b']*100:.0f}×"
-        f"{rx['viga']['h']*100:.0f} cm sup {rx['viga']['barras_sup']} · "
+        f"{rx['viga']['h']*100:.0f} cm sup {rx['viga']['barras_sup']}"
+        f"{'' if rx['viga']['cabe'] else _NO_CABE} · "
         f"volado ext {ex['T1']:.2f}×{ex['S1']:.2f} m · "
         f"vecina int {rx['interior']['B']:.2f}×{rx['interior']['B']:.2f} m",
         f"Dirección Y (L={Ly:g} m): viga {ry['viga']['b']*100:.0f}×"
-        f"{ry['viga']['h']*100:.0f} cm sup {ry['viga']['barras_sup']} · "
+        f"{ry['viga']['h']*100:.0f} cm sup {ry['viga']['barras_sup']}"
+        f"{'' if ry['viga']['cabe'] else _NO_CABE} · "
         f"volado ext {ey['T1']:.2f}×{ey['S1']:.2f} m · "
         f"vecina int {ry['interior']['B']:.2f}×{ry['interior']['B']:.2f} m",
         f"ZAPATA ESQUINERA (envolvente) = {Lx_z:.2f}×{Ly_z:.2f} m · "
