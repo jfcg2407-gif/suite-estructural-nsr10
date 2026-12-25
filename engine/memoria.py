@@ -121,8 +121,10 @@ def memoria_muro(resultado: dict, geometria: dict, suelo: dict,
     emp = resultado["empuje"]
     L += _seccion("3. empujes")
     rankine = math.tan(math.radians(45.0 - suelo["phi_grados"] / 2.0)) ** 2
+    reposo = 1.0 - math.sin(math.radians(suelo["phi_grados"]))
     L.append(_dato("Ka", emp["ka"], "—", "= tan²(45 − φ/2)  [Rankine]"
                    if abs(emp["ka"] - rankine) < 5e-4 else
+                   "= 1 − sen φ, en reposo (H.6.4.3)" if abs(emp["ka"] - reposo) < 5e-4 else
                    f"dado; el de Rankine con φ es {rankine:.3f}"))
     L.append(_dato("Kp", resultado["pasivo"]["kp"], "—", "= tan²(45 + φ/2)"))
     L.append(_dato("Ea (relleno)", emp["Ea"], "Tn/m",

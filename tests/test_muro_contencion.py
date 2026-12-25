@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from engine import estabilidad_global
 from engine.muro_contencion import (acero_pantalla, acero_punta, acero_talon,
                                      barras_por_metro, coeficiente_sismico,
-                                     disenar, empuje_activo,
+                                     disenar, empuje_activo, k0_reposo,
                                      empuje_pasivo, empuje_sismico,
                                      kae_mononobe_okabe, ka_rankine,
                                      kp_rankine, kpe_mononobe_okabe,
@@ -62,6 +62,31 @@ class TestCoeficientesRankine(unittest.TestCase):
         for phi in (0.0, -5.0, 90.0, 120.0):
             with self.assertRaises(ValueError, msg=f"φ={phi}"):
                 ka_rankine(phi)
+
+
+class TestEnReposo(unittest.TestCase):
+    """H.6.4.3 y H.6.4.4: contra un muro que no se puede mover, el suelo empuja por lo menos en
+    reposo. Con φ = 30°, K0 = 0.5, que son 1.5 veces el Ka de 1/3."""
+
+    def test_las_tres_ecuaciones(self):
+        self.assertAlmostEqual(k0_reposo(30.0), 0.5)
+        self.assertAlmostEqual(k0_reposo(30.0, rsc=4.0), 1.0)                       # 0.5·√4
+        self.assertAlmostEqual(k0_reposo(30.0, rsc=4.0, beta_grados=30.0), 1.5)     # ·(1 + 0.5)
+        self.assertAlmostEqual(k0_reposo(30.0, beta_grados=-30.0), 0.25)
+        self.assertAlmostEqual(k0_reposo(30.0) / ka_rankine(30.0), 1.5)
+
+    def test_se_pasa_como_ka(self):
+        """½·0.5·1.8·4² = 7.2 Tn/m de suelo y 0.5·1·4 = 2 de sobrecarga."""
+        e = empuje_activo(4.0, 1.8, q=1.0, ka=k0_reposo(30.0))
+        self.assertAlmostEqual(e["Ea"], 7.2)
+        self.assertAlmostEqual(e["Eq"], 2.0)
+
+    def test_datos_imposibles(self):
+        for k in (dict(phi_grados=0), dict(phi_grados=90), dict(phi_grados=30, rsc=0.9),
+                  dict(phi_grados=30, rsc=float("nan")), dict(phi_grados=30, beta_grados=31),
+                  dict(phi_grados=30, beta_grados=-31)):
+            with self.assertRaises(ValueError, msg=k):
+                k0_reposo(**k)
 
 
 class TestEmpujes(unittest.TestCase):

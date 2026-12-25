@@ -6,6 +6,7 @@ cada resultado hasta su fórmula, y tiene que decir lo que NO verificó. Eso
 último es lo que más se prueba acá, porque una memoria que calla sus huecos da
 confianza falsa — es peor que no tenerla.
 """
+import math
 import re
 import sys
 import unittest
@@ -295,6 +296,12 @@ class TestAlcanceDeclarado(unittest.TestCase):
             self.assertIn("capacidad portante", r_["no_cumple"])
             self.assertIn("desplante", r_["no_cumple"])
             self.assertIn(nombre + ", ".join(r_["no_cumple"]), txt)
+
+    def test_en_reposo_lo_dice(self):
+        k0 = 1 - math.sin(math.radians(SUELO["phi_grados"]))
+        texto = memoria_muro(verificar(**GEOM, **SUELO, ka=k0, D_empotramiento=1.0), GEOM, SUELO)
+        self.assertIn("en reposo (H.6.4.3)", texto)
+        self.assertNotIn("dado; el de Rankine", texto)
 
     def test_un_ka_dado_no_se_firma_como_rankine(self):
         dado = verificar(**GEOM, **SUELO, ka=0.51, D_empotramiento=1.0)

@@ -94,10 +94,30 @@ DRENAJE_H65 = ("H.6.5: el muro lleva filtros y drenaje siempre. Con el drenaje e
 # ══════════════════════════════════════════════════════════════════════════════
 
 def ka_rankine(phi_grados: float) -> float:
-    """Ka = tan²(45 − φ/2). Rankine, relleno horizontal, muro liso y vertical."""
+    """Ka = tan²(45 − φ/2). Rankine, relleno horizontal, muro liso y vertical. Solo si el muro
+    se puede mover: si no, `k0_reposo`."""
     if not 0 < phi_grados < 90:
         raise ValueError(f"φ fuera de rango: {phi_grados}")
     return math.tan(math.radians(45.0 - phi_grados / 2.0)) ** 2
+
+
+def k0_reposo(phi_grados: float, rsc: float = 1.0, beta_grados: float = 0.0) -> float:
+    """Coeficiente en reposo: (1 − sen φ)·RSC^(sen φ)·(1 + sen β), H.6.4-3 a H.6.4-5.
+
+    Es lo menos que empuja el suelo contra un muro que no se puede mover, como los
+    perimetrales de un sótano (H.6.4.4); aparte van la compactación y las estructuras
+    vecinas. Con φ de 30° es 1.5 veces el activo, que pide que el muro ceda entre 0.001·H y
+    0.02·H según el suelo (Tabla H.6.4-1). Se pasa como `ka` en este módulo.
+    `rsc` = relación de sobreconsolidación; `beta_grados` = la pendiente del terreno, positiva
+    si sube al alejarse del muro."""
+    if not 0 < phi_grados < 90:
+        raise ValueError(f"φ fuera de rango: {phi_grados}")
+    if not rsc >= 1.0:
+        raise ValueError(f"rsc = {rsc}: la relación de sobreconsolidación no baja de 1")
+    if not abs(beta_grados) <= phi_grados:
+        raise ValueError(f"la pendiente del terreno, {beta_grados}°, no puede pasar de φ")
+    sen_phi = math.sin(math.radians(phi_grados))
+    return (1.0 - sen_phi) * rsc ** sen_phi * (1.0 + math.sin(math.radians(beta_grados)))
 
 
 def kp_rankine(phi_grados: float) -> float:
@@ -128,8 +148,8 @@ def empuje_activo(H: float, gamma: float, phi_grados: float = 0.0,
         gamma:       peso específico del relleno sobre el agua [Tn/m³]
         phi_grados:  ángulo de fricción interna; se ignora si se pasa `ka`
         q:           sobrecarga uniforme sobre el relleno [Tn/m²]
-        ka:          coeficiente explícito. Úsalo para reproducir hojas cuyo Ka
-                     no sale de Rankine; si es None se calcula desde φ.
+        ka:          coeficiente explícito: el `k0_reposo` de un muro que no se puede
+                     mover, o el de una hoja que no usa Rankine. None = desde φ.
         hw:          nivel del agua sobre el fondo de H [m]; 0 = sin agua
         gamma_sat:   peso específico del relleno saturado [Tn/m³]; obligatorio con agua
     """
@@ -390,7 +410,8 @@ def verificar(H: float, t_zapata: float, L_base: float, a_punta: float,
                           0 el desplante no se revisa: `desplante.cumple` es None
         usar_pasivo:      suma el pasivo a los factores que se informan; el veredicto
                           del deslizamiento sale sin él (H.6.7(b))
-        ka:               Ka explícito, para reproducir hojas que no usan Rankine
+        ka:               Ka explícito: `k0_reposo` si el muro no se puede mover, o el de una
+                          hoja que no usa Rankine
         altura_agua:      nivel del agua detrás del muro sobre el fondo de la zapata [m];
                           0 = sin agua
         gamma_sat:        peso específico del relleno saturado [Tn/m³]; obligatorio con agua
@@ -770,7 +791,7 @@ def acero_talon(L_talon: float, t_zapata: float, L_base: float,
     El relleno, la sobrecarga y el peso propio lo bajan, y la presión del suelo lo
     alivia; la tracción queda en la cara SUPERIOR. Si en alguna combinación la presión puede
     más, se dobla al revés y `inferior` trae el acero de abajo. Como cuelga de la pantalla, el
-    cortante no se reduce a una distancia d (C.11.1.3(a)). Y el mayor puede no estar en
+    cortante no se reduce a una distancia d (C.11.1.3(a)). Y el mayor cortante puede no estar en
     la cara: si la presión se junta contra la pantalla, está donde iguala a la carga.
 
     Args:
