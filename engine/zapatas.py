@@ -22,7 +22,7 @@ from __future__ import annotations
 import math
 import re
 
-from engine import flexion
+from engine import flexion, secciones
 from engine.despiece import (BARRAS, DB_CM, NUM_BARRA, _n_barras, barras_viga,
                              cumple_cuantia_viga, ramas_viga)
 
@@ -1112,13 +1112,11 @@ def solapes_zapatas(proyecto, tol=0.15):
     Devuelve clusters de nudos solapados [['A','B','C'], ...] (vacío si ninguno).
     La aislada y la interior van centradas en su columna; la exterior de la conectada y la
     esquinera, corridas desde el lindero hacia sus vecinas."""
-    import re as _re
     cim = (proyecto.get("cimentacion") or {})
     coords = {str(r.get("nudo")): (float(r.get("x", 0.0)), float(r.get("y", 0.0)))
               for r in (cim.get("reacciones") or [])}
-    _mc = _re.search(r"(\d+)[xX]", (proyecto.get("geometria", {}).get("secciones", {})
-                                    or {}).get("col", "C40x40"))     # lado de columna
-    t_col = (int(_mc.group(1)) / 100.0) if _mc else 0.40
+    t_col = secciones.dims_m((proyecto.get("geometria", {}).get("secciones", {}) or {}).get("col"),
+                             default=(0.40, 0.40))                  # de la columna, en X y en Y
     huellas = {}                                  # nodo -> (cx, cy, Bx, By)
     propios = set()                               # nodos con zapata propia, no la de una viga
 
@@ -1147,7 +1145,7 @@ def solapes_zapatas(proyecto, tol=0.15):
         centro = []
         for i, (vecina, lado) in enumerate(((vecina_x, Bx), (vecina_y, By))):
             v = coords.get(vecina)
-            centro.append(c[i] + (math.copysign((lado - t_col) / 2, v[i] - c[i]) if v else 0.0))
+            centro.append(c[i] + (math.copysign((lado - t_col[i]) / 2, v[i] - c[i]) if v else 0.0))
         _set(nodo, *centro, Bx, By, True)
 
     def _med(n_ext, n_int, T1, S1):               # S1 a lo largo de la viga, T1 del lindero

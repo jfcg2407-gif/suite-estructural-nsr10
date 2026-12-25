@@ -42,6 +42,34 @@ class TestRegresionC27(unittest.TestCase):
         self.assertEqual(secciones.dims_cm("C27.5x30"), (27.5, 30.0))
 
 
+class TestComoSeEscribeAca(unittest.TestCase):
+    """Coma decimal, metros y el signo ×. Con la coma volvía el error del 27.5 y en metros
+    una columna de 30×50 quedaba de 0.3×0.5 cm."""
+
+    def test_coma_decimal(self):
+        self.assertEqual(secciones.dims_cm("C27,5x30"), (27.5, 30.0))
+        self.assertEqual(secciones.dims_cm("V30x62,5"), (30.0, 62.5))
+
+    def test_en_metros(self):
+        for nombre, esperado in (("0.30x0.50", (30.0, 50.0)), ("C1,20x0,90", (120.0, 90.0)),
+                                 ("C 1x1", (100.0, 100.0)), ("V0.3 X 0.65", (30.0, 65.0))):
+            b, h = secciones.dims_cm(nombre)
+            self.assertAlmostEqual(b, esperado[0], places=9, msg=nombre)
+            self.assertAlmostEqual(h, esperado[1], places=9, msg=nombre)
+            self.assertAlmostEqual(secciones.dims_m(nombre)[1], esperado[1] / 100, places=9)
+        self.assertEqual(secciones.dims_cm("V12x40"), (12.0, 40.0))              # cm
+
+    def test_otros_signos_de_por(self):
+        self.assertEqual(secciones.parse("C30×50"), ("C", 30.0, 50.0))
+        self.assertEqual(secciones.parse("C30*50"), ("C", 30.0, 50.0))
+
+    def test_un_lado_en_cada_unidad_se_rechaza(self):
+        for nombre in ("C0.3x50", "V30x0.5", "C0x30"):
+            with self.assertRaises(ValueError, msg=nombre) as e:
+                secciones.parse(nombre)
+            self.assertIn(nombre, str(e.exception))
+
+
 class TestGramatica(unittest.TestCase):
 
     def test_con_prefijo(self):

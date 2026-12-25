@@ -1501,6 +1501,26 @@ class TestSolapesZapatas(unittest.TestCase):
             "zapatas": [{"tipo": "aislada", "nudos": ["1"], "resultado": {"B": B}},
                         {"tipo": "aislada", "nudos": ["2"], "resultado": {"B": B}}]}}
 
+    def test_el_lado_de_la_columna_en_cada_direccion(self):
+        """C120x30 con la viga en Y: la zapata de 2.00 arranca a 0.15 del eje y llega a 1.85.
+        Tomaba 1.20 en las dos direcciones y no veía que se monta con la de al lado. Con
+        «C27.5x30» leía 5 cm."""
+        def grupos(col, y):
+            return zapatas.solapes_zapatas({
+                "geometria": {"secciones": {"col": col}},
+                "cimentacion": {
+                    "reacciones": [{"nudo": "1", "x": 0.0, "y": 0.0}, {"nudo": "2", "x": 0.0, "y": 9.0},
+                                   {"nudo": "3", "x": 0.0, "y": y}],
+                    "zapatas": [{"tipo": "conectada", "nudos": ["1", "2"],
+                                 "resultado": {"exterior": {"T1": 2.0, "S1": 2.0}, "interior": {"B": 1.0}}},
+                                {"tipo": "aislada", "nudos": ["3"], "resultado": {"B": 1.0}}]}})
+        self.assertEqual(grupos("C120x30", 2.19), [["1", "3"]])
+        self.assertEqual(grupos("C120x30", 2.21), [])
+        self.assertEqual(grupos("C30x120", 1.74), [["1", "3"]])
+        self.assertEqual(grupos("C30x120", 1.76), [])
+        self.assertEqual(grupos("C27.5x27.5", 2.20), [["1", "3"]])        # hasta 1.8625
+        self.assertEqual(grupos("C27.5x27.5", 2.23), [])
+
     def test_no_solapan_cuando_caben(self):
         from engine.zapatas import solapes_zapatas
         self.assertEqual(solapes_zapatas(self._pr(1.5)), [])     # 1.5 < 2 → no se tocan

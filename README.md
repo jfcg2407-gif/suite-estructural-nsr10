@@ -10,7 +10,7 @@ This repository is the **public, self-contained core** of a larger desktop
 application: the pure NSR-10 calculation modules and their test suite. The full
 app (Streamlit UI, live ETABS COM integration, Revit/BIM export, and client
 projects) is private. Everything here runs standalone with `numpy` and the
-standard library — **845 unit tests, all green**.
+standard library — **850 unit tests, all green**.
 
 > Built solo as an engineering + software portfolio by a civil engineer who
 > codes. Domain: earthquake-resistant design of concrete frames (NSR-10 Title A
@@ -67,21 +67,23 @@ flowchart LR
 | [`engine/fhe.py`](engine/fhe.py) | NSR-10 seismic spectrum + Equivalent Lateral Force (Cu·Ta period cap, base shear, storey distribution, when the method is allowed) | A.2.6 / A.3.4.2 / A.4 |
 | [`engine/nsr10_data.py`](engine/nsr10_data.py) | Code tables — 32 capital cities (Aa/Av), soil factors Fa/Fv, use groups, structural systems with their zone and height limits, irregularities and design R | A.2.3 / A.2.4 / A.3.2 / A.3.3 |
 | [`engine/cortante_viga.py`](engine/cortante_viga.py) | Beam shear by capacity design (probable moments, stirrups), minimum clear span and width | C.21.5.4 / C.21.5.1 / C.21.3.4.1 |
-| [`engine/secciones.py`](engine/secciones.py) | Section grammar / parsing (`C75x40`, `V30x50`) | — |
+| [`engine/secciones.py`](engine/secciones.py) | Section grammar / parsing (`C75x40`, `V30x50`, `C27,5x30`, `0.30x0.50`) | — |
 | [`engine/despiece.py`](engine/despiece.py) | Reinforcement detailing (bar selection, beam steel limits, splices) | C.12 / C.21.5.2 / C.21.3.4 |
 | [`engine/zapatas.py`](engine/zapatas.py) | Footing design — isolated, connected, corner, biaxial pressure | C.15 / Title H |
 | [`engine/muro_contencion.py`](engine/muro_contencion.py) | Cantilever retaining wall — Rankine earth pressure, overturning, sliding with shear key, bearing, seismic check by Mononobe-Okabe, and stem / toe / heel reinforcement from the factored soil reactions of every C.9.2.1 combination, seismic included | Title H / C.9.2 / C.14 / C.15 |
 | [`engine/cabezal_pilotes.py`](engine/cabezal_pilotes.py) | Piles and pile cap — α and β skin friction with the code's interface reduction (H.4.7.2), end bearing, mixed stratigraphy with water table, group efficiency, load distribution for any layout, concrete limit of the pile (C.15.11.3), punching (both modes: pile-through-cap and column-through-cap), one-way shear, flexure, and uplift; service loads for the piles and factored loads for the cap | Title H / C.15 |
 | [`engine/estabilidad_global.py`](engine/estabilidad_global.py) | Global (deep-seated) slope failure — method of slices, Fellenius and simplified Bishop, critical-circle search, pseudo-static seismic; checked against Taylor (1937) and the ACADS simple slope | Title H |
-| [`engine/flexion.py`](engine/flexion.py) | Single source for flexural steel and shear capacity — the compression-block loop shared by every module | C.10 / C.11 |
-| [`engine/memoria.py`](engine/memoria.py) | Traceable calculation report in plain text — every result with the formula that produced it, and an explicit list of what was **not** verified | — |
+| [`engine/flexion.py`](engine/flexion.py) | Single source for flexural steel, minimum steel, shear and punching capacity and material limits, shared by every module | C.7.12 / C.10 / C.11 |
+| [`engine/memoria.py`](engine/memoria.py) | Calculation report in plain text for retaining walls and pile caps — inputs, the main formulas, every check against its limit, why it fails if it fails, and an explicit list of what was **not** verified | — |
 
 All pure functions, no side effects, unit-tested. Highlights of how the maths is
 verified — none of it rests on a number copied from somewhere:
 
 - **Seismic core** follows the exact A.2.6 formulas (plateau `2.5·Aa·Fa·I`,
   descending `1.2·Av·Fv·I/T`, long `1.2·Av·Fv·TL·I/T²`).
-- **Footings** validated 1:1 (0.01%) against a professional design spreadsheet.
+- **Footings** reproduce the statics of a professional strap-footing spreadsheet (soil
+  reaction, footing area, beam moment). Where the sheet falls short of the code — stirrups,
+  punching with column moment, steel banded under the column — the module follows the code.
 - **Retaining walls** calibrated against three professional spreadsheets, each
   one re-derived outside Excel first. One of them turned out to use a `Ka` that
   does not follow Rankine from its own stated `φ` — so the module takes an
@@ -92,11 +94,13 @@ verified — none of it rests on a number copied from somewhere:
   A second sheet was rejected as a reference because one of its strata does not
   follow the α method it declares — fixing that would have fixed someone
   else's error.
-- **Slope stability** is checked by invariants instead: Bishop always exceeds
-  Fellenius, and with `φ = 0` the factor of safety is exactly linear in cohesion.
+- **Slope stability** reproduces Taylor's stability numbers for 60°, 75° and vertical
+  cuts within 0.2% and the ACADS simple slope (0.99 against a published 1.00), and is
+  held by invariants: a slope and its mirror image give the same factor, Bishop always
+  exceeds Fellenius, and with `φ = 0` the factor is exactly linear in cohesion.
 - **Shared flexure and shear engine** — `tests/test_flexion.py` forces every
   module's wrapper to agree, so the formula cannot drift into divergent copies.
-  Code constants (φ factors, shrinkage ratio) are declared once and imported; a
+  Code constants (φ factors, minimum steel, material limits) are declared once; a
   test asserts `flexion` imports nothing from the engine, so it stays the leaf
   everything else can depend on.
 - **Lap splices** follow C.12.2.2 + C.12.15.1 (Class B = 1.3·ld) computed from the
@@ -127,7 +131,7 @@ python -m unittest discover -s tests -v
 ```
 
 ```
-Ran 845 tests ... OK
+Ran 850 tests ... OK
 ```
 
 ## Tech stack (full application)
