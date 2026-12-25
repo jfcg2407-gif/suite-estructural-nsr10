@@ -895,6 +895,7 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     mem: list[str] = []
     flexion.revisar_numeros({"PD1": PD1, "PD2": PD2, "L": L, "M1x": M1x, "M1y": M1y,
                              "M2x": M2x, "M2y": M2y}, PL1=PL1, PL2=PL2)
+    flexion.revisar_materiales(fc, fy)
     P1, P2 = PD1 + PL1, PD2 + PL2
     t2 = _lados(t2)
     # lados de cada columna a lo largo de la viga, y el de la exterior a lo largo del lindero
@@ -1188,6 +1189,7 @@ def zapata_esquinera(PD: float, PL: float,
     flexion.revisar_numeros({"PD": PD, "PDx": PDx, "PDy": PDy, "Lx": Lx, "Ly": Ly, "Mex": Mex,
                              "Mey": Mey, "Mxx": Mxx, "Mxy": Mxy, "Myx": Myx, "Myy": Myy},
                             PL=PL, PLx=PLx, PLy=PLy)
+    flexion.revisar_materiales(fc, fy)
     t, t_x, t_y = _lados(t_esq), _lados(t_x), _lados(t_y)
     sn = _sigma_n(sigma_t, hf, gamma_m, s_piso, PD, PD + PL, PDx, PDx + PLx, PDy, PDy + PLy)
     sn_chk = sn * factor_sismo

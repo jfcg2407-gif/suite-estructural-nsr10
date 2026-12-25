@@ -381,7 +381,7 @@ class TestLoDemas(unittest.TestCase):
 
     def test_datos_imposibles(self):
         for malo in ({"L": 0.3}, {"PL1": -5}, {"PD1": -60}, {"sigma_t": 0.1}, {"L": float("nan")},
-                     {"PD1": 0, "PD2": 0}, {"t1": 0}):
+                     {"PD1": 0, "PD2": 0}, {"t1": 0}, {"B_max": 0}, {"B_max": -2}, {"B_max": float("nan")}):
             with self.assertRaises(ValueError, msg=malo):
                 zapata_combinada(**{**SIMPLE, **malo})
 

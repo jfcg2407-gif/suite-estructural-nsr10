@@ -126,6 +126,16 @@ class TestSoloMuerta(unittest.TestCase):
         self.assertAlmostEqual(z["arranques"]["Pu"], 56.0, places=6)
 
 
+class TestMateriales(unittest.TestCase):
+
+    def test_fy_imposible(self):
+        """Con fy = 0 las dos que llevan viga dividían por cero antes de revisarlo."""
+        for fy in (0.0, 420.0):                                          # vacío, y en MPa
+            for f, kw in ((zapata_conectada, {**HOJA, "fy": fy}), (zapata_esquinera, {**TestEsquinera.KW, "fy": fy})):
+                with self.assertRaisesRegex(ValueError, "fy = "):
+                    f(**kw)
+
+
 class TestLaVivaPuedeFaltar(unittest.TestCase):
     """B.2.3.1 y C.9.2.1: lo peor puede venir con una carga que no está. Sin la viva de la columna
     del lindero la viga levanta menos a la interior, y sin la de la interior queda menos para

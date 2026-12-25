@@ -174,6 +174,8 @@ def zapata_combinada(PD1: float, PL1: float, PD2: float, PL2: float, L: float,
     (a1, b1), (a2, b2) = t
     if L <= (a1 + a2) / 2:
         raise ValueError(f"L = {L:g} m: las columnas se tocan")
+    if B_max is not None and not 0 < B_max < math.inf:
+        raise ValueError(f"B_max = {B_max}: va en metros, o no se da")
     P1, P2 = PD1 + PL1, PD2 + PL2
     sn = _sigma_n(sigma_t, hf, gamma_m, s_piso, PD1, P1, PD2, P2)
     if P1 + P2 <= 0:
