@@ -782,6 +782,20 @@ class TestProcesarVigas(unittest.TestCase):
         self.assertEqual(una(2.36, "DES"), (True, True, "ok"))
         self.assertEqual(una(1.05, "DMO"), (True, True, "ok"))
 
+    def test_el_ancho_minimo_depende_del_nivel(self):
+        """DES, C.21.5.1.3 (Decreto 340 de 2012): el mayor entre 0.3·h y 25 cm. DMO,
+        C.21.3.4.1: 20 cm. Una V20x40 en DES y una V15x40 en DMO salían «ok»."""
+        for seccion, nivel, cumple in (("V20x40", "DES", False), ("V25x40", "DES", True),
+                                       ("V26x90", "DES", False), ("V27x90", "DES", True),
+                                       ("V15x40", "DMO", False), ("V20x40", "DMO", True),
+                                       ("V20x90", "DMO", True)):
+            viga = {"seccion": seccion, "L": 6.0, "As_top_m2": 4e-4, "As_bot_m2": 4e-4}
+            f = despiece.procesar_vigas([viga], nivel=nivel)[0]
+            caso = (seccion, nivel)
+            self.assertEqual((f["cumple_ancho"], f["estado"]),
+                             (cumple, "ok" if cumple else "error"), msg=caso)
+            self.assertTrue(f["cumple_cortante"] and f["cumple_luz"], msg=caso)
+
     def test_seccion_desconocida_usa_el_default(self):
         self.assertEqual(despiece._dims_cm("PLACA"), (30.0, 30.0))
 

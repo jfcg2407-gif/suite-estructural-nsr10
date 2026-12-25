@@ -14,7 +14,8 @@ la carga axial es baja, se toma Vc = 0 (C.21.5.4.2). Estribos:
             de 2011) y DMO (C.21.3.4.6);  1er estribo ≤ 50 mm.
     s_resto: `s_max_cortante`, d/2 y 600 mm, o la mitad si Vs es alto (C.11.4.5).
     En las dos zonas, el estribo mínimo si Ve > ½·φ·Vc: `s_max_av_min` (C.11.4.6).
-En DES la luz libre no baja de 4·d: `luz_libre_minima` (C.21.5.1.2).
+En DES la luz libre no baja de 4·d: `luz_libre_minima` (C.21.5.1.2). El ancho tiene
+su mínimo en DES y en DMO: `ancho_minimo` (C.21.5.1.3 y C.21.3.4.1).
 
 Puro. M en kN·m, longitudes en m, f'c/fy en MPa, V en kN.
 """
@@ -45,6 +46,19 @@ def luz_libre_minima(d_mm, nivel="DES"):
     C.21.3.4 no pone ese límite y da 0. Fuente única: la usan `disenar_cortante` y
     `despiece.procesar_vigas`. Las vigas de acople entre muros van por C.21.9.7."""
     return 4.0 * d_mm if str(nivel).upper() == "DES" else 0.0
+
+
+def ancho_minimo(h_mm, nivel="DES"):
+    """Ancho mínimo (mm) de una viga de pórtico. Fuente única: la usan
+    `disenar_cortante` y `despiece.procesar_vigas`.
+
+      DES — C.21.5.1.3, como lo dejó el Decreto 340 de 2012 (pág. 6 del PDF):
+            máx(0.3·h; 250 mm)
+      DMO — C.21.3.4.1: 200 mm
+
+    ⚠ El texto de 2010 (Decreto 926) decía «el más pequeño de 0.3h y 250 mm». Ya no
+    rige: con él pasa una V20x40 DES."""
+    return max(0.3 * h_mm, 250.0) if str(nivel).upper() == "DES" else 200.0
 
 
 def s_max_zona_confinada(d_mm, db_long_mm, db_estribo_mm, nivel="DES"):
@@ -95,7 +109,8 @@ def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
         condenadas por capacidad cuando ETABS, que aplica el mín, las pasa).
         Vc normal (la regla Vc=0 es de DES).
     L_m = luz libre, de cara a cara de los apoyos (m). En DES, con menos de 4·d sale
-    `cumple_luz` en False y un aviso (C.21.5.1.2).
+    `cumple_luz` en False y un aviso (C.21.5.1.2). `cumple_ancho` hace lo mismo con
+    `b_m` y el `ancho_minimo` de cada nivel.
     As_sup / As_inf en la cara del apoyo (cm²); Vg_kN = cortante de gravedad que
     COEXISTE con el sismo = 1.2(D+SDL) + f_live·L (B.2.4: 0.5/1.0L, NO 1.6L — el
     sismo no coexiste con la viva plena; ACI 318-19 18.6.5 / NSR-10 C.21.5.4.1).
@@ -152,6 +167,12 @@ def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
     if not cumple_luz:
         avisos.append(f"La luz libre es {luz:g} m y en DES no puede bajar de 4·d = "
                       f"{luz_min:g} m (C.21.5.1.2) — bajar la altura o alargar la luz.")
+    ancho_min = ancho_minimo(h_m * 1000.0, nivel)                    # mm
+    cumple_ancho = b >= ancho_min - 1e-6
+    if not cumple_ancho:
+        en, numeral = ("DES", "C.21.5.1.3") if es_des else ("DMO", "C.21.3.4.1")
+        avisos.append(f"El ancho es {b/10:g} cm y en {en} no puede bajar de "
+                      f"{ancho_min/10:g} cm ({numeral}) — ensanchar la viga.")
     # Tope C.11.4.7.9: Vs ≤ 0.66·√f'c·b·d (fc en MPa — 2.2 es el coef. de kg/cm²)
     Vn_max = (Vc + 0.66 * math.sqrt(fc) * b * d / 1000.0)
     if Ve / PHI_V > Vn_max:
@@ -192,7 +213,7 @@ def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
         "vc_cero": vc_cero, "s_conf_m": round(s_conf / 1000.0, 3),
         "s_resto_m": round(s_resto / 1000.0, 3), "zona_conf_m": round(2 * h_m, 2),
         "s_req_mm": round(s_req, 1), "cumple_cortante": cumple_cortante,
-        "cumple_luz": cumple_luz,
+        "cumple_luz": cumple_luz, "cumple_ancho": cumple_ancho,
         "estribos": (f'Ø3/8" (#3): 1@5, @{s_conf/10:.1f} en 2h={2*h_m*100:.0f} cm, '
                      f'resto @{s_resto/10:.1f} cm'),
         "avisos": avisos,

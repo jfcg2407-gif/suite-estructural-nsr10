@@ -10,7 +10,7 @@ This repository is the **public, self-contained core** of a larger desktop
 application: the pure NSR-10 calculation modules and their test suite. The full
 app (Streamlit UI, live ETABS COM integration, Revit/BIM export, and client
 projects) is private. Everything here runs standalone with `numpy` and the
-standard library — **549 unit tests, all green**.
+standard library — **554 unit tests, all green**.
 
 > Built solo as an engineering + software portfolio by a civil engineer who
 > codes. Domain: earthquake-resistant design of concrete frames (NSR-10 Title A
@@ -66,7 +66,7 @@ flowchart LR
 |--------|------------------|----------------|
 | [`engine/fhe.py`](engine/fhe.py) | NSR-10 seismic spectrum + Equivalent Lateral Force (base shear, storey distribution) | A.2.6 / A.4 |
 | [`engine/nsr10_data.py`](engine/nsr10_data.py) | Code tables — 32 capital cities (Aa/Av), soil factors Fa/Fv, use groups | A.2.3 / A.2.4 |
-| [`engine/cortante_viga.py`](engine/cortante_viga.py) | Beam shear by capacity design (probable moments, stirrups), minimum clear span | C.21.5.4 / C.21.5.1.2 |
+| [`engine/cortante_viga.py`](engine/cortante_viga.py) | Beam shear by capacity design (probable moments, stirrups), minimum clear span and width | C.21.5.4 / C.21.5.1 / C.21.3.4.1 |
 | [`engine/secciones.py`](engine/secciones.py) | Section grammar / parsing (`C75x40`, `V30x50`) | — |
 | [`engine/despiece.py`](engine/despiece.py) | Reinforcement detailing (bar selection, splices) | C.12 |
 | [`engine/zapatas.py`](engine/zapatas.py) | Footing design — isolated, connected, corner, biaxial pressure | C.15 / Title H |
@@ -127,7 +127,7 @@ python -m unittest discover -s tests -v
 ```
 
 ```
-Ran 549 tests ... OK
+Ran 554 tests ... OK
 ```
 
 ## Tech stack (full application)

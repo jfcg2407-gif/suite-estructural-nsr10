@@ -281,6 +281,48 @@ class TestLuzLibreMinima(unittest.TestCase):
             self.assertEqual(cv, de, msg=(h, L, nivel))
 
 
+class TestAnchoMinimo(unittest.TestCase):
+    """Ancho mínimo de la viga, en mm:
+      DES, C.21.5.1.3 (Decreto 340 de 2012, pág. 6 del PDF): máx(0.3·h; 250)
+      DMO, C.21.3.4.1: 200
+    El texto de 2010 pedía «el más pequeño de 0.3h y 250 mm»; el decreto lo cambió."""
+
+    def _r(self, b, h, nivel):
+        return CV.disenar_cortante(3.0, 3.0, b, h, 6.0, fc=21.0, fy=420.0, nivel=nivel)
+
+    def test_en_des_el_mayor_de_los_dos(self):
+        for nivel in ("DES", "des"):
+            self.assertEqual(CV.ancho_minimo(500.0, nivel), 250.0, msg=nivel)
+            self.assertEqual(CV.ancho_minimo(1000.0, nivel), 300.0, msg=nivel)
+        self.assertEqual(CV.ancho_minimo(500.0), 250.0)            # sin nivel, DES
+
+    def test_en_dmo_200_mm_con_cualquier_altura(self):
+        self.assertEqual(CV.ancho_minimo(500.0, "DMO"), 200.0)
+        self.assertEqual(CV.ancho_minimo(1000.0, "DMO"), 200.0)
+
+    def test_avisa_con_el_numeral_de_su_nivel(self):
+        """Justo en el mínimo todavía cumple. La V26x90 distingue 0.3·h = 27 cm de 0.3·d."""
+        for b, h, nivel, numeral in ((0.20, 0.40, "DES", "C.21.5.1.3"),
+                                     (0.26, 0.90, "DES", "C.21.5.1.3"),
+                                     (0.15, 0.40, "DMO", "C.21.3.4.1")):
+            r = self._r(b, h, nivel)
+            self.assertFalse(r["cumple_ancho"], msg=(b, h, nivel))
+            self.assertEqual(len(r["avisos"]), 1, r["avisos"])
+            self.assertIn(numeral, r["avisos"][0])
+        for b, h, nivel in ((0.25, 0.40, "DES"), (0.27, 0.90, "DES"), (0.20, 0.40, "DMO")):
+            r = self._r(b, h, nivel)
+            self.assertTrue(r["cumple_ancho"], msg=(b, h, nivel))
+            self.assertEqual(r["avisos"], [], msg=(b, h, nivel))
+
+    def test_los_dos_modulos_dicen_lo_mismo(self):
+        for b, h, nivel in itertools.product((15, 20, 24, 25, 26, 27, 30), (30, 40, 80, 90, 100),
+                                             ("DES", "DMO")):
+            cv = self._r(b / 100.0, h / 100.0, nivel)["cumple_ancho"]
+            de = despiece.procesar_vigas([{"seccion": f"V{b}x{h}", "L": 6.0}],
+                                         nivel=nivel)[0]["cumple_ancho"]
+            self.assertEqual(cv, de, msg=(b, h, nivel))
+
+
 class TestRuta2E(unittest.TestCase):
     """DMO C.21.3.3: Ve = MENOR entre (a) capacidad con Mn y (b) combos con el
     sismo DUPLICADO (2·V2max − Vg). La (b) salva las vigas de LUZ CORTA, donde

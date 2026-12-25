@@ -19,8 +19,8 @@ from __future__ import annotations
 import math
 import re
 from engine import secciones as SEC
-from engine.cortante_viga import (luz_libre_minima, s_max_av_min, s_max_cortante,
-                                  s_max_zona_confinada)
+from engine.cortante_viga import (ancho_minimo, luz_libre_minima, s_max_av_min,
+                                  s_max_cortante, s_max_zona_confinada)
 
 # (nombre, área cm²) — orden preferido para proponer
 BARRAS = [
@@ -440,7 +440,9 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
     `nivel` ("DES" o "DMO") fija la separación en la zona confinada: hay que
     pasar el del proyecto. Sin él se usa DES, el más estricto.
     `L` = luz libre de la viga entera, de cara a cara de las columnas (m). En DES, con
-    menos de 4·d sale `cumple_luz` en False y estado «error» (C.21.5.1.2)."""
+    menos de 4·d sale `cumple_luz` en False y estado «error» (C.21.5.1.2). Con menos
+    del `ancho_minimo` de su nivel, lo mismo en `cumple_ancho`. Son mínimos de vigas de
+    pórtico: no aplican a viguetas ni a vigas que no resisten sismo."""
     out = []
     for v in vigas:
         b, h = _dims_cm(v.get("seccion", ""))
@@ -456,9 +458,10 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
         db_min = min(DB_CM.get(cara["barra"], 1.59) for cara in (sup, inf))
         luz = float(v.get("L", 5.0))
         cumple_luz = luz >= luz_libre_minima(d * 10.0, nivel) / 1000.0 - 1e-9
+        cumple_ancho = b * 10.0 >= ancho_minimo(h * 10.0, nivel) - 1e-6
         est = estribos_viga(float(v.get("Av_m2m", 0)), b, h, db_min, luz,
                             nivel=nivel, fc=fc, fyt=fy, n_cara=max(sup["n"], inf["n"]))
-        if not est["cumple_cortante"] or not cumple_luz:
+        if not (est["cumple_cortante"] and cumple_luz and cumple_ancho):
             estado = "error"     # ver nota en procesar_columnas
         out.append({
             **v,
@@ -475,6 +478,7 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
             "n_ramas_conf": est["n_ramas_conf"],
             "cumple_cortante": est["cumple_cortante"],
             "cumple_luz": cumple_luz,
+            "cumple_ancho": cumple_ancho,
             "estado": estado,
         })
     return out
