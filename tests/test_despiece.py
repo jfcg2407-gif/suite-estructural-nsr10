@@ -1607,20 +1607,18 @@ class TestColumnaDES(unittest.TestCase):
         self.assertFalse(r["cumple_confinamiento"])
 
     def test_procesar_columnas_des_por_defecto(self):
-        """La misma C30x60 con 1 %: DES sale en error, DMO (que pide 7.14) la acepta."""
+        """La misma C30x60 con 1 %: DES pide el estribo de media; DMO (que pide 7.14) no."""
         des = despiece.procesar_columnas([{"seccion": "C30x60", "As_pmm_m2": 0.0}])[0]
         dmo = despiece.procesar_columnas([{"seccion": "C30x60", "As_pmm_m2": 0.0}], nivel="DMO")[0]
-        self.assertFalse(des["cumple_confinamiento"])
-        self.assertEqual(des["estado"], "error")
-        self.assertTrue(dmo["cumple_confinamiento"])
-        self.assertEqual(dmo["estado"], "ok")
+        self.assertEqual((des["estribo"], des["estado"]), (4, "ok"))
+        self.assertEqual((dmo["estribo"], dmo["estado"]), (3, "ok"))
 
 
 class TestColumnasContraLaNorma(unittest.TestCase):
     """900 columnas al azar por nivel. La regla está escrita acá aparte, en mm y MPa, y mira
     solo lo que se construye: las barras y los estribos que dicen los textos."""
 
-    REC, DE, AE = 40.0, 9.5, 71.0
+    REC, ESTRIBO = 40.0, {"3": (9.5, 71.0), "4": (12.7, 129.0)}
     BARRA = {4: (12.7, 129), 5: (15.9, 199), 6: (19.05, 284), 7: (22.2, 387), 8: (25.4, 510)}
 
     def _no_cumple(self, des, b, h, L, fc, As_req, r):
@@ -1629,12 +1627,13 @@ class TestColumnasContraLaNorma(unittest.TestCase):
             r"@([\d.]+) en lo=(\d+) cm, resto @([\d.]+)", r["estribos"]).groups())
         en_lap = re.search(r"@([\d.]+) en el traslapo", r["estribos"])
         en_lap = 10 * float(en_lap[1]) if en_lap else resto
+        de, rama = self.ESTRIBO[re.search(r"\(#(\d)\)", r["estribos"])[1]]
         menor, mayor, nucleo_b, nucleo_h = min(b, h), max(b, h), b - 2 * self.REC, h - 2 * self.REC
         ramas_h, ramas_b = r["n_ramas_x"], r["n_ramas_y"]          # las que se reparten en h y en b
         hx = max(nucleo_h / (ramas_h - 1), nucleo_b / (ramas_b - 1))
         de_mas = b * h / (nucleo_b * nucleo_h) - 1
         cuantia = max((0.3 if des else 0.2) * de_mas, 0.09 if des else 0.06) * fc / 420
-        poco_ash = any(ramas * self.AE / s < cuantia * bc * 0.999
+        poco_ash = any(ramas * rama / s < cuantia * bc * 0.999
                        for ramas, bc in ((ramas_h, nucleo_h), (ramas_b, nucleo_b)))
         malo = {"acero": not max(As_req, 0.01 * b * h) - 1 <= n * area <= 0.04 * b * h + 1,
                 "ramas": hx > 350.1}
@@ -1647,7 +1646,7 @@ class TestColumnasContraLaNorma(unittest.TestCase):
         else:
             sin_ash = fc <= 35 and s <= 100 and hx <= min(menor / 2, 200)              # C.21.3.5.9
             malo.update(ash=poco_ash and not sin_ash, resto=resto > 2 * s + 0.1,
-                        s=s > min(menor / 3, 8 * db, 16 * self.DE, 150) + 0.1,
+                        s=s > min(menor / 3, 8 * db, 16 * de, 150) + 0.1,
                         lo=lo < max(mayor, L / 6, 500), forma=menor < 250)
         return [k for k, v in malo.items() if v]
 
@@ -1666,7 +1665,7 @@ class TestColumnasContraLaNorma(unittest.TestCase):
                     self.assertEqual(malo, [], msg=caso)
                     cumplen += 1
                 elif r["cabe"]:
-                    # lo rechazado incumple algo, o al Ø3/8" le faltan milésimas de cm para los 5
+                    # lo rechazado incumple algo, o al estribo le faltan milésimas de cm para los 5
                     self.assertTrue(malo or 4.99 < r["s_ash_cm"] < 5, msg=caso)
             self.assertGreater(cumplen, 250, msg=nivel)
 
@@ -1830,6 +1829,67 @@ class TestVigaDe25(unittest.TestCase):
             r = despiece.estribos_viga(0.0006, 30.0, float(h), 1.59, 6.0)
             if r["cumple_confinamiento"]:
                 self.assertLessEqual(r["s_conf_cm"], (h - 6.0) / 4.0 + 1e-9, msg=f"h={h}")
+
+
+class TestEstriboDeMedia(unittest.TestCase):
+    """Donde el Ø3/8" cada 5 cm no da el Ash de una columna, va el Ø1/2". Antes salían en error
+    4 de cada 10 columnas DES normales con f'c 28, y casi todas con f'c 35."""
+
+    def test_a_mano(self):
+        """C30x50 DES con f'c 28: 0.3·(1500/924 − 1)·28/420 = 0.01247. Las 3 ramas sobre 42 cm
+        dan s = 3·0.71/(42·0.01247) = 4.07 con Ø3/8" y 7.39 con Ø1/2"."""
+        for estribo, s, cumple in ((3, 4.07, False), (4, 7.39, True)):
+            r = despiece.estribos_columna(0.0, 30.0, 50.0, 1.59, 3.0, fc=28.0, n_long=8, estribo=estribo)
+            self.assertAlmostEqual(r["s_ash_cm"], s, places=2)
+            self.assertEqual((r["s_conf_cm"], r["cumple_confinamiento"]), (5.0, cumple))
+        r = despiece.procesar_columnas([{"seccion": "C30x50"}], fc=28.0)[0]
+        self.assertTrue(r["estribos"].startswith('Ø1/2" (#4): @5 en lo=50 cm'), r["estribos"])
+        self.assertEqual((r["estribo"], r["estado"]), (4, "ok"))
+
+    def test_solo_donde_hace_falta(self):
+        r = despiece.procesar_columnas([{"seccion": "C40x40"}])[0]
+        self.assertTrue(r["estribos"].startswith('Ø3/8" (#3): @5 en lo=50 cm'), r["estribos"])
+        self.assertEqual(r["estribo"], 3)
+
+    def test_quita_lugar_a_las_barras(self):
+        """C30x30 con #6: entre las de esquina hay 30 − 8 − 2·0.95 − 1.91 = 18.19 cm y, con el de
+        media, 17.55. A 5.91 entre ejes entran 4 por cara y 3."""
+        self.assertEqual([despiece.caben_en_columna(30.0, 30.0, 1.91, estribo=e) for e in (3, 4)], [12, 8])
+        # C35x50 con 16 #7: en los 50 cm entran 7 y con el grande 6, y las que pasan a la cara
+        # corta piden un gancho más
+        self.assertEqual([despiece.ramas_columna(35.0, 50.0, 16, 2.22, estribo=e) for e in (3, 4)],
+                         [(4, 2), (4, 3)])
+        r = despiece.estribos_columna(0.0, 35.0, 50.0, 2.22, 3.0, n_long=16, estribo=4)
+        self.assertEqual((r["n_ramas_x"], r["n_ramas_y"]), (4, 3))
+        # C30x55 al 1.9 % con f'c 35: 16 #5 empalmadas entraban con el chico, y con el grande no
+        self.assertEqual([despiece.caben_en_columna(30.0, 55.0, 1.59, True, e) for e in (3, 4)], [16, 14])
+        r = despiece.procesar_columnas([{"seccion": "C30x55", "As_pmm_m2": 31.35e-4, "L": 2.4}], fc=35.0)[0]
+        self.assertEqual((r["propuesta"], r["estribo"], r["estado"]), ('12Ø3/4" (#6)', 4, "ok"))
+        # C30x65 al 4.9 %: 20 #8 caben con el chico, y va el grande
+        r = despiece.procesar_columnas([{"seccion": "C30x65", "As_pmm_m2": 95.55e-4}], fc=35.0)[0]
+        self.assertEqual((r["propuesta"], r["estribo"], r["cabe"]), ('20Ø1" (#8)', 4, False))
+
+    def test_tambien_por_cortante(self):
+        """C60x60 DMO con 48 cm²/m y f'c 35: el confinamiento da con el chico, pero 3 ramas piden
+        3·0.71/48 = 4.4 cm; con el grande, 3·1.29/48 = 8.1."""
+        columna = {"seccion": "C60x60", "Av_m2m": 48e-4}
+        r = despiece.procesar_columnas([columna], fc=35.0, nivel="DMO")[0]
+        self.assertTrue(r["estribos"].startswith('Ø1/2" (#4): @7.5'), r["estribos"])
+        self.assertEqual((r["cumple_cortante"], r["estado"]), (True, "ok"))
+
+    def test_pesa_lo_suyo(self):
+        """Mismos estribos, 0.994/0.557 veces el peso, y en el resumen va en su renglón."""
+        chico, grande = (despiece.estribos_columna(0.0, 80.0, 80.0, 1.27, 3.0, fc=21.0, fyt=700.0,
+                                                   n_long=16, estribo=e) for e in (3, 4))
+        self.assertEqual(chico["s_conf_cm"], grande["s_conf_cm"])
+        self.assertAlmostEqual(grande["kg"] / chico["kg"], 0.994 / 0.557, places=2)
+        columnas = despiece.procesar_columnas([{"seccion": "C30x50"}, {"seccion": "C35x60"}], fc=28.0)
+        columnas += despiece.procesar_columnas([{"seccion": "C40x40"}], fc=21.0)
+        self.assertEqual([c["estribo"] for c in columnas], [4, 4, 3])
+        r = despiece.resumen_acero(columnas, [])["por_diametro"]
+        self.assertAlmostEqual(r['Ø1/2" (#4) estribos'],
+                               columnas[0]["kg_estribos"] + columnas[1]["kg_estribos"], places=1)
+        self.assertEqual(r['Ø3/8" (#3) estribos'], columnas[2]["kg_estribos"])
 
 
 class TestDimensionesColumna(unittest.TestCase):

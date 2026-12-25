@@ -59,10 +59,11 @@ def _n_barras(txt: str) -> int:
     m = re.match(r"\s*(\d+)", txt or "")
     return int(m.group(1)) if m else 0
 
-# Estribo estándar Ø3/8" (#3): área de UNA rama y diámetro
-ESTRIBO_AREA = 0.71    # cm²
-ESTRIBO_DE   = 0.95    # cm
-ESTRIBO_KG_M = 0.557   # kg/m
+# Estribos: área de UNA rama (cm²), diámetro (cm) y peso (kg/m). El estándar es Ø3/8" (#3); el
+# de Ø1/2" (#4) va en las columnas donde ese no alcanza
+ESTRIBOS = {3: (0.71, 0.95, 0.557), 4: (1.29, 1.27, 0.994)}
+ESTRIBO_AREA, ESTRIBO_DE, ESTRIBO_KG_M = ESTRIBOS[3]
+NOMBRE_ESTRIBO = {3: 'Ø3/8" (#3)', 4: 'Ø1/2" (#4)'}
 
 # Diámetro de barra longitudinal (cm) por denominación
 DB_CM = {'Ø1/2"': 1.27, 'Ø5/8"': 1.59, 'Ø3/4"': 1.91, 'Ø7/8"': 2.22, 'Ø1"': 2.54}
@@ -192,21 +193,23 @@ def estribos_viga(Av_m2m: float, b_cm: float, h_cm: float,
     }
 
 
-def _caben_por_cara(lado_cm: float, db_cm: float, con_traslapo: bool = False) -> int:
+def _caben_por_cara(lado_cm: float, db_cm: float, con_traslapo: bool = False,
+                    estribo: int = 3) -> int:
     """Barras que caben en una cara de columna, contando las dos de esquina. C.7.6.3:
     separación libre ≥ 1.5·db y ≥ 4 cm; `con_traslapo`, con la otra barra al lado (C.7.6.4)."""
-    util = lado_cm - 2 * 4.0 - 2 * ESTRIBO_DE - db_cm       # entre ejes de las de esquina
+    util = lado_cm - 2 * 4.0 - 2 * ESTRIBOS[estribo][1] - db_cm     # entre ejes de las de esquina
     return int(util / (db_cm * (2 if con_traslapo else 1) + max(1.5 * db_cm, 4.0))) + 1
 
 
-def caben_en_columna(b_cm: float, h_cm: float, db_cm: float, con_traslapo: bool = False) -> int:
+def caben_en_columna(b_cm: float, h_cm: float, db_cm: float, con_traslapo: bool = False,
+                     estribo: int = 3) -> int:
     """Barras que caben en el perímetro de una columna, en una fila (C.7.6.3). Las 4 de
     esquina están en dos caras a la vez. `con_traslapo`: todas empalmadas al mismo nivel."""
-    return 2 * sum(_caben_por_cara(lado, db_cm, con_traslapo) for lado in (b_cm, h_cm)) - 4
+    return 2 * sum(_caben_por_cara(x, db_cm, con_traslapo, estribo) for x in (b_cm, h_cm)) - 4
 
 
 def ramas_columna(b_cm: float, h_cm: float, n_long: int | None = None,
-                  db_long_cm: float = 0.0) -> tuple[int, int]:
+                  db_long_cm: float = 0.0, estribo: int = 3) -> tuple[int, int]:
     """Ramas del estribo de columna en cada dirección, (n_x, n_y): las n_x corren
     paralelas a X y se reparten sobre h; las n_y, paralelas a Y, sobre b.
 
@@ -238,8 +241,8 @@ def ramas_columna(b_cm: float, h_cm: float, n_long: int | None = None,
             else:
                 n_y -= 1
         n = int(n_long)
-        if db_long_cm and n <= caben_en_columna(b_cm, h_cm, db_long_cm):
-            en_h, en_b = (_caben_por_cara(lado, db_long_cm) for lado in (h_cm, b_cm))
+        if db_long_cm and n <= caben_en_columna(b_cm, h_cm, db_long_cm, estribo=estribo):
+            en_h, en_b = (_caben_por_cara(x, db_long_cm, estribo=estribo) for x in (h_cm, b_cm))
         else:
             en_h = en_b = math.inf
 
@@ -260,10 +263,10 @@ def ramas_columna(b_cm: float, h_cm: float, n_long: int | None = None,
 def estribos_columna(Av_m2m: float, b_cm: float, h_cm: float,
                      db_long_cm: float, L_m: float, *, fc: float = 21.0,
                      fyt: float = 420.0, n_long: int | None = None,
-                     nivel: str = "DES", traslapo_m: float = 0.0) -> dict:
+                     nivel: str = "DES", traslapo_m: float = 0.0, estribo: int = 3) -> dict:
     """
-    Estribos Ø3/8" de columna según el `nivel` de disipación ("DES" o "DMO"). Sin él
-    rige DES, el más estricto. `fc` y `fyt` en MPa.
+    Estribos de columna según el `nivel` de disipación ("DES" o "DMO"). Sin él rige DES,
+    el más estricto. `fc` y `fyt` en MPa. `estribo`: 3 (Ø3/8") o 4 (Ø1/2").
       En ℓo, en los dos extremos, la menor de la que pida el cortante y:
         DES, ℓo = máx(ℓn/6, lado mayor, 45 cm) (C.21.6.4.1):
         · C.21.6.4.3: 6·db, un cuarto del lado menor y so = 10 + (35 − hx)/3 cm, entre
@@ -283,14 +286,15 @@ def estribos_columna(Av_m2m: float, b_cm: float, h_cm: float,
       alto (C.11.4.5.3).
     `n_long` = nº de barras longitudinales; con él y `db_long_cm` se ajustan las ramas
     (`ramas_columna`).
-    `cumple_confinamiento` es False si el Ø3/8" a 5 cm no da el Ash o si las ramas
+    `cumple_confinamiento` es False si el estribo a 5 cm no da el Ash o si las ramas
     quedan a más de 35 cm (C.21.6.4.2 y C.21.3.5.8). `cumple_cortante`, como en
     `estribos_viga`, con el lado menor de ancho: el Av no dice en qué dirección va. El
     de una columna DES sale del cortante de C.21.6.5, que acá no se revisa.
     """
     des = es_nivel_des(nivel)
     lado_min = min(b_cm, h_cm)
-    n_x, n_y = ramas_columna(b_cm, h_cm, n_long, db_long_cm)
+    area, de, kg_m = ESTRIBOS[estribo]
+    n_x, n_y = ramas_columna(b_cm, h_cm, n_long, db_long_cm, estribo)
     # bc: el núcleo entre bordes externos del estribo
     nucleo_b, nucleo_h = max(b_cm - 8.0, 1.0), max(h_cm - 8.0, 1.0)
 
@@ -299,7 +303,7 @@ def estribos_columna(Av_m2m: float, b_cm: float, h_cm: float,
     k_ag, k_min = (0.3, 0.09) if des else (0.2, 0.06)
     rho = max(k_ag * (Ag_Ach - 1.0), k_min) * fc / fyt
     # round: 10 cm justos salen 9.999… y `_floor_cm` los bajaría a 7.5
-    s_ash = round(ESTRIBO_AREA * min(n_y / nucleo_b, n_x / nucleo_h) / rho, 6)
+    s_ash = round(area * min(n_y / nucleo_b, n_x / nucleo_h) / rho, 6)
     sep_ramas = max(nucleo_b / (n_y - 1), nucleo_h / (n_x - 1))
     if des:
         so = min(15.0, max(10.0, 10.0 + (35.0 - sep_ramas) / 3.0))        # C.21-5
@@ -309,14 +313,14 @@ def estribos_columna(Av_m2m: float, b_cm: float, h_cm: float,
         # C.21.3.5.9: en vez de Ash, N.º 3 @ 10 cm con f'c ≤ 35 MPa y ramas a
         # ≤ mín(lado menor/2, 20 cm). El acero de 420 MPa también se escribe 414.
         alternativa = fc <= 35.0 and fyt >= 414.0 and sep_ramas <= min(lado_min / 2, 20.0)
-        s_conf = min(8 * db_long_cm, 16 * ESTRIBO_DE, lado_min / 3, 15.0,
+        s_conf = min(8 * db_long_cm, 16 * de, lado_min / 3, 15.0,
                      max(s_ash, 10.0) if alternativa else s_ash)
 
     # El Av que llega es uno solo y no dice en qué dirección: manda la peor.
     Av_cm2m = Av_m2m * 1e4
     s_cort = s_max_v = 999.0
     if Av_cm2m > 0.01:
-        s_cort = (min(n_x, n_y) * ESTRIBO_AREA) / Av_cm2m * 100
+        s_cort = (min(n_x, n_y) * area) / Av_cm2m * 100
         s_max_v = min(_s_max_cortante_cm(Av_m2m, b_cm, h_cm, fc, fyt),
                       _s_max_cortante_cm(Av_m2m, h_cm, b_cm, fc, fyt))
     s_zona  = _floor_cm(min(s_conf, s_cort, s_max_v))
@@ -341,14 +345,15 @@ def estribos_columna(Av_m2m: float, b_cm: float, h_cm: float,
     if s_tras < s_resto:
         rama_txt = f", @{s_tras:g} en el traslapo" + rama_txt
     return {
-        "texto": f'Ø3/8" (#3): @{s_zona:g} en lo={lo_cm} cm, resto @{s_resto:g} cm{rama_txt}',
+        "texto": f'{NOMBRE_ESTRIBO[estribo]}: @{s_zona:g} en lo={lo_cm} cm, resto @{s_resto:g} cm'
+                 f'{rama_txt}',
         "s_conf_cm": s_zona, "s_resto_cm": s_resto, "s_traslapo_cm": s_tras, "lo_cm": lo_cm,
         "s_primer_estribo_cm": s_zona / 2,
         "n_ramas_x": n_x, "n_ramas_y": n_y, "sep_ramas_cm": round(sep_ramas, 1),
         "s_ash_cm": round(s_ash, 2), "cumple_confinamiento": cumple_confinamiento,
         "s_req_cortante_cm": round(s_cort, 2),
         "cumple_cortante": cumple_cortante,
-        "kg": round(n_est * long_set * ESTRIBO_KG_M, 1),
+        "kg": round(n_est * long_set * kg_m, 1),
     }
 
 
@@ -509,6 +514,8 @@ def procesar_columnas(columnas: list[dict], fc: float = 21.0,
     acá no llega el Pu, se exigen siempre.
     Si las barras no entran en el perímetro (`caben_en_columna`) sale `cabe` en False
     y estado «error», aunque la cuantía no llegue al 4 %.
+    Los estribos son de Ø3/8" y, donde ese no alcanza ni cada 5 cm, de Ø1/2": sale en
+    `estribo` (3 o 4).
     El traslapo (`traslapo_m`, clase B con `fyt` como fy de las barras) tiene que entrar en
     la mitad central de la altura (C.21.6.3 y C.21.3.5.3): se prefieren las barras a las
     que les entra, más juntas si hace falta. Si ninguna da, sale `cabe_traslapo` en False y
@@ -535,10 +542,20 @@ def procesar_columnas(columnas: list[dict], fc: float = 21.0,
         n_min = 4 if (max(b, h) - 8) <= 35 else 8
         L = float(c.get("L", 3.0))
         se_traslapan = [x for x in DB_CM if _lap_m(x, fc, fyt) <= L / 2]
-        for caben in ({x: n_max for x in se_traslapan},
-                      {x: caben_en_columna(b, h, DB_CM[x], True) for x in se_traslapan}, None):
-            prop = proponer_barras(As_diseno, n_min=n_min, n_max=n_max, simetrica=True, caben=caben)
-            if prop["cabe"]:
+        for estribo in ESTRIBOS:
+            for caben in ({x: n_max for x in se_traslapan},
+                          {x: caben_en_columna(b, h, DB_CM[x], True, estribo) for x in se_traslapan},
+                          None):
+                prop = proponer_barras(As_diseno, n_min=n_min, n_max=n_max, simetrica=True,
+                                       caben=caben)
+                if prop["cabe"]:
+                    break
+            db = DB_CM.get(prop["barra"], 1.59)
+            traslapo = _lap_m(prop["barra"], fc, fyt)
+            est = estribos_columna(float(c.get("Av_m2m", 0)), b, h, db, L, fc=fc, fyt=fyt,
+                                   n_long=prop["n"], nivel=nivel, traslapo_m=traslapo,
+                                   estribo=estribo)
+            if est["cumple_cortante"] and est["cumple_confinamiento"]:
                 break
         cuantia = prop["As_prop_cm2"] / Ag
         estado = "ok"
@@ -548,18 +565,14 @@ def procesar_columnas(columnas: list[dict], fc: float = 21.0,
             estado = "error"
         elif As_req > As_min:
             estado = "warn" if cuantia > 0.03 else "ok"
-        db = DB_CM.get(prop["barra"], 1.59)
-        cabe = 0 < prop["n"] <= caben_en_columna(b, h, db)
-        traslapo = _lap_m(prop["barra"], fc, fyt)
+        cabe = 0 < prop["n"] <= caben_en_columna(b, h, db, estribo=estribo)
         cabe_traslapo = traslapo <= L / 2
         if estado == "ok" and not cabe_traslapo:
             estado = "warn"
-        est = estribos_columna(float(c.get("Av_m2m", 0)), b, h, db, L, fc=fc, fyt=fyt,
-                               n_long=prop["n"], nivel=nivel, traslapo_m=traslapo)
         cumple_lado, cumple_prop = _dimensiones_columna(b, h, nivel)
         if not (cabe and est["cumple_cortante"] and est["cumple_confinamiento"]
                 and cumple_lado and cumple_prop):
-            estado = "error"     # las barras no entran, el Ø3/8" a 5 cm no da o la forma no va
+            estado = "error"     # las barras no entran, el estribo a 5 cm no da o la forma no va
         out.append({
             **c,
             "Ag_cm2": round(Ag, 1),
@@ -572,6 +585,7 @@ def procesar_columnas(columnas: list[dict], fc: float = 21.0,
             "cabe": cabe,
             "estribos": est["texto"],
             "kg_estribos": est["kg"],
+            "estribo": estribo,
             "n_ramas_x": est["n_ramas_x"], "n_ramas_y": est["n_ramas_y"],
             "cumple_cortante": est["cumple_cortante"],
             "cumple_confinamiento": est["cumple_confinamiento"],
@@ -751,10 +765,12 @@ def resumen_acero(cols_proc: list[dict], vigas_proc: list[dict], fc: float = FC_
                 acum(sup_txt, n_bas, 2.0 * L / 3.0)                      # bastones (2 apoyos × L/3)
         acum(v.get("inf_propuesta", ""), _n_barras(v.get("inf_propuesta", "")), L, n_laps=1)
 
-    # Estribos Ø3/8" (ya calculados por elemento; no llevan traslapo)
-    kg_est = sum(float(e.get("kg_estribos", 0)) for e in cols_proc + vigas_proc)
-    if kg_est > 0:
-        kg_por_barra['Ø3/8" (#3) estribos'] = kg_est   # sin redondear → cuadra con el BIM al gramo
+    # Estribos (ya calculados por elemento; no llevan traslapo). Los de viga son todos Ø3/8"
+    for num, nombre in NOMBRE_ESTRIBO.items():
+        kg_est = sum(float(e.get("kg_estribos", 0)) for e in cols_proc + vigas_proc
+                     if e.get("estribo", 3) == num)
+        if kg_est > 0:
+            kg_por_barra[f"{nombre} estribos"] = kg_est   # sin redondear → cuadra con el BIM al gramo
 
     total = round(sum(kg_por_barra.values()), 1)
     lap = round(kg_lap, 1)
