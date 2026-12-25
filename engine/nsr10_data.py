@@ -294,11 +294,11 @@ IRREG_PLANTA = [
      None),  # Solo planos
 ]
 
-# ── Método período aproximado NSR-10 A.4.2.1 ─────────────────────────────────
-# Ta = Ct × hn^x
+# ── Período aproximado — A.4.2.2, ecuación A.4.2-3: Ta = Ct · hn^α ───────────
 COEF_PERIODO = {
     "Pórtico de concreto":  (0.047, 0.9),
     "Pórtico de acero":     (0.072, 0.8),
+    "Pórtico arriostrado de acero (diagonales excéntricas)": (0.073, 0.75),
     # Tabla A.4.2-1: los sistemas basados en MUROS (concreto o mampostería)
     # usan Ct=0.049, α=0.75. (Antes duplicaba la fila de pórtico 0.047/0.9 →
     # Ta inflado ~44% → Cs en la rama descendente → V del FHE hasta 35-45%
@@ -308,17 +308,40 @@ COEF_PERIODO = {
 }
 
 
-def coef_periodo(sistema: str) -> tuple[float, float]:
+def fila_periodo(sistema: str | None) -> tuple[float, float] | None:
     """(Ct, α) de la Tabla A.4.2-1 según el NOMBRE del sistema estructural de
-    la suite ('Muro de concreto — DES', 'Pórtico de concreto — DMO', dual...).
-    Los sistemas de MUROS (muro/mampostería/dual con muros) van con 0.049/0.75;
-    pórticos de concreto 0.047/0.9; acero 0.072/0.8."""
-    s = (sistema or "").lower()
-    if "acero" in s and "pórtico" in s:
-        return COEF_PERIODO["Pórtico de acero"]
-    if "muro" in s or "mamposter" in s or "dual" in s or "combinado" in s:
+    la suite ('Muro de concreto — DES', 'Pórtico de concreto — DMO', dual...), o
+    None si el nombre no dice cuál es ('Otro').
+
+    Los muros se miran primero: en un dual con pórtico de acero la rigidez la
+    ponen los muros, y leer antes «pórtico de acero» alargaba el período un 74 %
+    en un edificio de 30 m.
+
+    criterio: las diagonales concéntricas no tienen fila propia; van con «todos
+    los otros sistemas» (0.049/0.75), que es la de menor período."""
+    s = (sistema or "").lower().replace("ó", "o").replace("é", "e")
+    if any(p in s for p in ("muro", "mamposter", "dual", "combinado")):
         return COEF_PERIODO["Muros de concreto"]
-    return COEF_PERIODO["Pórtico de concreto"]
+    acero = "acero" in s
+    if "diagonal" in s or "arriostrad" in s:
+        return COEF_PERIODO["Pórtico arriostrado de acero (diagonales excéntricas)"
+                            if acero and "excentric" in s else "Muros de concreto"]
+    if "portico" in s:
+        return COEF_PERIODO["Pórtico de acero" if acero else "Pórtico de concreto"]
+    return None
+
+
+def coef_periodo(sistema: str) -> tuple[float, float]:
+    """Lo mismo que `fila_periodo`, suponiendo pórtico de concreto cuando el
+    nombre no dice nada."""
+    return fila_periodo(sistema) or COEF_PERIODO["Pórtico de concreto"]
+
+
+def cu_periodo(Av: float, Fv: float) -> float:
+    """Cu de la ecuación A.4.2-2: `1.75 − 1.2·Av·Fv`, «pero Cu no debe ser menor
+    de 1.2». El período calculado no puede pasar de Cu·Ta (A.4.2.1, con el texto
+    del Decreto 092 de 2011)."""
+    return max(1.75 - 1.2 * Av * Fv, 1.2)
 
 
 # ── Zona de amenaza sísmica y disipación mínima (A.2.3 + A.3.1.1) ────────────

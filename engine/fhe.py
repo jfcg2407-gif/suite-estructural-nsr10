@@ -1,10 +1,14 @@
 """
 Motor de cálculo FHE — NSR-10 Capítulo A.4.
 """
-import numpy as np
+import math
 from dataclasses import dataclass, field
 from typing import Optional
-from engine.nsr10_data import FA_AA, FA_TABLE, FV_AV, FV_TABLE
+
+import numpy as np
+
+from engine.nsr10_data import (FA_AA, FA_TABLE, FV_AV, FV_TABLE, coef_periodo,
+                               cu_periodo, fila_periodo, zona_amenaza)
 
 
 @dataclass
@@ -22,14 +26,15 @@ class FHEResultado:
     SMS: float; SM1: float
     T0: float; Ts: float; TL: float
 
-    # Coeficiente sísmico
+    # Coeficiente sísmico. `T` es el período con el que se calculó: el que entró
+    # (`T_dado`) o el tope `T_max` = Cu·Ta si se pasaba.
     T: float
     I: float; R: float
     Cs: float; Cs_min: float; Cs_max: float
     Cs_gov: float
-    # Coeficiente ELÁSTICO = meseta del espectro = 2.5·Aa·Fa·I (SIN R). Estilo Jorge:
-    # el User Coefficient en ETABS usa este valor; la reducción por R va en el
-    # factor de las combinaciones (1/R). Así el caso es elástico → derivas directas.
+    # Coeficiente ELÁSTICO = Sa(T)·I, SIN R. Estilo Jorge: el User Coefficient en
+    # ETABS usa este valor; la reducción por R va en el factor de las combinaciones
+    # (1/R). Así el caso es elástico → derivas directas.
     C_elastico: float
 
     # Peso y cortante base
@@ -37,8 +42,16 @@ class FHEResultado:
     V: float
 
     # Distribución por piso
-    pisos: list     # lista de dicts con Fi, Vi_acum, etc.
+    pisos: list     # un dict por piso, en el orden en que se dieron
     k: float
+
+    # Tope del período (A.4.2.1). Ta, Cu y T_max son None si no se dio un sistema
+    # que esté en la Tabla A.4.2-1; en `avisos` va lo que hay que mirar.
+    T_dado: Optional[float] = None
+    Ta: Optional[float] = None
+    Cu: Optional[float] = None
+    T_max: Optional[float] = None
+    avisos: list = field(default_factory=list)
 
 
 def _interpolar(tabla: dict, ref_vals: list, suelo: str, val: float) -> float:
@@ -83,25 +96,106 @@ def interpolar_detalle(tabla: dict, ref_vals: list, suelo: str, val: float) -> d
             "y0": row[-1], "y1": None}
 
 
+def _exigir(ok: bool, mensaje: str) -> None:
+    if not ok:
+        raise ValueError(mensaje)
+
+
+def _positivo(v) -> bool:
+    return v is not None and math.isfinite(v) and v > 0
+
+
+def _revisar_datos(Aa, Av, suelo, I, R, T, pisos, Fa_manual, Fv_manual) -> None:
+    """Un dato imposible se rechaza diciendo cuál es. Antes salía una división
+    por cero, o un cortante de cero que parecía un resultado."""
+    _exigir(_positivo(Aa) and _positivo(Av),
+            "Aa y Av tienen que ser mayores que cero (Tabla A.2.3-2 y Apéndice A-4).")
+    _exigir(_positivo(I) and I >= 1.0, "I no baja de 1.00 (Tabla A.2.5-1).")
+    _exigir(_positivo(R), "R tiene que ser mayor que cero (Tablas A.3-1 a A.3-4).")
+    _exigir(_positivo(T), "T tiene que ser mayor que cero.")
+    for nombre, valor in (("Fa", Fa_manual), ("Fv", Fv_manual)):
+        _exigir(valor is None or _positivo(valor), f"{nombre} tiene que ser mayor que cero.")
+    _exigir(suelo in FA_TABLE or suelo == "F",
+            f"Perfil de suelo «{suelo}»: tiene que ser A, B, C, D, E o F (A.2.4).")
+    _exigir(suelo != "F" or None not in (Fa_manual, Fv_manual),
+            "El suelo tipo F no tiene Fa ni Fv en las Tablas A.2.4-3 y A.2.4-4: hacen "
+            "falta los que defina el ingeniero geotecnista (A.2.10.1.1 y A.2.10.1.4), "
+            "en `Fa_manual` y `Fv_manual`.")
+    for p in pisos:
+        _exigir(math.isfinite(p.peso) and p.peso >= 0, f"El peso de {p.nombre} es negativo.")
+        _exigir(math.isfinite(p.altura_acum) and p.altura_acum >= 0,
+                f"{p.nombre} está por debajo de la base: la altura se mide desde ahí.")
+    _exigir(any(p.peso * p.altura_acum > 0 for p in pisos),
+            "Hace falta al menos un piso con peso y con altura (medida desde la base).")
+
+
+def _sa(T: float, SMS: float, SM1: float, Ts: float, TL: Optional[float]) -> float:
+    """Sa/I del espectro de A.2.6 desde la meseta en adelante. Sin TL no se baja
+    por la rama de 1/T², que es la que puede quedar por debajo de la norma."""
+    if T <= Ts:
+        return SMS                            # meseta 2.5·Aa·Fa          (A.2.6-3)
+    if TL is None or T <= TL:
+        return 1.2 * SM1 / T                  # 1.2·Av·Fv/T               (A.2.6-1)
+    return 1.2 * SM1 * TL / T**2              # 1.2·Av·Fv·TL/T²           (A.2.6-5)
+
+
+def fhe_permitida(Aa: float, Av: float, I: float, suelo: str, T: float, TC: float,
+                  niveles: int, altura: float, irregular: bool = False) -> dict:
+    """¿Se puede usar la fuerza horizontal equivalente? (A.3.4.2.1)
+
+    Devuelve {permitida, literal, motivo}. Se permite (a) en amenaza baja; (b) en
+    amenaza intermedia para el grupo de uso I; (c) si es regular, hasta 20 niveles
+    y 60 m, salvo en suelo D, E o F con T > 2·TC; (d) si es irregular, hasta 6
+    niveles y 18 m. No mira el (e), una estructura flexible sobre otra rígida. Si
+    no se permite va análisis dinámico (A.3.4.2.2)."""
+    def dice(literal, motivo):
+        return {"permitida": literal is not None, "literal": literal, "motivo": motivo}
+
+    zona = zona_amenaza(Aa, Av)
+    if zona == "baja":
+        return dice("a", "zona de amenaza sísmica baja")
+    if zona == "intermedia" and I <= 1.0:
+        return dice("b", "grupo de uso I en amenaza sísmica intermedia")
+    n_max, h_max = (6, 18.0) if irregular else (20, 60.0)
+    tipo = "irregular" if irregular else "regular"
+    if niveles > n_max or altura > h_max + 1e-6:
+        return dice(None, f"{niveles} niveles y {altura:.1f} m, y un edificio {tipo} "
+                          f"llega hasta {n_max} niveles y {h_max:.0f} m")
+    if not irregular and suelo in ("D", "E", "F") and T > 2.0 * TC + 1e-9:
+        return dice(None, f"suelo {suelo} con T = {T:.2f} s, más de 2·TC = {2.0 * TC:.2f} s")
+    return dice("d" if irregular else "c",
+                f"{tipo} de {niveles} niveles y {altura:.1f} m")
+
+
 def calcular_fhe(
     Aa: float,
     Av: float,
-    suelo: str,           # "A"-"E"
+    suelo: str,           # "A"-"F"
     I: float,
     R: float,
     T: float,             # período fundamental (s)
-    pisos: list,          # lista de StoreyInput
+    pisos: list,          # lista de StoreyInput, en cualquier orden
     TL: Optional[float] = None,   # si None → 2.4·Fv (NSR-10 A.2.6.1.2)
     Fa_manual: Optional[float] = None,
     Fv_manual: Optional[float] = None,
+    sistema: Optional[str] = None,
 ) -> FHEResultado:
+    """Fuerza horizontal equivalente (Capítulo A.4).
+
+    `sistema` es el nombre del sistema estructural (sirven los de
+    `nsr10_data.SISTEMAS`). Con él sale Ta, y el período se recorta a Cu·Ta como
+    manda A.4.2.1: un modelo muy flexible da un T largo que baja el cortante de
+    base hasta la mitad o menos. Sin él no hay con qué revisarlo; si T cae en la
+    rama que baja, el resultado lo avisa.
+
+    `avisos` también dice cuando el método no se permite ni para un edificio
+    regular (`fhe_permitida`). No están acá la torsión accidental (A.3.6.7.1), las
+    irregularidades ni el límite de altura del sistema: R entra ya reducido."""
+    _revisar_datos(Aa, Av, suelo, I, R, T, pisos, Fa_manual, Fv_manual)
 
     # ── Coeficientes de sitio ─────────────────────────────────────────────────
-    if suelo == "F":
-        raise ValueError("Suelo tipo F requiere evaluación específica (NSR-10 A.2.4).")
-
-    Fa = Fa_manual if Fa_manual else _interpolar(FA_TABLE, FA_AA, suelo, Aa)
-    Fv = Fv_manual if Fv_manual else _interpolar(FV_TABLE, FV_AV, suelo, Av)
+    Fa = Fa_manual if Fa_manual is not None else _interpolar(FA_TABLE, FA_AA, suelo, Aa)
+    Fv = Fv_manual if Fv_manual is not None else _interpolar(FV_TABLE, FV_AV, suelo, Av)
 
     # ── Espectro NSR-10 A.2.6 (fórmulas EXACTAS del Título A) ────────────────
     #   Meseta:      Sa = 2.5·Aa·Fa·I              (T0 ≤ T ≤ TC)
@@ -114,14 +208,32 @@ def calcular_fhe(
     Ts   = 0.48 * SM1 / (Aa * Fa)  # TC de la norma (nombre Ts por compat.)
     if TL is None:
         TL = 2.4 * Fv              # A.2.6.1.2
+    _exigir(_positivo(TL) and TL >= Ts, f"TL no puede ser menor que TC = {Ts:.3f} s.")
 
-    # ── Coeficiente sísmico Cs = Sa·I/R (A.4.2.2 con A.2.6) ─────────────────
-    if T <= Ts:
-        Cs = SMS * I / R
-    elif T <= TL:
-        Cs = 1.2 * SM1 * I / (R * T)
-    else:
-        Cs = 1.2 * SM1 * TL * I / (R * T**2)
+    # ── Período: no puede pasar de Cu·Ta (A.4.2.1) ───────────────────────────
+    avisos = []
+    T_dado, Ta, Cu, T_max = T, None, None, None
+    hn = max(p.altura_acum for p in pisos)
+    if fila_periodo(sistema):
+        Ta, Cu = periodo_aproximado(sistema, hn), cu_periodo(Av, Fv)
+        T_max = Cu * Ta
+        if T > T_max:
+            avisos.append(f"T = {T:.3f} s pasa del tope Cu·Ta = {Cu:.3f}·{Ta:.3f} = "
+                          f"{T_max:.3f} s (A.4.2.1): se calculó con {T_max:.3f} s.")
+            T = T_max
+    elif T > Ts:
+        avisos.append("El tope del período, T ≤ Cu·Ta (A.4.2.1), no se revisó: falta un "
+                      "`sistema` que esté en la Tabla A.4.2-1. Si T lo pasa, el cortante "
+                      "de base queda corto.")
+    permiso = fhe_permitida(Aa, Av, I, suelo, T_dado, Ts, altura=hn,
+                            niveles=len({round(p.altura_acum, 3) for p in pisos
+                                         if p.altura_acum > 0}))
+    if not permiso["permitida"]:
+        avisos.append("La fuerza horizontal equivalente no se permite (A.3.4.2.1): "
+                      f"{permiso['motivo']}. Va análisis dinámico.")
+
+    # ── Coeficiente sísmico Cs = Sa·I/R (A.4.3.1 con A.2.6) ──────────────────
+    Cs = _sa(T, SMS, SM1, Ts, TL) * I / R
 
     # NSR-10 no define un Cs mínimo tipo ASCE (0.044·SMS); el espectro A.2.6
     # gobierna directamente. Se mantiene el campo en 0 por compatibilidad.
@@ -129,39 +241,30 @@ def calcular_fhe(
     Cs_max = SMS * I / R           # tope físico (meseta reducida)
     Cs_gov = min(Cs, Cs_max)
 
-    # Coeficiente elástico = meseta del espectro = 2.5·Aa·Fa·I (sin R).
-    C_elastico = SMS * I
+    # Coeficiente elástico: el espectro en el período del edificio, sin R.
+    C_elastico = Cs_gov * R
 
     # ── Peso sísmico total ────────────────────────────────────────────────────
     W = sum(p.peso for p in pisos)
     V = Cs_gov * W
 
     # ── Exponente k (NSR-10 A.4.3.2) ─────────────────────────────────────────
-    if T <= 0.5:
-        k = 1.0
-    elif T >= 2.5:
-        k = 2.0
-    else:
-        k = 1.0 + (T - 0.5) / 2.0   # interpolación lineal
+    k = min(max(0.75 + 0.5 * T, 1.0), 2.0)
 
     # ── Distribución de fuerzas por piso (NSR-10 A.4.3.2) ────────────────────
-    denominador = sum(p.peso * (p.altura_acum ** k) for p in pisos)
-
-    resultados_pisos = []
-    V_acum = 0.0
-    for p in reversed(pisos):   # Story3 → Story1
-        wh_k = p.peso * (p.altura_acum ** k)
-        Fx   = V * wh_k / denominador
-        V_acum += Fx
-        resultados_pisos.append({
-            "piso":       p.nombre,
-            "h_acum":     p.altura_acum,
-            "Wi":         p.peso,
-            "Wi_hi_k":    wh_k,
-            "Fx":         Fx,
-            "Vi":         V_acum,
-        })
-    resultados_pisos.reverse()   # orden Story1 → Story3
+    # El cortante de un piso suma las fuerzas de ese nivel para arriba, mirando
+    # la altura y no el lugar en la lista.
+    wh = [p.peso * p.altura_acum ** k for p in pisos]
+    Fx = [V * x / sum(wh) for x in wh]
+    resultados_pisos = [{
+        "piso":       p.nombre,
+        "h_acum":     p.altura_acum,
+        "Wi":         p.peso,
+        "Wi_hi_k":    x,
+        "Fx":         F,
+        "Vi":         sum(f for f, q in zip(Fx, pisos)
+                          if q.altura_acum >= p.altura_acum - 1e-6),
+    } for p, x, F in zip(pisos, wh, Fx)]
 
     return FHEResultado(
         Aa=Aa, Av=Av, Fa=Fa, Fv=Fv,
@@ -172,34 +275,26 @@ def calcular_fhe(
         W=W, V=V,
         pisos=resultados_pisos,
         k=k,
+        T_dado=T_dado, Ta=Ta, Cu=Cu, T_max=T_max, avisos=avisos,
     )
 
 
 def espectro_nsr10(SMS: float, SM1: float, T0: float, Ts: float,
-                   TL: Optional[float] = None, n_pts: int = 300):
+                   TL: Optional[float] = None, n_pts: int = 300, I: float = 1.0):
     """Devuelve (T[], Sa[]) del espectro de diseño NSR-10 A.2.6 (exacto).
-    Si TL es None, se calcula como 2.4·Fv = 2.4·SM1/Av (A.2.6.1.2).
+
+    `I` es el coeficiente de importancia, que va en todas las ramas; `SMS` y `SM1`
+    entran sin él, como los da `calcular_fhe`. Pasale el `TL` del resultado: sin
+    TL la curva sigue en 1/T, que nunca queda por debajo de la norma. La rampa de
+    T < T0 es solo para los modos distintos del fundamental (A.2.6.1.3).
     """
-    if TL is None:
-        # Si no se proporciona, calcular TL de forma coherente
-        # Nota: sin Av, usamos un valor conservador = 2.4 s
-        TL = 2.4
-    T_arr = np.linspace(0.0, max(min(4.0, TL * 1.2), Ts * 2.5), n_pts)
-    Sa    = np.zeros(n_pts)
-    for i, t in enumerate(T_arr):
-        if t < T0:
-            Sa[i] = SMS * (0.4 + 0.6 * t / T0)   # rampa inicial
-        elif t <= Ts:
-            Sa[i] = SMS                           # meseta 2.5·Aa·Fa
-        elif t <= TL:
-            Sa[i] = 1.2 * SM1 / t                 # 1.2·Av·Fv/T
-        else:
-            Sa[i] = 1.2 * SM1 * TL / t**2         # 1.2·Av·Fv·TL/T²
-    return T_arr, Sa
+    T_arr = np.linspace(0.0, max(4.0 if TL is None else min(4.0, TL * 1.2), Ts * 2.5), n_pts)
+    Sa = [SMS * (0.4 + 0.6 * t / T0) if t < T0 else _sa(t, SMS, SM1, Ts, TL) for t in T_arr]
+    return T_arr, np.array(Sa) * I
 
 
 def periodo_aproximado(sistema: str, hn: float) -> float:
-    """Período aproximado NSR-10 A.4.2.1: Ta = Ct · hn^α (Tabla A.4.2-1).
+    """Período aproximado NSR-10 A.4.2.2: Ta = Ct · hn^α (Tabla A.4.2-1).
 
     El (Ct, α) lo resuelve `nsr10_data.coef_periodo`, que es la ÚNICA fuente.
     Esto ANTES buscaba la clave de COEF_PERIODO como subcadena del nombre del
@@ -222,6 +317,5 @@ def periodo_aproximado(sistema: str, hn: float) -> float:
     `flexion.as_flexion` — lo que no se admite es una segunda implementación,
     no una segunda firma.
     """
-    from engine.nsr10_data import coef_periodo
     Ct, alfa = coef_periodo(sistema)
     return Ct * (hn ** alfa)
