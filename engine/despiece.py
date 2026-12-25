@@ -229,7 +229,8 @@ def estribos_columna(Av_m2m: float, b_cm: float, h_cm: float,
           o @10 cm si aplica la alternativa de C.21.3.5.9;
         · la que pida el cortante.
       Primer estribo a ≤ so/2 de la cara (C.21.3.5.10).
-      Fuera de ℓo: el doble de la usada en ℓo (C.21.3.5.11), y la del cortante.
+      Fuera de ℓo: el doble de la usada en ℓo (C.21.3.5.11), y la del cortante. Si
+      la columna mide menos de 2ℓo, las dos zonas se juntan a media altura.
       Donde el análisis pide Av, s ≤ d/2 (C.11.4.5.1) o d/4 si el cortante es
       alto (C.11.4.5.3).
     `n_long` = nº de barras longitudinales; con él y `db_long_cm` se ajustan las ramas
@@ -269,8 +270,9 @@ def estribos_columna(Av_m2m: float, b_cm: float, h_cm: float,
     cumple_cortante = max(s_zona, s_resto) <= min(s_cort, s_max_v) + 1e-9
     cumple_confinamiento = s_zona <= s_conf + 1e-9 and sep_ramas <= 35.0
     lo = max(b_cm, h_cm, L_m * 100 / 6, 50.0) / 100      # m
-    n_est = (2 * lo / (s_zona / 100)
-             + max(L_m - 2 * lo, 0) / (s_resto / 100)) + 2
+    Lconf = min(lo, L_m / 2)                             # m por extremo, sin montarse
+    n_est = (2 * Lconf / (s_zona / 100)
+             + (L_m - 2 * Lconf) / (s_resto / 100)) + 2
     long_estribo = 2 * (nucleo_b + nucleo_h) / 100 + 0.15
     long_set = (long_estribo + (n_x - 2) * (nucleo_b / 100 + 0.15)
                 + (n_y - 2) * (nucleo_h / 100 + 0.15))         # estribo + ganchos suplem.

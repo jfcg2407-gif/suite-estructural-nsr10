@@ -453,6 +453,23 @@ class TestEstribosColumna(unittest.TestCase):
         # juegos de estribo 1.43 m + 2 ganchos de 0.47 m, a 0.557 kg/m.
         self.assertAlmostEqual(self._r()["kg"], 22 * (1.43 + 0.94) * 0.557, places=1)
 
+    def test_en_una_columna_corta_las_zonas_de_lo_llegan_a_media_altura(self):
+        """C60x60 de 1 m: dos zonas de ℓo = 60 cm no entran y va @10 en toda la altura,
+        100/10 + 2 = 12 juegos de 2.23 + 2·0.67 = 3.57 m. Sumando ℓo por extremo salían
+        14. El ℓo que se informa no cambia."""
+        r = self._r(b=60.0, h=60.0, L=1.0)
+        self.assertEqual((r["s_conf_cm"], r["lo_cm"]), (10.0, 60))
+        self.assertAlmostEqual(r["kg"], 12 * 3.57 * 0.557, places=1)
+
+    def test_el_peso_crece_con_la_altura_tambien_por_debajo_de_2lo(self):
+        """C60x60, 2ℓo = 1.2 m: hasta ahí, 20 cm más de altura son 2 juegos a @10,
+        4.0 kg; después, uno a @20."""
+        alturas = (0.6, 0.8, 1.0, 1.2, 1.4, 1.6)
+        kg = [self._r(b=60.0, h=60.0, L=L)["kg"] for L in alturas]
+        for i, esperado in enumerate((4.0, 4.0, 4.0, 2.0, 2.0)):
+            self.assertAlmostEqual(kg[i + 1] - kg[i], esperado, delta=0.11,
+                                   msg=alturas[i])
+
 
 class TestRamasColumna(unittest.TestCase):
     """Una rama cada ≤ 30 cm de cara útil, ninguna sin barra que enlazar y nunca
