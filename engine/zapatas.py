@@ -313,11 +313,6 @@ def _peralte(h_min: float, h_max: float, con) -> tuple[float, dict]:
     return h, chk
 
 
-def _pasa_uni(q: float, b: float, lv: float, d: float, fc: float) -> bool:
-    """¿Pasa el cortante en una dirección, a d [cm] de la columna? Presión q y voladizo lv."""
-    return q * b * max(lv - d / 100, 0) <= PHI_CORTE * _vc_uni(b * 100, d, fc)
-
-
 def presion_biaxial(P: float, Mx: float, My: float, Bx: float, By: float) -> dict:
     """Presión del suelo bajo zapata rectangular Bx×By con axial P (Tn) y
     momentos de servicio Mx, My (Tn·m). Fórmula de flexión biaxial:
@@ -417,6 +412,26 @@ def _empuja(plano, x0: float, x1: float, y0: float, y1: float, n: int = 60
     return float(f.sum()), float((f * x).sum()), float((f * y).sum())
 
 
+def _voladizo(P: float, plano, lados: tuple[float, float], eje: int, cara: float,
+              d: float = 0.0) -> tuple[float, float]:
+    """(Mu, Vu) [Tn·m, Tn] de lo que vuela más allá de la cara de la columna, del lado que más
+    carga: el momento en esa cara con todo el suelo que queda afuera (C.15.4.1, C.15.4.2) y el
+    cortante a `d` [cm] de ella (C.11.11.1.1). `lados` = (Bx, By) de la zapata, `eje` = 0 si vuela
+    en X y 1 en Y, y `cara` = a qué distancia del centro de la zapata está la cara. Si vuelca
+    (sin `plano`) va toda la carga en la punta, que es a lo que tiende."""
+    punta = lados[eje] / 2
+    if plano is None:
+        return P * max(punta - cara, 0.0), P
+
+    def desde(x: float) -> tuple[float, float]:           # (fuerza, momento respecto al centro)
+        zona = [(-lado / 2, lado / 2) for lado in lados]
+        zona[eje] = (x, punta)
+        F, *M = _empuja(plano, *zona[0], *zona[1])
+        return F, M[eje]
+    F, M = desde(cara)
+    return M - F * cara, desde(cara + d / 100)[0]
+
+
 def presion_biaxial_efectiva(P: float, Mx: float, My: float,
                              Bx: float, By: float, n: int = 20) -> dict:
     """σmax REAL bajo zapata Bx×By con P, Mx, My (Tn, Tn·m), permitiendo
@@ -442,6 +457,11 @@ def presion_biaxial_efectiva(P: float, Mx: float, My: float,
 # ══════════════════════════════════════════════════════════════════════════════
 # ZAPATA AISLADA
 # ══════════════════════════════════════════════════════════════════════════════
+
+def _bajo_columna(suelo, b1: float, b2: float) -> float:
+    """Lo que empuja el suelo [Tn] dentro de la sección crítica b1×b2 de una columna centrada."""
+    return _empuja(suelo, -b1 / 2, b1 / 2, -b2 / 2, b2 / 2)[0]
+
 
 def _vp_con_momento(Vp: float, Mx: float, My: float, t1: float, t2: float, d: float) -> float:
     """Punzonamiento [Tn] de una columna interior de t1×t2 [m] que además le pasa momento a la
@@ -519,15 +539,17 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
             ok, chk = _acepta(Bx, By)
         pb = presion_biaxial(P, Mx, My, Bx, By)
     Az_prov = Bx * By
-    # presión de diseño del cuerpo: si hay despegue, el PICO real (contacto parcial)
-    # gobierna el peralte y el acero → queda del lado seguro aunque la zapata sea menor
+    # la presión de servicio que se informa: si hay despegue, el PICO real (contacto parcial)
     pe_fin = (presion_biaxial_efectiva(P, Mx, My, Bx, By)
               if (permite_despegue and (Mx or My)) else None)
     smax_dis = pe_fin["smax"] if pe_fin else pb["smax"]
     contacto = pe_fin["contacto"] if pe_fin else (1.0 if pb["sin_despegue"] else 0.0)
-    wnu = Pu / Az_prov                          # Tn/m² (uniforme equivalente)
-    k_mom = (smax_dis / (P / Az_prov)) if (Mx or My) and P > 0 else 1.0
-    wnu *= k_mom                                # el momento amplifica la presión
+    wnu = Pu / Az_prov                          # Tn/m² (la media)
+    # el momento último guarda la proporción de la carga
+    f_u = Pu / P if P > 0 else 0.0
+    suelo = _plano_presion(Pu, Mx * f_u, My * f_u, Bx, By)
+    punta = (f" · la última va de {wnu:.1f} de media a "
+             f"{suelo[0] + suelo[1] * Bx / 2 + suelo[2] * By / 2:.1f} Tn/m² en la punta" if suelo else "")
     rect = abs(Bx - By) > 0.001
     mem.append(f"Az = P/σn = {Az:.3f} m² → {Bx:.2f}×{By:.2f}"
                f"{' (rectangular)' if rect else ''} (Az = {Az_prov:.2f} m²) · "
@@ -537,26 +559,20 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
             f"Sismo (NSR-10 H): σadm×{factor_sismo:g} = {sn_chk:.1f} · σmax = "
             f"{smax_dis:.1f} {'≤' if smax_dis <= sn_chk else '> ⚠'} · contacto "
             f"{contacto*100:.0f}% {'≥' if contacto >= contacto_min else '< ⚠'} "
-            f"{contacto_min*100:.0f}% (despegue parcial admitido) · Wnu ×{k_mom:.2f}")
+            f"{contacto_min*100:.0f}% (despegue parcial admitido){punta}")
     elif Mx or My:
         mem.append(
             f"Biaxial: ex = {pb['ex']:.3f} / ey = {pb['ey']:.3f} m → σmax = "
             f"{pb['smax']:.1f} {'≤' if pb['smax'] <= sn else '> ⚠'} σn {sn:.1f} · "
             f"σmin = {pb['smin']:.1f} Tn/m² "
-            f"({'sin despegue ✓' if pb['sin_despegue'] else '⚠ DESPEGUE: agranda'})"
-            f" · Wnu ×{k_mom:.2f} por momento")
+            f"({'sin despegue ✓' if pb['sin_despegue'] else '⚠ DESPEGUE: agranda'}){punta}")
     cumple_presion = _acepta(Bx, By)[0]
     if not cumple_presion:
         mem.append(f"⚠ {_NO_PRESION}")
 
     lv_x = (Bx - t1) / 2                         # volado en X (franja de ancho By)
     lv_y = (By - t2) / 2                         # volado en Y (franja de ancho Bx)
-    Mu_x = wnu * By * lv_x ** 2 / 2
-    Mu_y = wnu * Bx * lv_y ** 2 / 2
-    # Punzonamiento: descuenta lo que sube debajo de la columna, con la presión media y solo si
-    # la zapata apoya entera. El momento último guarda la proporción de la carga
-    q_media = Pu / Az_prov if contacto == 1 else 0.0
-    f_u = Pu / P if P > 0 else 0.0
+    Mu_x, Mu_y = (_voladizo(Pu, suelo, (Bx, By), eje, t / 2)[0] for eje, t in enumerate((t1, t2)))
 
     # En la dirección corta, 2/(β + 1) del acero va en una franja del ancho del lado corto
     # (C.15.4.4.2). Como se reparte parejo, en todo el largo queda β veces eso
@@ -567,13 +583,16 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
     def _con(h_v: float) -> dict:
         x, y = _parrilla((Mu_x, By, lv_x, veces_x), (Mu_y, Bx, lv_y, veces_y), h_v, fc, fy)
         d = (x["d"] + y["d"]) / 200                  # m: el punzonamiento corta las dos capas
-        Vup = _vp_con_momento(Pu - q_media * (t1 + d) * (t2 + d), Mx * f_u, My * f_u, t1, t2,
-                              d * 100)
+        # el punzonamiento, sin lo que sube debajo de la columna
+        Vup = _vp_con_momento(Pu - _bajo_columna(suelo, t1 + d, t2 + d), Mx * f_u, My * f_u,
+                              t1, t2, d * 100)
         phiVcp = PHI_CORTE * flexion.vc_punzonamiento(200 * (t1 + t2 + 2 * d), d * 100, fc,
                                                       t1 * 100, t2 * 100)
+        a_d = all(_voladizo(Pu, suelo, (Bx, By), eje, t / 2, capa["d"])[1]
+                  <= PHI_CORTE * _vc_uni(ancho * 100, capa["d"], fc)
+                  for eje, t, ancho, capa in ((0, t1, By, x), (1, t2, Bx, y)))
         return {"x": x, "y": y, "Vup": Vup, "phiVcp": phiVcp, **_entra(union, h_v, x, y),
-                "corte": (Vup <= phiVcp and _pasa_uni(wnu, By, lv_x, x["d"], fc)
-                          and _pasa_uni(wnu, Bx, lv_y, y["d"], fc)),
+                "corte": Vup <= phiVcp and a_d,
                 "flexion": x["permitida"] and y["permitida"]}
 
     h, chk = _peralte(H_MIN_AISLADA, H_MAX_AISLADA, _con)
@@ -597,11 +616,11 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
     prop_x, prop_y = chk["x"], chk["y"]
     As_x, As_y = prop_x["As"], prop_y["As"]
     if rect or prop_x["texto"] != prop_y["texto"]:
-        mem.append(f"Acero: dir X (volado {lv_x:.2f} m) {prop_x['texto']} · "
-                   f"dir Y (volado {lv_y:.2f} m) {prop_y['texto']} · contra el suelo las de "
+        mem.append(f"Acero: dir X (volado {lv_x:.2f} m, Mu = {Mu_x:.1f} Tn·m) {prop_x['texto']} · "
+                   f"dir Y (volado {lv_y:.2f} m, Mu = {Mu_y:.1f} Tn·m) {prop_y['texto']} · contra el suelo las de "
                    f"{'X' if lv_x >= lv_y else 'Y'}")
     else:
-        mem.append(f"Volado lv = {lv_x:.2f} m → As = {As_x:.1f} → "
+        mem.append(f"Volado lv = {lv_x:.2f} m → Mu = {max(Mu_x, Mu_y):.1f} Tn·m → As = {As_x:.1f} → "
                    f"{prop_x['texto']} (ambos sentidos)")
     mem.append(_dice_anclaje(("X ", prop_x), ("Y ", prop_y))
                if prop_x["anclaje"]["forma"] != prop_y["anclaje"]["forma"]
@@ -822,28 +841,29 @@ def _zapata_interior(nombre: str, PD2: float, PL2: float, combo: tuple, H_D: flo
             _g2 += 1
     pe2 = (presion_biaxial_efectiva(P2ef, M2x, M2y, B2, B2)
            if (permite_despegue and (M2x or M2y) and P2ef > 0) else None)
-    smax2 = pe2["smax"] if pe2 else pb2["smax"]
     sin_despegue = pb2["sin_despegue"] and not levanta
     contacto2 = 0.0 if levanta else pe2["contacto"] if pe2 else float(sin_despegue)
-    wnu2 = P2uef / (B2 * B2)
-    if (M2x or M2y) and P2ef > 0:
-        wnu2 *= smax2 / (P2ef / (B2 * B2))   # el momento amplifica la presión
     lv2 = (B2 - min(t2)) / 2
-    q_media = P2uef / (B2 * B2) if contacto2 == 1 else 0.0
     f_u = P2uef / P2ef if P2ef > 0 else 0.0
+    suelo = _plano_presion(P2uef, M2x * f_u, M2y * f_u, B2, B2)
 
-    Mu2 = wnu2 * B2 * lv2 ** 2 / 2
+    def _vuela(d: float) -> tuple[float, float]:      # el que más carga de los dos sentidos
+        casos = [_voladizo(P2uef, suelo, (B2, B2), eje, t2[eje] / 2, d) for eje in (0, 1)]
+        return max(M for M, _ in casos), max(V for _, V in casos)
+
+    Mu2 = _vuela(0.0)[0]
 
     def _con(h_v: float) -> dict:
         abajo, arriba = _parrilla((Mu2, B2, lv2), (Mu2, B2, lv2), h_v, fc, fy)
         d = (abajo["d"] + arriba["d"]) / 200         # m: el punzonamiento corta las dos capas
-        Vup = _vp_con_momento(P2uef - q_media * (tx + d) * (ty + d), M2x * f_u, M2y * f_u,
+        Vup = _vp_con_momento(P2uef - _bajo_columna(suelo, tx + d, ty + d), M2x * f_u, M2y * f_u,
                               tx, ty, d * 100)
         phiVcp = PHI_CORTE * flexion.vc_punzonamiento(200 * (tx + ty + 2 * d), d * 100, fc,
                                                       tx * 100, ty * 100)
         return {"capa": arriba, "Vup": Vup, "phiVcp": phiVcp, "flexion": arriba["permitida"],
                 **_entra(union, h_v, abajo, arriba),
-                "corte": Vup <= phiVcp and _pasa_uni(wnu2, B2, lv2, arriba["d"], fc)}
+                "corte": (Vup <= phiVcp
+                          and _vuela(arriba["d"])[1] <= PHI_CORTE * _vc_uni(B2 * 100, arriba["d"], fc))}
 
     h2, chk2 = _peralte(H_MIN_CONECTADA, H_MAX_CONECTADA, _con)
     cumple_h2, flexion_2, prop2 = chk2["corte"], chk2["flexion"], chk2["capa"]
@@ -1029,13 +1049,13 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     mem += memo + _dice_viga(M1 > 0, Aa)
 
     # ── 3. Zapata exterior: peralte y refuerzo (volado en dirección T1) ─────
-    w_T1 = RNU / T1                                   # Tn/m en la franja T1
-    if M1x or M1y:
-        w_T1 *= smax1 * S1 * T1 / RN                  # el momento amplifica la presión
     lv1 = T1 / 2 - l1 / 2
     f_u = P1u / P1 if P1 > 0 else 0.0
+    # a lo largo del lindero vuela con la reacción de cuando la viga toma su momento, que es mayor
+    R_T = RNU + M1u / brazo
+    suelo_T = _plano_presion(R_T, _m1x * f_u, 0.0, S1, T1)
 
-    Mu1 = w_T1 * lv1 ** 2 / 2
+    Mu1 = _voladizo(R_T, suelo_T, (S1, T1), 1, l1 / 2)[0]
     union = _union(arranques1, P1c, (a1, l1), fc, fy)
     suelo1 = _plano_presion(RNU, _m1x * f_u, _m1y * f_u, S1, T1)
 
@@ -1046,7 +1066,7 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
         x = a1 + en_S1["d"] / 100                     # a d de la columna, sobre la viga
         Vup, phiVcp = _punz_lindero(P1u + wvu * (a1 + d / 200), suelo1, (a1, l1), d,
                                     S1, T1, fc, M_S=_m1y * f_u, M_T=_m1x * f_u)
-        c = {"Vut": w_T1 * max(lv1 - en_T1["d"] / 100, 0),
+        c = {"Vut": _voladizo(R_T, suelo_T, (S1, T1), 1, l1 / 2, en_T1["d"])[1],
              "phiVct": PHI_CORTE * _vc_uni(S1 * 100, en_T1["d"], fc),
              "Vul": abs(P1u - (RNU / S1 - wvu) * x) if x < S1 else 0.0,
              "phiVcl": PHI_CORTE * _vc_uni(T1 * 100, en_S1["d"], fc),
@@ -1305,15 +1325,20 @@ def zapata_esquinera(PD: float, PL: float,
     est = _presion_ok(R, Mex, Mey, A, B, sn_chk, permite_despegue, contacto_min)[1]
     contacto = est.get("contacto", float(est.get("sin_despegue", True)))
     sin_despegue = presion_biaxial(R, Mex, Mey, A, B)["sin_despegue"]
-    qu = Ru / (A * B)
-    qu_losa = qu * est["smax"] * A * B / R if Mex or Mey else qu   # el momento la amplifica
 
     # Losa: voladizo completo en cada dirección (la columna está en la esquina)
     vx, vy = A - t[0], B - t[1]
     f_u = Pu / P if P > 0 else 0.0
-    Mu_x, Mu_y = qu_losa * B * vx ** 2 / 2, qu_losa * A * vy ** 2 / 2
     union = _union(arranques_esq, Pc, t, fc, fy)
     suelo = _plano_presion(Ru, Mex * f_u, Mey * f_u, A, B)
+    # el momento lo aguanta entero la zapata, o las vigas, y entonces la reacción es mayor
+    suelos = ((Ru, suelo), (Ru_M, _plano_presion(Ru_M, 0.0, 0.0, A, B)))
+
+    def _vuela(eje: int, d: float) -> tuple[float, float]:
+        casos = [_voladizo(P, s, (A, B), eje, t[eje] - (A, B)[eje] / 2, d) for P, s in suelos]
+        return max(M for M, _ in casos), max(V for _, V in casos)
+
+    Mu_x, Mu_y = _vuela(0, 0.0)[0], _vuela(1, 0.0)[0]
 
     def _losa(h_: float) -> dict:
         x, y = _parrilla((Mu_x, B, vx), (Mu_y, A, vy), h_, fc, fy)
@@ -1321,9 +1346,9 @@ def zapata_esquinera(PD: float, PL: float,
         encima = sum(wi * (ti + d / 200) for wi, ti in zip(wu, t, strict=True))
         Vup, phiVcp = _punz_lindero(Pu + encima, suelo, t, d, A, B, fc,
                                     esquina=True, M_S=Mey * f_u, M_T=Mex * f_u)
-        c = {"Vux": qu_losa * B * max(vx - x["d"] / 100, 0),
+        c = {"Vux": _vuela(0, x["d"])[1],
              "phiVcx": PHI_CORTE * _vc_uni(B * 100, x["d"], fc),
-             "Vuy": qu_losa * A * max(vy - y["d"] / 100, 0),
+             "Vuy": _vuela(1, y["d"])[1],
              "phiVcy": PHI_CORTE * _vc_uni(A * 100, y["d"], fc),
              "Vup": Vup, "phiVcp": phiVcp}
         return {**c, "x": x, "y": y, "flexion": x["permitida"] and y["permitida"],

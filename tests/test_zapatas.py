@@ -840,10 +840,29 @@ class TestEsquinera(unittest.TestCase):
             sube = 1 + 6 * Mey / R / A + 6 * Mex / R / B
             self.assertLessEqual(R / (A * B) * sube, r["sigma_n"] * 1.001)
             self.assertGreater(R / (A * B) * sube, r["sigma_n"] * 0.97)
-            q = self.equilibrio(r, self.KW, True)[1] / (A * B) * sube
-            for barras, lado, otro in (("barras_x", A, B), ("barras_y", B, A)):
-                As = flexion.as_flexion(q * otro * (lado - t) ** 2 / 2, otro * 100, d(z["h"]), 210, 4200)
+            u = (1.2 * self.KW["PD"] + 1.6 * self.KW["PL"]) / (self.KW["PD"] + self.KW["PL"])
+            celdas = suelo_bajo(self.equilibrio(r, self.KW, True)[1], Mex * u, Mey * u, A, B)
+            for eje, barras, lado, otro in ((0, "barras_x", A, B), (1, "barras_y", B, A)):
+                Mu, media = vuela(celdas, eje, t - lado / 2)[0], celdas[2].sum() / lado * (lado - t) ** 2 / 2
+                self.assertGreaterEqual(Mu, 0.999 * media)
+                As = flexion.as_flexion(Mu, otro * 100, d(z["h"]), 210, 4200)
                 self.assertGreaterEqual(self.area(z[barras]) + 0.1, As)
+
+    def test_la_losa_tambien_si_las_vigas_toman_el_momento(self):
+        """El momento lo puede aguantar la zapata o las vigas. Con uno solo en Y, en X la presión de la
+        zapata queda pareja, y manda la reacción de cuando lo toman las vigas, que es mayor."""
+        k = {**self.KW, "Mex": 9.0, "sigma_t": 1.2}
+        r = zapata_esquinera(**k)
+        z, t, u = r["esquinera"], k["t_esq"], (1.2 * k["PD"] + 1.6 * k["PL"]) / (k["PD"] + k["PL"])
+        w = [1.2 * 2.4 * r[v]["b"] * r[v]["h"] for v in ("viga_x", "viga_y")]
+        Ru, Ru_M = (zapatas._equilibrio_esquina(u * (k["PD"] + k["PL"]), z["Lx"], z["Ly"], k["Lx"], k["Ly"], (t, t), *w, M)[0]
+                    for M in ((0.0, 0.0), (0.0, 9.0 * u)))
+        self.assertAlmostEqual(z["RNU"], Ru, delta=0.02)
+        self.assertGreater(Ru_M, 1.02 * Ru)
+        dice = float(re.search(r"corte X: Vu (\d+\.\d)", " ".join(r["memoria"])).group(1))
+        d = peraltes(z["h"], z["barras_x"], z["barras_y"])
+        justo = [Ru_M / z["Lx"] * (z["Lx"] - t - x) for x in d[:2]]             # abajo o arriba, según el voladizo
+        self.assertLess(min(abs(dice - v) for v in justo), 0.1)
 
     def test_malla_minima_tambien_arriba(self):
         """La losa vuela hacia un solo lado de cada viga: sin acero arriba, las tuerce."""
@@ -935,6 +954,46 @@ class TestConectadaMomento(unittest.TestCase):
         self.assertGreaterEqual(con["exterior"]["T1"], base["exterior"]["T1"])
 
 
+class TestElSueloDeUnLado(unittest.TestCase):
+    """C.15.4.1: el momento es el de todo el suelo que queda de un lado de la cara de la columna, y no el
+    de la presión de la punta puesta en toda la zapata, que con momento pedía acero de más."""
+
+    def test_a_mano(self):
+        """Zapata de 2×3 con 60 Tn y 15 Tn·m en Y: la presión va de 5 a 15 Tn/m². Desde y = 0.3, a 1.2 de
+        la punta, con 11 en la cara: 2·(11·1.2²/2 + 4·1.2²/3). A 0.4 más allá quedan 0.8, de 12.33 a 15."""
+        plano = zapatas._plano_presion(60.0, 15.0, 0.0, 2.0, 3.0)
+        Mu, Vu = zapatas._voladizo(60.0, plano, (2.0, 3.0), 1, 0.3, 40.0)
+        self.assertAlmostEqual(Mu, 2 * (11 * 0.72 + 4 * 0.48), places=9)
+        self.assertAlmostEqual(Vu, 2 * 0.8 * (37 / 3 + 15) / 2, places=9)
+        # en la otra dirección la carga es la misma en todo el ancho
+        self.assertAlmostEqual(zapatas._voladizo(60.0, plano, (2.0, 3.0), 0, 0.2)[0], 30 * 0.8 ** 2 / 2, places=9)
+        # si vuelca va toda en la punta
+        self.assertEqual(zapatas._voladizo(60.0, None, (2.0, 3.0), 1, 0.3), (72.0, 60.0))
+
+    def test_la_interior(self):
+        """La parrilla es igual en los dos sentidos: va para el que más carga, cada uno desde su cara."""
+        k = dict(PD1=30.0, PL1=10.0, PD2=80.0, PL2=30.0, L=5.0, t1=0.4, sigma_t=2.0, hf=1.2, gamma_m=1.8)
+        for t2, Mx, My in ((0.4, 20.0, 0.0), (0.4, 0.0, 20.0), (0.4, 8.0, 14.0), ((0.8, 0.3), 12.0, 0.0),
+                           ((0.8, 0.3), 0.0, 30.0)):
+            r = zapata_conectada(**k, t2=t2, M2x=Mx, M2y=My)
+            i, u, t = r["interior"], r["interior"]["P2uef"] / r["interior"]["P2ef"], zapatas._lados(t2)
+            celdas = suelo_bajo(i["P2uef"], Mx * u, My * u, i["B"], i["B"])
+            Mu = [vuela(celdas, eje, t[eje] / 2)[0] for eje in (0, 1)]
+            self.assertAlmostEqual(i["Mu"], max(Mu), delta=0.002 * max(Mu) + 0.01, msg=(t2, Mx, My))
+            self.assertGreater(max(Mu), 1.05 * min(Mu))
+            d = 100 * peraltes(i["h"], i["barras"], i["barras"])[1]
+            self.assertAlmostEqual(i["As"], max(flexion.as_flexion(i["Mu"], i["B"] * 100, d, 210, 4200),
+                                                0.0018 * i["B"] * i["h"] * 1e4), delta=0.03)
+
+    def test_la_exterior_con_lo_que_trae_la_viga(self):
+        """Si la viga toma el momento que va a lo largo de ella, la reacción sube M/brazo, pareja."""
+        r = zapata_conectada(45.0, 15.0, 90.0, 30.0, L=5.0, t1=0.4, t2=0.4, sigma_t=2.0, hf=1.2, gamma_m=1.8, M1y=12.0)
+        e, u = r["exterior"], (1.2 * 45 + 1.6 * 15) / 60
+        lv, brazo = (e["T1"] - 0.4) / 2, 5.0 - (e["S1"] - 0.4) / 2
+        self.assertAlmostEqual(e["Mu"], (e["RNU"] + 12 * u / brazo) / e["T1"] * lv ** 2 / 2, delta=0.02)
+        self.assertGreater(12 * u / brazo, 0.03 * e["RNU"])
+
+
 class TestLaLosaDeLaExterior(unittest.TestCase):
     """La zapata del lindero, contra una cuenta aparte en kN, m y MPa. x va desde el lindero a
     lo largo de la viga (S1); y, a lo largo del lindero (T1), desde el eje de la viga."""
@@ -1008,8 +1067,7 @@ class TestLaLosaDeLaExterior(unittest.TestCase):
         S, T, lv = e["S1"], e["T1"], (e["T1"] - 0.6) / 2
         q0, g = e["RNU"] / (S * T), 12 * 4.8 * 78 / 60 / (S * T ** 3)
         Mu = S * (q0 * lv ** 2 / 2 + g * (0.3 * lv ** 2 / 2 + lv ** 3 / 3))
-        self.assertGreaterEqual(e["Mu"], Mu)
-        self.assertLess(e["Mu"], 1.15 * Mu)
+        self.assertAlmostEqual(e["Mu"], Mu, delta=0.01)
         d = 100 * peraltes(e["h"], e["barras"], e["barras_transv"])[0]
         self.assertAlmostEqual(e["As"], max(flexion.as_flexion(e["Mu"], S * 100, d, 210, 4200),
                                             0.0018 * S * e["h"] * 1e4), delta=0.02)
@@ -1295,6 +1353,25 @@ class TestCumpleTodo(unittest.TestCase):
 DB = {3: 0.0095, 4: 0.0127, 5: 0.0159, 6: 0.0191, 7: 0.0222, 8: 0.0254}
 
 
+def suelo_bajo(P, Mx, My, Bx, By, n=300):
+    """(x, y, fuerza) de n×n celdas bajo la zapata, desde su centro. El suelo no tira: las celdas que
+    darían tracción se sueltan y se vuelve a repartir. Mx empuja hacia +y, y My hacia +x."""
+    x, y = (v.ravel() for v in np.meshgrid(((np.arange(n) + 0.5) / n - 0.5) * Bx, ((np.arange(n) + 0.5) / n - 0.5) * By))
+    base, apoya = np.stack([np.ones(n * n), x, y]), np.ones(n * n, bool)
+    for _ in range(80):
+        q = np.linalg.solve(base[:, apoya] @ base[:, apoya].T, [P, abs(My), abs(Mx)]) @ base
+        if (apoya == (q > 0)).all():
+            break
+        apoya = q > 0
+    return x, y, np.where(apoya, q, 0.0)
+
+
+def vuela(celdas, eje, cara, d=0.0):
+    """(Mu en la cara, Vu a d de ella) con el suelo que queda más allá (C.15.4.1). `eje`: 0 = X, 1 = Y."""
+    s, f = celdas[eje], celdas[2]
+    return (f * np.maximum(s - cara, 0)).sum(), f[s > cara + d].sum()
+
+
 def peraltes(h, abajo, arriba):
     """(d de la capa de abajo, de la de arriba y el medio) [m] de una parrilla con esas barras,
     a 7.5 cm del suelo."""
@@ -1371,7 +1448,9 @@ class TestCadaCapaConSuPeralte(unittest.TestCase):
             d_largo, d_corto, _ = peraltes(a["h"], a["barras_" + largo], a["barras_" + corto])
             for eje, d in ((largo, d_largo), (corto, d_corto)):
                 ancho, voladizo = a["B" + "yx"["xy".index(eje)]], (a["B" + eje] - 0.4) / 2
-                Mu = a["Wnu"] * ancho * voladizo ** 2 / 2
+                u = 66.0 / 50
+                Mu = vuela(suelo_bajo(66.0, M.get("Mx", 0) * u, M.get("My", 0) * u, a["Bx"], a["By"]), "xy".index(eje), 0.2)[0]
+                self.assertGreaterEqual(Mu, 66.0 / a["B" + eje] * voladizo ** 2 / 2 * 0.999)
                 pide = max(flexion.as_flexion(Mu, ancho * 100, d * 100, 210.0, 4200.0),
                            0.0018 * ancho * a["h"] * 1e4)
                 if eje == corto:                                   # C.15.4.4.2
@@ -1435,7 +1514,7 @@ class TestFranjaCentral(unittest.TestCase):
 
     SUELO = dict(hf=1.0, gamma_m=1.8)
 
-    def _pide(self, a, corto, t1, t2):
+    def _pide(self, a, corto, t1, t2, Mx=0.0, My=0.0):
         """(As que pide la dirección corta, el que queda en la franja) [cm²], con el d de sus
         barras."""
         lado, otro = a["B" + corto], a["B" + "yx"["xy".index(corto)]]
@@ -1443,8 +1522,8 @@ class TestFranjaCentral(unittest.TestCase):
         largo = "yx"["xy".index(corto)]
         abajo, arriba = (corto, largo) if lv[corto] >= lv[largo] else (largo, corto)
         d = peraltes(a["h"], a["barras_" + abajo], a["barras_" + arriba])[abajo != corto]
-        As = max(flexion.as_flexion(a["Wnu"] * otro * lv[corto] ** 2 / 2, otro * 100, d * 100,
-                                    210.0, 4200.0), 0.0018 * otro * a["h"] * 1e4)
+        Mu = vuela(suelo_bajo(66.0, 1.32 * Mx, 1.32 * My, a["Bx"], a["By"]), "xy".index(corto), (t1, t2)["xy".index(corto)] / 2)[0]
+        As = max(flexion.as_flexion(Mu, otro * 100, d * 100, 210.0, 4200.0), 0.0018 * otro * a["h"] * 1e4)
         n, num = map(int, re.match(r"(\d+)Ø.*#(\d+)", a["barras_" + corto]).groups())
         return As, n * TestSeparacionDeLaParrilla.AREA[num] * lado / otro
 
@@ -1462,14 +1541,14 @@ class TestFranjaCentral(unittest.TestCase):
                 self.assertTrue(a["cumple_todo"])
                 self.assertIn(f"contra el suelo las de {'X' if t1 < t2 else largo.upper()}",
                               " ".join(a["memoria"]))
-                As, franja = self._pide(a, corto, t1, t2)
+                As, franja = self._pide(a, corto, t1, t2, **k)
                 self.assertGreaterEqual(franja, 2 / (beta + 1) * As)
                 self.assertAlmostEqual(a["As_" + corto], 2 * beta / (beta + 1) * As, delta=0.03)
 
     def test_la_larga_y_las_cuadradas_no_cambian(self):
         a = zapata_aislada(35.0, 15.0, sigma_t=1.0, t1=0.4, t2=0.4, Mx=25.0, **self.SUELO)
         d = peraltes(a["h"], a["barras_y"], a["barras_x"])[0] * 100
-        Mu = a["Wnu"] * a["Bx"] * ((a["By"] - 0.4) / 2) ** 2 / 2
+        Mu = vuela(suelo_bajo(66.0, 25 * 1.32, 0.0, a["Bx"], a["By"]), 1, 0.2)[0]
         self.assertAlmostEqual(a["As_y"], flexion.as_flexion(Mu, a["Bx"] * 100, d, 210.0, 4200.0),
                                delta=0.02)
         self.assertIn("C.15.4.4.2", " ".join(a["memoria"]))
@@ -1483,7 +1562,7 @@ class TestFranjaCentral(unittest.TestCase):
     def test_la_memoria_da_las_dos_formas(self):
         """Repartido parejo, o concentrado en la franja y el resto a los lados."""
         a = zapata_aislada(35.0, 15.0, sigma_t=1.0, t1=0.4, t2=0.4, Mx=25.0, **self.SUELO)
-        beta, As = a["By"] / a["Bx"], self._pide(a, "x", 0.4, 0.4)[0]
+        beta, As = a["By"] / a["Bx"], self._pide(a, "x", 0.4, 0.4, Mx=25.0)[0]
         texto = [m for m in a["memoria"] if "C.15.4.4.2" in m][0]
         self.assertIn("en la dirección X", texto)
         self.assertIn(f"{2 / (beta + 1) * As:.1f} de {As:.1f} cm² en los {a['Bx']:.2f} m", texto)
@@ -1581,6 +1660,9 @@ class TestPunzonamientoDeBordeConMomento(unittest.TestCase):
         self.assertAlmostEqual(F, 2 * (2 + 1.5 - 1), places=9)
         self.assertAlmostEqual(X, 2 * (1 + 1 - 0.5), places=9)
         self.assertAlmostEqual(Y, 4 + 3 - 8 / 3, places=9)
+        # bajo una columna de 2×1 centrada, y de 1×2: apoya la mitad derecha
+        for b1, b2, F in ((2.0, 1.0, 2.0), (1.0, 2.0, 1.0)):
+            self.assertAlmostEqual(zapatas._bajo_columna((0.0, 4.0, 0.0), b1, b2), F, delta=0.01)
         F, X, Y = zapatas._empuja((0.0, 4.0, 0.0), -1.0, 1.0, 1.0, 3.0)
         self.assertAlmostEqual(F, 4.0, delta=0.01)
         self.assertAlmostEqual(X, 8 / 3, delta=0.01)
@@ -1709,15 +1791,22 @@ class TestPunzonamientoConMomento(unittest.TestCase):
         sin = zapata_aislada(35.0, 15.0, t1=0.3, t2=0.3, **self.SUELO)
         self.assertNotIn("con el momento", " ".join(sin["memoria"]))
 
-    def test_si_se_despega_no_descuenta_el_suelo(self):
-        """Debajo de la columna puede no haber presión: baja toda la carga."""
+    def test_si_se_despega_descuenta_lo_que_todavia_apoya(self):
+        """Debajo de la columna queda menos presión que la media. Con el momento en una dirección es un
+        triángulo de 3·(By/2 − e) de largo contra la punta."""
         a = zapata_aislada(35.0, 15.0, Mx=30.0, My=0.0, t1=0.4, t2=0.4, factor_sismo=1.33,
                            permite_despegue=True, **dict(self.SUELO, sigma_t=3.0))
         self.assertLess(a["contacto"], 1)
         self.assertTrue(a["cumple_todo"])
         d = peraltes(a["h"], a["barras_y"], a["barras_x"])[2]
-        Vu = self._equivalente(66.0, 30 * 66 / 50, 0.0, 0.4, 0.4, d)
-        self.assertAlmostEqual(self._dice(a["memoria"], "h = ")[0], Vu, delta=0.06)
+        largo = 3 * (a["By"] / 2 - 30 / 50)
+        self.assertLess(largo, a["By"])
+        y = (np.arange(4000) + 0.5) / 4000 * (0.4 + d) - (0.4 + d) / 2
+        q = np.maximum(y + largo - a["By"] / 2, 0) * 2 * 66 / largo ** 2                  # Tn por m de By
+        bajo = q.mean() * (0.4 + d) * (0.4 + d) / a["Bx"]
+        self.assertLess(bajo, 0.95 * 66 * (0.4 + d) ** 2 / a["Bx"] / a["By"])
+        Vu = self._equivalente(66.0 - bajo, 30 * 66 / 50, 0.0, 0.4, 0.4, d)
+        self.assertAlmostEqual(self._dice(a["memoria"], "h = ")[0], Vu, delta=0.01 * Vu)
 
     def test_la_interior(self):
         firme = dict(self.SUELO, sigma_t=3.0, factor_sismo=1.33, permite_despegue=True)
@@ -1730,10 +1819,11 @@ class TestPunzonamientoConMomento(unittest.TestCase):
                 d = peraltes(i["h"], i["barras"], i["barras"])[2]
                 self.assertEqual(i["contacto"] < 1, despega)
                 f = i["P2uef"] / i["P2ef"]
-                bajo = (0.4 + d) ** 2 / i["B"] ** 2 if i["contacto"] == 1 else 0
-                Vu = self._equivalente(i["P2uef"] * (1 - bajo), 50 * f, My * f, 0.4, 0.4, d)
+                x, y, F = suelo_bajo(i["P2uef"], 50 * f, My * f, i["B"], i["B"], 600)
+                bajo = F[(abs(x) < 0.2 + d / 2) & (abs(y) < 0.2 + d / 2)].sum()
+                Vu = self._equivalente(i["P2uef"] - bajo, 50 * f, My * f, 0.4, 0.4, d)
                 dice = self._dice(r["memoria"], "Z.int")
-                self.assertAlmostEqual(dice[0], Vu, delta=0.08)
+                self.assertAlmostEqual(dice[0], Vu, delta=0.08 if not despega else 0.01 * Vu)
                 self.assertLessEqual(*dice)
                 self.assertTrue(i["cumple_cortante"])
 
