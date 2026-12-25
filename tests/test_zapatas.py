@@ -1631,6 +1631,123 @@ class TestColumnasRectangulares(unittest.TestCase):
             self.assertIn("columna", str(e.exception))
 
 
+class TestVigaConMomento(unittest.TestCase):
+    """El momento de la columna del lindero lo puede tomar la zapata, con su presión, o la viga,
+    que es más rígida: las dos lo aguantan entero. Solo lo miraba la zapata, y la viga quedaba
+    corta en 74 de 108 casos."""
+
+    CON = dict(PD1=63.0, PL1=27.0, PD2=90.0, PL2=40.0, L=6.0, t1=0.4, t2=0.5, sigma_t=2.5, hf=1.0,
+               gamma_m=1.8)
+
+    def _a_mano(self, r, M):
+        """(momento mayor, el que llega a la otra columna) por equilibrio, con cargas últimas."""
+        v, S1, Pu = r["viga"], r["exterior"]["S1"], 1.2 * 63 + 1.6 * 27
+        Mu, w = M * Pu / 90, 1.2 * v["b"] * v["h"] * 2.4
+        RNU = (Pu * 6 + w * 6.2 ** 2 / 2 + Mu) / (6 - S1 / 2 + 0.2)
+        q = RNU / S1 - w
+        x = Pu / q
+        return (q * x ** 2 / 2 - Pu * (x - 0.2) - Mu,
+                RNU * (6.2 - S1 / 2) - Pu * 6 - w * 6.2 ** 2 / 2 - Mu)
+
+    def test_equilibrio(self):
+        for M in (0.0, 9.0, 18.0):
+            r = zapata_conectada(**self.CON, M1y=M)
+            mayor, al_final = self._a_mano(r, M)
+            self.assertAlmostEqual(r["viga"]["Mu"], mayor, delta=0.01)
+            self.assertAlmostEqual(al_final, 0.0, places=9)
+        self.assertIn("lo aguantan enteros la zapata y la viga", " ".join(r["memoria"]))
+
+    def test_solo_el_que_va_a_lo_largo_de_la_viga_y_en_los_dos_sentidos(self):
+        fija = dict(self.CON, S1=1.6, b_viga=0.7, h_viga=0.9)
+        sin, transversal = (zapata_conectada(**fija, M1x=m)["viga"] for m in (0.0, 9.0))
+        self.assertEqual(sin, transversal)
+        ida, vuelta = (zapata_conectada(**fija, M1y=m)["viga"] for m in (9.0, -9.0))
+        self.assertEqual(ida, vuelta)
+        self.assertGreater(-ida["Mu"], -sin["Mu"] + 11.88)
+        en_y = zapata_conectada(**fija, M1x=9.0, eje_t1="y")["viga"]
+        self.assertEqual(ida, en_y)
+
+    def test_al_reves_pide_acero_abajo(self):
+        """Pu 50 a 0.25 del borde, RNU 55 en 0.60 y 60 Tn·m: en la cara de la columna quedan
+        60 + (55/0.60 − 0.5)·0.5²/2 − 50·0.25 = 58.9 Tn·m con la tracción abajo."""
+        v, _ = zapatas._viga_conexion(50.0, 55.0, 0.6, 0.5, 0.5, 0.5, 0.8, 210.0, 4200.0, M=60.0)
+        d = zapatas._d_util(0.8, 2.54)
+        self.assertAlmostEqual(v["As_inf"], flexion.as_flexion(58.896, 50.0, d, 210.0, 4200.0), delta=0.02)
+        self.assertGreater(v["As_inf"], v["As_sup"] / 2)
+
+    def test_la_interior_recibe_o_pierde_lo_que_mueve_el_momento(self):
+        """M/brazo, para los dos lados: carga más el suelo, o levanta la columna que sujeta."""
+        fija = dict(self.CON, S1=3.0, b_viga=0.7, h_viga=0.9)
+        w = 0.7 * 0.9 * 2.4
+        for M in (0.0, 9.0):
+            r = zapata_conectada(**fija, M1y=M)
+            brazo = 6 - r["exterior"]["S1"] / 2 + 0.2
+            for clave, P1, P2, f in (("P2ef", 90.0, 130.0, 1.0), ("P2uef", 118.8, 172.0, 1.2)):
+                RN = (P1 * 6 + f * w * 6.2 ** 2 / 2) / brazo
+                self.assertAlmostEqual(r["interior"][clave], P1 + P2 + f * w * 6.2 - RN
+                                       + M * P1 / 90 / brazo, delta=0.006, msg=(M, clave))
+        # con 30 Tn sujeta la viga: le quedan 3.5 con el momento a favor, y al revés se levanta
+        for P2, M, alcanza in ((30.0, 0.0, True), (30.0, 9.0, False), (30.0, -9.0, False), (32.0, 9.0, True)):
+            r = zapata_conectada(**{**fija, "PD2": 0.8 * P2, "PL2": 0.2 * P2}, M1y=M)["interior"]
+            self.assertGreater(r["P2ef"], 0)
+            self.assertIs(r["cumple_presion"], alcanza, msg=(P2, M))
+        r = zapata_conectada(**{**fija, "PD2": 24.0, "PL2": 6.0}, M1y=9.0)
+        self.assertIn("la viga levanta esa columna", " ".join(r["memoria"]))
+        # con 32 Tn quedan 5.5 o 1.5 Tn: 1 Tn·m en la columna interior cae a 0.68 m del centro con
+        # la menor, y la zapata tiene que medir seis veces eso
+        r = zapata_conectada(**{**fija, "PD2": 25.6, "PL2": 6.4}, M1y=9.0, M2x=1.0)
+        menor = r["interior"]["P2ef"] - 2 * 9 / (6 - r["exterior"]["S1"] / 2 + 0.2)
+        self.assertGreaterEqual(r["interior"]["B"], 6 * 1.0 / menor - 0.01)
+        self.assertLess(r["interior"]["B"], 6 * 1.0 / menor + 0.05)
+
+    def test_esquinera(self):
+        """R y las dos fuerzas de las vecinas, resueltas aparte como tres ecuaciones."""
+        P, A, B, Lx, Ly, tx, ty, wx, wy, Mx, My = 70.0, 2.2, 2.6, 6.0, 5.5, 0.4, 0.5, 1.2, 1.4, 7.0, 4.0
+        Wx, Wy = wx * (Lx + tx / 2), wy * (Ly + ty / 2)
+        ex, ey = (A - tx) / 2, (B - ty) / 2
+        esperado = np.linalg.solve(
+            [[1, -1, -1], [ex, -Lx, 0], [ey, 0, -Ly]],
+            [P + Wx + Wy, Wx * (Lx / 2 - tx / 4) - Mx, Wy * (Ly / 2 - ty / 4) - My])
+        for a, b in zip(zapatas._equilibrio_esquina(P, A, B, Lx, Ly, (tx, ty), wx, wy, (Mx, My)), esperado):
+            self.assertAlmostEqual(a, b, places=9)
+        E = dict(TestColumnasRectangulares.ESQ, t_esq=(0.4, 0.5), t_x=0.5, t_y=0.5)
+        r = zapata_esquinera(**E, Mex=5.0, Mey=8.0)
+        z, vx, vy, Pu = r["esquinera"], r["viga_x"], r["viga_y"], 1.2 * 50 + 1.6 * 20
+        w = [1.2 * v["b"] * v["h"] * 2.4 for v in (vx, vy)]
+        f = Pu / 70
+        Ru, *H = zapatas._equilibrio_esquina(Pu, z["Lx"], z["Ly"], 6.0, 5.5, (0.4, 0.5), *w, (8 * f, 5 * f))
+        for v, lado, t, wi, M, otra, L in ((vx, z["Lx"], 0.4, w[0], 8 * f, H[1] + w[1] * 5.75, 0),
+                                           (vy, z["Ly"], 0.5, w[1], 5 * f, H[0] + w[0] * 6.2, 1)):
+            q = Ru / lado - wi
+            x = (Pu + otra) / q
+            self.assertAlmostEqual(v["Mu"], q * x ** 2 / 2 - (Pu + otra) * (x - t / 2) - M, delta=0.01, msg=L)
+        sin = zapatas._equilibrio_esquina(70.0, z["Lx"], z["Ly"], 6.0, 5.5, (0.4, 0.5), w[0] / 1.2, w[1] / 1.2)
+        con = zapatas._equilibrio_esquina(70.0, z["Lx"], z["Ly"], 6.0, 5.5, (0.4, 0.5), w[0] / 1.2, w[1] / 1.2, (8.0, 5.0))
+        sin_u = zapatas._equilibrio_esquina(Pu, z["Lx"], z["Ly"], 6.0, 5.5, (0.4, 0.5), *w)
+        for lado, i, P2, P2u in (("interior_x", 1, 130.0, 172.0), ("interior_y", 2, 110.0, 144.0)):
+            self.assertAlmostEqual(r[lado]["P2ef"], P2 - sin[i] + (con[i] - sin[i]), delta=0.01)
+            self.assertAlmostEqual(r[lado]["P2uef"], P2u - sin_u[i] + (H[i - 1] - sin_u[i]), delta=0.01)
+        self.assertEqual(r, zapata_esquinera(**E, Mex=-5.0, Mey=-8.0))
+
+    def test_fuerza_de_amarre(self):
+        """A.3.6.4.2: 0.25·Aa por la carga de la columna que más tiene, 0.25·0.25·172 = 10.75 Tn.
+        Repartida arriba y abajo son 10750/(0.9·4200)/2 = 1.422 cm² en cada cara."""
+        fija = dict(self.CON, S1=1.8, b_viga=0.5, h_viga=0.7)
+        sin, con = zapata_conectada(**fija), zapata_conectada(**fija, Aa=0.25)
+        self.assertAlmostEqual(con["viga"]["T"], 10.75, places=6)
+        self.assertAlmostEqual(con["viga"]["As_sup"] - sin["viga"]["As_sup"], 1.422, delta=0.001)
+        self.assertAlmostEqual(con["viga"]["As_inf"], sin["viga"]["As_sup"] / 2 + 1.422, delta=0.01)
+        self.assertIsNone(sin["viga"]["T"])
+        E = dict(TestColumnasRectangulares.ESQ, t_esq=0.4, t_x=0.5, t_y=0.5)
+        esq = zapata_esquinera(**E, Aa=0.20)
+        self.assertAlmostEqual(esq["viga_x"]["T"], 0.05 * (1.2 * 90 + 1.6 * 40), places=6)
+        self.assertAlmostEqual(esq["viga_y"]["T"], 0.05 * (1.2 * 80 + 1.6 * 30), places=6)
+        for r, falta in ((sin, 1), (con, 0), (zapata_esquinera(**E), 1), (esq, 0)):
+            self.assertEqual(sum("A.3.6.4.2" in m and "Sin revisar" in m for m in r["memoria"]), falta)
+        with self.assertRaisesRegex(ValueError, "Aa"):
+            zapata_conectada(**fija, Aa=-0.1)
+
+
 class TestArranques(unittest.TestCase):
     """El paso de la columna a la zapata (C.15.8). No se revisaba: con barras #6, a 9 de cada
     10 zapatas aisladas les faltaba alto para desarrollarlas."""
@@ -1730,7 +1847,7 @@ class TestArranques(unittest.TestCase):
         malo = zapatas.zapata_conectada(**TestColumnasRectangulares.CON, t1=0.4, t2=0.5, arranques2=(4, 4))
         self.assertEqual((malo["interior"]["arranques"]["cumple"], malo["cumple_todo"]), (False, False))
         self.assertIsNone(malo["exterior"]["arranques"])
-        self.assertEqual(sum("Sin revisar" in m for m in malo["memoria"]), 1)
+        self.assertEqual(sum("Sin revisar" in m and "C.15.8" in m for m in malo["memoria"]), 1)
         e = zapatas.zapata_esquinera(**TestColumnasRectangulares.ESQ, t_esq=0.4, t_x=0.5, t_y=0.5,
                                      arranques_esq=(8, 6), arranques_x=(12, 6), arranques_y=(10, 6))
         for z, n in (("esquinera", 8), ("interior_x", 12), ("interior_y", 10)):
