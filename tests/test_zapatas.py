@@ -184,6 +184,34 @@ class TestMateriales(unittest.TestCase):
                     f(**kw)
 
 
+class TestCualCombinacionManda(unittest.TestCase):
+    """1.4D o 1.2D + 1.6L se elige por la reacción y no por la columna: el peso de las vigas también es
+    carga muerta. Con la viva apenas por encima de un octavo quedaba hasta 2 % corta."""
+
+    def test_conectada(self):
+        for PL1 in (6.0, 6.3, 6.8, 9.0):
+            r = zapata_conectada(50, PL1, 90, 30, L=5.0, t1=0.4, t2=0.4, sigma_t=2.0, hf=1.2, gamma_m=1.8,
+                                 b_viga=0.5, h_viga=0.8, arranques1=(8, 6))
+            z, w = r["exterior"], 0.5 * 0.8 * 2.4
+            brazo = 5 - z["S1"] / 2 + 0.2
+            D, L = (50 * 5 + w * 5.2 ** 2 / 2) / brazo, PL1 * 5 / brazo
+            self.assertAlmostEqual(z["RNU"], max(1.4 * D, 1.2 * D + 1.6 * L), delta=0.01, msg=PL1)
+            fD, Pu = (1.4, 70.0) if 1.4 * D > 1.2 * D + 1.6 * L else (1.2, 60 + 1.6 * PL1)
+            q = z["RNU"] / z["S1"] - fD * w
+            self.assertAlmostEqual(r["viga"]["Mu"], q * (Pu / q) ** 2 / 2 - Pu * (Pu / q - 0.2), delta=0.02, msg=PL1)
+            # a la columna sí le toca la suya
+            self.assertAlmostEqual(z["arranques"]["Pu"], max(70.0, 60 + 1.6 * PL1), places=6)
+
+    def test_esquinera(self):
+        for PL in (4.0, 5.1, 5.5, 8.0):
+            kw = {**TestEsquinera.KW, "PL": PL}                       # 40 de muerta
+            r = zapata_esquinera(**kw, arranques_esq=(8, 6))
+            self.assertAlmostEqual(r["esquinera"]["arranques"]["Pu"], max(56.0, 48 + 1.6 * PL), places=6)
+            _, D, _, _, _ = TestEsquinera.equilibrio(r, {**kw, "PL": 0}, False)
+            _, DL, _, _, _ = TestEsquinera.equilibrio(r, kw, False)
+            self.assertAlmostEqual(r["esquinera"]["RNU"], max(1.4 * D, 1.2 * D + 1.6 * (DL - D)), delta=0.02, msg=PL)
+
+
 class TestLaVivaPuedeFaltar(unittest.TestCase):
     """B.2.3.1 y C.9.2.1: lo peor puede venir con una carga que no está. Sin la viva de la columna
     del lindero la viga levanta menos a la interior, y sin la de la interior queda menos para
