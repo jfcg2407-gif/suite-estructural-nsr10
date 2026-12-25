@@ -95,15 +95,16 @@ def _s_max_cortante_cm(Av_m2m: float, bw_cm: float, h_cm: float,
 
 def _av_por_capacidad(Av_m2m: float, caras: list[tuple[float, float]], b_cm: float,
                       d_cm: float, luz_m: float, fc: float, fy: float,
-                      Vg_kN: float | None = None) -> float:
-    """Av (m²/m) que pide una viga DES con las barras que se PONEN: el cortante de diseño sale
-    de sus momentos probables (C.21.5.4.1). `caras` = [(As pedido, As puesto), …] en cm², la
-    de arriba y la de abajo.
+                      Vg_kN: float | None = None) -> tuple[float, float]:
+    """Av (m²/m), en 2h y en el resto, que pide una viga DES con las barras que se PONEN: el
+    cortante de diseño sale de sus momentos probables (C.21.5.4.1). `caras` = [(As pedido, As
+    puesto), …] en cm², la de arriba y la de abajo.
 
-    `Vg_kN` = el cortante de la gravedad que va con el sismo. El concreto cuenta solo si pasa
-    del de los momentos (C.21.5.4.2). Sin él, al Av que llega, que sale de los momentos del
-    acero pedido, se le suma lo que crecen con el de más; no baja del de los momentos solos, y
-    si pudo mandar la gravedad y ya no, se toma ese caso."""
+    `Vg_kN` = el cortante de la gravedad que va con el sismo. En 2h el concreto cuenta solo si
+    pasa del de los momentos (C.21.5.4.2); en el resto, siempre. Sin él, al Av que llega, que
+    sale de los momentos del acero pedido, se le suma lo que crecen con el de más; no baja del
+    de los momentos solos, y si pudo mandar la gravedad y ya no, se toma ese caso: uno solo para
+    toda la viga."""
     b, d = b_cm / 100, d_cm / 100
     pedido, puesto = (sum(momento_probable(cara[k], b, d, fc, fy) for cara in caras) / luz_m
                       for k in (0, 1))                            # kN
@@ -111,13 +112,14 @@ def _av_por_capacidad(Av_m2m: float, caras: list[tuple[float, float]], b_cm: flo
     por_kN = 1 / (min(fy, 420.0) * 1000 * d)                      # m²/m de estribo por kN
     Vs = Av_m2m / por_kN
     if Vg_kN is not None and not math.isnan(Vg_kN):           # NaN: un hueco en la tabla
-        Vg = abs(Vg_kN)
-        return max(Vs, (puesto + Vg) / PHI_V - (Vc if Vg > puesto else 0.0)) * por_kN
+        Vn = (puesto + abs(Vg_kN)) / PHI_V
+        en_2h = Vn - (Vc if abs(Vg_kN) > puesto else 0.0)
+        return max(Vs, en_2h) * por_kN, max(Vs, Vn - Vc) * por_kN
     piden = [Vs + max(puesto - pedido, 0.0) / PHI_V, min(puesto / PHI_V, 2 * puesto / PHI_V - Vc)]
     Vg = PHI_V * (Vs + Vc) - pedido               # la gravedad, si el análisis contó el concreto
     if pedido < Vg <= puesto:                     # con las barras puestas ya no manda ella
         piden.append((puesto + Vg) / PHI_V)
-    return max(piden) * por_kN
+    return max(piden) * por_kN, max(piden) * por_kN
 
 
 def _largo_m(fila: dict, defecto: float) -> float:
@@ -161,7 +163,7 @@ def ramas_viga(b_cm: float, n_cara: int = 0) -> tuple[int, int]:
 def estribos_viga(Av_m2m: float, b_cm: float, h_cm: float,
                   db_long_cm: float, L_m: float, *, nivel: str = "DES",
                   fc: float = 21.0, fyt: float = 420.0, n_cara: int = 0,
-                  traslapo_m: float = 0.0) -> dict:
+                  traslapo_m: float = 0.0, Av_resto_m2m: float | None = None) -> dict:
     """
     Estribos de viga según el `nivel` de disipación ("DES" o "DMO"):
       Zona confinada 2h desde la cara: `cortante_viga.s_max_zona_confinada`
@@ -178,7 +180,8 @@ def estribos_viga(Av_m2m: float, b_cm: float, h_cm: float,
       estribos, y `n_ramas_conf`, las de 2h.
     `db_long_cm` = la barra longitudinal MÁS PEQUEÑA. Sin `nivel` rige DES, el
     más estricto. `fc` y `fyt` en MPa; el fyt cuenta hasta 420 (C.11.4.2).
-    Av_m2m = área de cortante requerida por metro (de ETABS, 2 ramas).
+    Av_m2m = área de cortante requerida por metro (de ETABS, 2 ramas); `Av_resto_m2m`, la de
+    afuera de 2h si es otra.
     `cumple_cortante` es False si el Ø3/8" a 5 cm no alcanza o si Vs pasa de
     0.66·√f'c·bw·d (C.11.4.7.9): ahí la que no alcanza es la sección.
     `cumple_confinamiento` es False si en 2h harían falta a menos de 5 cm: pasa con
@@ -191,19 +194,24 @@ def estribos_viga(Av_m2m: float, b_cm: float, h_cm: float,
     n_ramas_conf, n_ramas = ramas_viga(b_cm, n_cara)
     s_conf = s_max_zona_confinada(d * 10.0, db_long_cm * 10.0,
                                   ESTRIBO_DE * 10.0, nivel) / 10.0
-    Av_cm2m = Av_m2m * 1e4
-    s_cort = (n_ramas * ESTRIBO_AREA) / Av_cm2m * 100 if Av_cm2m > 0.01 else 999.0  # más ramas → +Av
-    s_max_v = min(_s_max_cortante_cm(Av_m2m, b_cm, h_cm, fc, fyt),
-                  s_max_av_min(n_ramas * ESTRIBO_AREA * 100.0, b_cm * 10.0, fc, fyt) / 10.0)
+
+    def por_cortante(Av):
+        """(separación que da ese Av, la máxima) en cm; más ramas dan más Av."""
+        return ((n_ramas * ESTRIBO_AREA) / (Av * 1e4) * 100 if Av * 1e4 > 0.01 else 999.0,
+                min(_s_max_cortante_cm(Av, b_cm, h_cm, fc, fyt),
+                    s_max_av_min(n_ramas * ESTRIBO_AREA * 100.0, b_cm * 10.0, fc, fyt) / 10.0))
+
+    s_cort, s_max_v = por_cortante(Av_m2m)
+    en_resto = por_cortante(Av_m2m if Av_resto_m2m is None else Av_resto_m2m)
     s_zona  = _floor_cm(min(s_conf, s_cort, s_max_v))
-    s_resto = _floor_cm(min(s_max_v, s_cort, 30.0))
+    s_resto = _floor_cm(min(*en_resto, 30.0))
     s_tras = min(s_resto, _floor_cm(min(d / 4, 10.0))) if es_nivel_des(nivel) else s_resto
     # El redondeo de `_floor_cm` es conservador (baja el espaciamiento) SALVO en su
     # piso de 5 cm: si el cortante pide menos de eso, el estribo Ø3/8" a 5 cm NO
     # alcanza y el dato salía sin avisar. Se reporta en vez de callarse: la salida
     # es la sección o el diámetro de estribo, y eso lo decide quien llama.
     # Si Vs pasa del tope de C.11.4.7.9 no hay estribo que valga: es la sección.
-    cumple_cortante = (max(s_zona, s_resto) <= min(s_cort, s_max_v) + 1e-9
+    cumple_cortante = (s_zona <= min(s_cort, s_max_v) + 1e-9 and s_resto <= min(en_resto) + 1e-9
                        and _vs_MPa(Av_m2m, b_cm, fyt) <= vs_maximo(fc) + 1e-9)
     Lconf = min(2 * h_cm / 100, L_m / 2)                     # m por extremo, sin montarse
     n_2h = 2 * Lconf / (s_zona / 100) + 2                    # estribos en las dos zonas
@@ -297,6 +305,23 @@ def ramas_columna(b_cm: float, h_cm: float, n_long: int | None = None,
             else:
                 n_y += 1
     return n_x, n_y
+
+
+def repartir_barras(n: int, b_cm: float, h_cm: float, ramas: tuple[int, int] | None = None,
+                    db_cm: float = 0.0, estribo: int = 3) -> tuple[int, int]:
+    """(n_b, n_h): barras en cada cara de ancho b y en cada cara de largo h, las de esquina
+    contadas en las dos, con la separación más pareja. Con las `ramas` de `ramas_columna`
+    queda una barra en cada rama, a lo sumo una suelta entre dos (C.7.10.5.3) y las que
+    entran en la cara (C.7.6.3)."""
+    if n < 4 or n % 2:
+        raise ValueError(f"Las barras de una columna van de a pares y son 4 o más, no {n}.")
+    repartos = [(i, n // 2 + 2 - i) for i in range(2, n // 2 + 1)]
+    if ramas:
+        n_x, n_y = ramas
+        en_b, en_h = (_caben_por_cara(x, db_cm, estribo=estribo) for x in (b_cm, h_cm))
+        repartos = [(i, j) for i, j in repartos if n_y <= i <= min(2 * n_y - 1, en_b)
+                    and n_x <= j <= min(2 * n_x - 1, en_h)] or repartos
+    return min(repartos, key=lambda r: max((b_cm - 8) / (r[0] - 1), (h_cm - 8) / (r[1] - 1)))
 
 
 def estribos_columna(Av_m2m: float, b_cm: float, h_cm: float,
@@ -559,6 +584,7 @@ def procesar_columnas(columnas: list[dict], fc: float = 21.0,
     y estado «error», aunque la cuantía no llegue al 4 %.
     Los estribos son de Ø3/8" y, donde ese no alcanza ni cada 5 cm, de Ø1/2": sale en
     `estribo` (3 o 4). Si así tampoco cierran, se busca con más barras o con otras.
+    `n_b` y `n_h` = las barras en cada cara de ancho b y de largo h (`repartir_barras`).
     El traslapo (`traslapo_m`, clase B) tiene que entrar en la mitad central de la altura
     (C.21.6.3 y C.21.3.5.3): se prefieren las barras a las que les entra, más juntas si hace
     falta. Si ninguna da, sale `cabe_traslapo` en False y estado «warn»: pide empalme
@@ -627,6 +653,8 @@ def procesar_columnas(columnas: list[dict], fc: float = 21.0,
             estado = "error"
         elif As_req > As_min:
             estado = "warn" if cuantia > 0.03 else "ok"
+        ramas = est["n_ramas_x"], est["n_ramas_y"]
+        n_b, n_h = repartir_barras(prop["n"], b, h, ramas, db, estribo) if prop["n"] else (0, 0)
         cabe = 0 < prop["n"] <= caben_en_columna(b, h, db, estribo=estribo)
         cabe_traslapo = traslapo <= L / 2
         if estado == "ok" and not cabe_traslapo:
@@ -649,6 +677,7 @@ def procesar_columnas(columnas: list[dict], fc: float = 21.0,
             "kg_estribos": est["kg"],
             "estribo": estribo,
             "n_ramas_x": est["n_ramas_x"], "n_ramas_y": est["n_ramas_y"],
+            "n_b": n_b, "n_h": n_h,
             "cumple_cortante": est["cumple_cortante"],
             "cumple_confinamiento": est["cumple_confinamiento"],
             "cumple_lado": cumple_lado, "cumple_proporcion": cumple_prop,
@@ -678,9 +707,9 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
     (DES, C.21.5.2.3) o de los nudos (DMO, C.21.3.4.5) sale `cabe_traslapo` en False: las
     barras tienen que pasar corridas por esa luz.
     `Av_m2m` = el estribo que pide el análisis con el acero PEDIDO. En DES los estribos son para
-    el cortante de las barras que se ponen (`_av_por_capacidad`): sale en `Av_diseno_m2m`. Con
-    `Vg_kN`, el cortante de la gravedad que acompaña al sismo, la cuenta es exacta; sin él queda
-    del lado seguro. En DMO rige el Av que llega: ahí el sismo duplicado también vale
+    el cortante de las barras que se ponen (`_av_por_capacidad`): sale en `Av_diseno_m2m`, el de
+    2h. Con `Vg_kN`, el cortante de la gravedad que acompaña al sismo, la cuenta es exacta y
+    fuera de 2h el concreto ayuda; sin él queda del lado seguro. En DMO rige el Av que llega: ahí el sismo duplicado también vale
     (C.21.3.3) y acá no se sabe cuál lo decidió."""
     revisar_materiales(fc, fy, "MPa")
     out = []
@@ -713,11 +742,12 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
         cumple_luz = luz >= luz_libre_minima(d * 10.0, nivel) / 1000.0 - 1e-9
         cumple_ancho = b * 10.0 >= ancho_minimo(h * 10.0, nivel) - 1e-6
         lap_sup, lap_inf = _lap_m(sup["barra"], fc, fy, superior=True), _lap_m(inf["barra"], fc, fy)
-        Av = float(v.get("Av_m2m", 0))
+        Av = Av_resto = float(v.get("Av_m2m", 0))
         if es_nivel_des(nivel):
-            Av = _av_por_capacidad(Av, [(As_sup, sup["As_prop_cm2"]), (As_inf, inf["As_prop_cm2"])],
-                                   b, d, luz, fc, fy, v.get("Vg_kN"))
-        est = estribos_viga(Av, b, h, db_min, luz, nivel=nivel, fc=fc,
+            Av, Av_resto = _av_por_capacidad(
+                Av, [(As_sup, sup["As_prop_cm2"]), (As_inf, inf["As_prop_cm2"])], b, d, luz, fc, fy,
+                v.get("Vg_kN"))
+        est = estribos_viga(Av, b, h, db_min, luz, nivel=nivel, fc=fc, Av_resto_m2m=Av_resto,
                             fyt=fy, n_cara=max(sup["n"], inf["n"]), traslapo_m=lap_sup + lap_inf)
         if not (est["cumple_cortante"] and est["cumple_confinamiento"] and cumple_luz
                 and cumple_ancho and cumple_cuantia):

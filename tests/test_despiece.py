@@ -1827,6 +1827,48 @@ class TestVigasContraLaNorma(unittest.TestCase):
             self.assertGreater(cumplen, 250, msg=nivel)
 
 
+class TestRepartoDeLasBarras(unittest.TestCase):
+    """La columna dice cuántas barras van en cada cara, y es el reparto con el que se contaron los
+    ganchos. `nudos` suponía el más parejo, que en una de cada siete dejaba dos barras seguidas sin
+    apoyo (C.7.10.5.3)."""
+
+    def test_a_mano(self):
+        """C30x80 con 20 #6 y 5×2 ramas: parejo serían 4 y 8, pero en la cara de 30, con una rama en
+        cada esquina, las 2 del medio quedarían sueltas. Van 3 y 9."""
+        self.assertEqual(despiece.repartir_barras(20, 30, 80), (4, 8))
+        self.assertEqual(despiece.repartir_barras(20, 30, 80, (5, 2), 1.91), (3, 9))
+        self.assertEqual(despiece.repartir_barras(20, 80, 30, (2, 5), 1.91), (9, 3))
+        # una barra para cada rama; y con 12 #8 en una C30x40, 4 no entran en la cara de 30
+        self.assertEqual(despiece.repartir_barras(8, 80, 30), (4, 2))
+        self.assertEqual(despiece.repartir_barras(8, 80, 30, (3, 3), 1.91), (3, 3))
+        self.assertEqual(despiece.repartir_barras(12, 30, 40, (3, 3), 1.27), (4, 4))
+        self.assertEqual(despiece.repartir_barras(12, 30, 40, (3, 3), 2.54), (3, 5))
+
+    def test_si_ninguno_sirve_queda_el_parejo(self):
+        self.assertEqual(despiece.repartir_barras(8, 40, 40, (9, 9), 1.91), (3, 3))
+
+    def test_en_todas_las_columnas(self):
+        random.seed(2)
+        distintas = 0
+        for _ in range(1500):
+            b, h = random.choice(range(30, 85, 5)), random.choice(range(30, 105, 5))
+            r = despiece.procesar_columnas([{"seccion": f"C{b}x{h}", "L": 2.7, "As_pmm_m2":
+                                             random.uniform(0.004, 0.03) * b * h / 1e4}])[0]
+            if r["estado"] == "error":
+                continue
+            n, db = despiece._n_barras(r["propuesta"]), despiece.DB_CM[re.sub(r"^\d+| .*", "", r["propuesta"])]
+            for barras, ramas, lado in ((r["n_b"], r["n_ramas_y"], b), (r["n_h"], r["n_ramas_x"], h)):
+                self.assertTrue(ramas <= barras <= 2 * ramas - 1, msg=r)
+                self.assertLessEqual(barras, despiece._caben_por_cara(lado, db, estribo=r["estribo"]))
+            self.assertEqual(2 * (r["n_b"] + r["n_h"]) - 4, n)
+            distintas += (r["n_b"], r["n_h"]) != despiece.repartir_barras(n, b, h)
+        self.assertGreater(distintas, 50)
+
+    def test_sin_barras_que_repartir(self):
+        r = despiece.procesar_columnas([{"seccion": "C40x40", "L": 3.0, "As_pmm_m2": math.inf}])[0]
+        self.assertEqual((r["n_b"], r["n_h"], r["estado"]), (0, 0, "error"))
+
+
 class TestOtrasBarrasSiElEstriboNoCierra(unittest.TestCase):
     """Con pocas barras gruesas no entran los ganchos que pide el confinamiento y la columna salía
     en error, aunque con otras barras cerrara."""
@@ -1960,6 +2002,38 @@ class TestCortantePorCapacidad(unittest.TestCase):
         V = sum(100 * a * 625 * (440 - 100 * a * 625 / (1.7 * 21 * 300))
                 for a in (r["As_sup_prop"], r["As_inf_prop"])) / 4e6
         self.assertAlmostEqual(r["Av_diseno_m2m"], V / 0.75 / (420e3 * 0.44), 6)
+
+    def test_fuera_de_2h_el_concreto_ayuda(self):
+        """C.21.5.4.2 lo anula solo en 2h. V35x50 con f'c 28, 20 y 12 cm² y 90 kN de gravedad: en 2h
+        los estribos toman todo y en el resto, lo que pasa del concreto. Sin `Vg_kN` no se puede saber."""
+        k = dict(seccion="V35x50", L=5.0, fc=28.0)
+        r = self.fila(20.0, 12.0, 0.0, Vg_kN=90.0, **k)
+        V = self.Vcap([100 * r["As_sup_prop"], 100 * r["As_inf_prop"]], 350, 440, 5000, 28.0) + 90
+        Vc = 0.17 * math.sqrt(28) * 350 * 440 / 1000
+        self.assertGreater(V - 90, 90)
+        self.assertAlmostEqual(r["Av_diseno_m2m"], V / 0.75 / (420e3 * 0.44), 6)
+        en_2h, resto = map(float, re.search(r"@([\d.]+) en 2h.*resto @([\d.]+)", r["estribos"]).groups())
+        Av = 0.71e-4 * r["n_ramas"]
+        pide_2h, pide_resto = (Av * 100 * 420e3 * 0.44 / Vs for Vs in (V / 0.75, V / 0.75 - Vc))
+        self.assertTrue(en_2h <= pide_2h < resto <= pide_resto, msg=(en_2h, pide_2h, resto, pide_resto))
+        sin = self.fila(20.0, 12.0, (V / 0.75) / (420e3 * 0.44), **k)["estribos"]
+        self.assertLessEqual(float(re.search(r"resto @([\d.]+)", sin)[1]), pide_2h)
+
+    def test_las_dos_zonas_en_kN(self):
+        """V30x50 con f'c 21: Vc = 102.8 kN y 1 kN de estribo son 1/(420·440) m²/m."""
+        def zonas(Vg, Vs=0.0, As=12.0):
+            por_kN = 1 / (420e3 * 0.44)
+            return [Av / por_kN for Av in despiece._av_por_capacidad(Vs * por_kN, [(As, As)] * 2, 30, 44, 4.0,
+                                                                     21.0, 420.0, Vg)]
+        V = self.Vcap([1200, 1200], 300, 440, 4000)
+        Vc = 0.17 * math.sqrt(21) * 300 * 440 / 1000
+        for Vg, Vs, en_2h, resto in (
+                (40.0, 0.0, (V + 40) / 0.75, (V + 40) / 0.75 - Vc),          # manda el sismo
+                (200.0, 0.0, (V + 200) / 0.75 - Vc, (V + 200) / 0.75 - Vc),  # la gravedad: Vc una vez
+                (40.0, 500.0, 500.0, 500.0),                                 # pide más el análisis
+                (40.0, 200.0, (V + 40) / 0.75, 200.0)):
+            for da, va in zip(zonas(Vg, Vs), (en_2h, resto)):
+                self.assertAlmostEqual(da, va, delta=0.01, msg=(Vg, Vs))
 
     def test_si_el_analisis_ya_pide_mas_queda_ese(self):
         """Acero pedido igual al que se pone: no crece nada."""

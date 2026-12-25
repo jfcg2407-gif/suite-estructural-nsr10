@@ -320,6 +320,8 @@ class TestCortanteDelNudo(unittest.TestCase):
                          ("C40x40", viga("V30x50", borde_cm=20), 40),
                          ("C40x40", viga("V40x50", borde_cm=15), 40)):
             self.assertAlmostEqual(self.revisar(col(c, 12), v, v)["ancho_efectivo_cm"], va)
+        al_filo = self.revisar(izq=viga("V30x50", borde_cm=0), der=None)       # 0 no es «sin dato»
+        self.assertEqual((al_filo["ancho_efectivo_cm"], "cortante del nudo" in al_filo["no_cumple"]), (0, True))
         dos = self.revisar(izq=viga("V30x50", borde_cm=15), der=viga("V40x50"))
         self.assertEqual(dos["ancho_efectivo_cm"], 30)
 

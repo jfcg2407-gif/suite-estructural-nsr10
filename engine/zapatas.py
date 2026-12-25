@@ -718,7 +718,9 @@ def _viga_conexion(Pu: float, RNU: float, S1: float, wvu: float, t1: float, b_v:
     if not flexion_v:
         memo.append(f"{_NO_FLEXION} esa viga: agrandar la sección.")
 
-    # cortante en la cara interior de la zapata exterior → DISEÑO de estribos
+    # Cortante en la cara interior de la zapata exterior → DISEÑO de estribos. Más cerca de la
+    # columna puede ser mayor, pero ahí lo toma el ancho entero de la zapata (C.11.11.1.1), que
+    # cada zapata revisa por su lado
     V2u = (WNU - wvu) * S1 - Pu
     Vc_v = _vc_uni(b_v * 100, d_v, fc)
     est_v = _estribos_cortante(abs(V2u), b_v * 100, d_v, fc, fy,

@@ -26,7 +26,7 @@ import re
 from engine.cortante_viga import (PHI_V, PHI_V_FRAGIL, es_nivel_des, raiz_fc_mpa, vn_necesario,
                                   vs_maximo)
 from engine.despiece import (BARRAS, DB_CM, ESTRIBOS, NOMBRE_ESTRIBO, NUM_BARRA, _dims_cm,
-                             _floor_cm, _largo_m, estribos_columna)
+                             _floor_cm, _largo_m, estribos_columna, repartir_barras)
 from engine.flexion import ECU, KGCM2_POR_MPA, beta1, revisar_materiales, revisar_numeros
 
 ES_MPA = 200_000.0         # C.8.5.2
@@ -93,15 +93,6 @@ def _leer_barras(texto) -> tuple[int, int]:
     return int(m[1]), int(m[2])
 
 
-def repartir_barras(n: int, b_cm: float, h_cm: float) -> tuple[int, int]:
-    """(n_b, n_h): barras en cada cara de ancho b y en cada cara de largo h, las de esquina
-    contadas en las dos, con la separación más pareja."""
-    if n < 4 or n % 2:
-        raise ValueError(f"Las barras de una columna van de a pares y son 4 o más, no {n}.")
-    return min(((i, n // 2 + 2 - i) for i in range(2, n // 2 + 1)),
-               key=lambda r: max((b_cm - 8) / (r[0] - 1), (h_cm - 8) / (r[1] - 1)))
-
-
 def _columna(fila: dict, direccion: str) -> dict:
     """La columna mirada en la `direccion` del pórtico: `prof` va paralela a las vigas. En
     `seccion`, el primer lado es el de X, como en `despiece.ramas_columna`."""
@@ -159,7 +150,8 @@ def _rango(Pu) -> tuple[float, float]:
 
 # ── El nudo ─────────────────────────────────────────────────────────────────
 def _gamma(col: dict, vigas: list, transversales) -> tuple[float, int]:
-    """(γ, caras confinadas) de C.21.7.4.1. Una viga confina la cara si tapa tres cuartos."""
+    """(γ, caras confinadas) de C.21.7.4.1. Una viga confina la cara si tapa tres cuartos de su
+    área: el ancho de la columna por la altura de la viga más alta."""
     alto = max(v["h"] for v in vigas if v)
     trans = [_dims_cm(t.get("seccion", "") if isinstance(t, dict) else t) for t in transversales]
     alto = max([alto] + [h for _, h in trans])
@@ -191,7 +183,7 @@ def revisar_nudo(columna: dict, izq: dict | None, der: dict | None, Pu_kN, Pu_su
     `borde_cm`, del eje de la viga al costado más cercano de la columna, si no va centrada.
     Sin `As_losa_cm2` el nudo puede quedar «por revisar»: va 0 si no hay losa.
     En la columna, `n_b` y `n_h` son las barras en cada cara de ancho b y de largo h, con las de
-    esquina en las dos; sin ellos se reparten parejo.
+    esquina en las dos: los pone `procesar_columnas`, y sin ellos se reparten parejo.
 
     El cortante del nudo descuenta el de la columna de arriba, ΣMpr/`H_sup_m` (piso a piso, con
     el momento por igual arriba y abajo y el punto de inflexión a media altura). Sin
@@ -231,10 +223,12 @@ def revisar_nudo(columna: dict, izq: dict | None, der: dict | None, Pu_kN, Pu_su
          "Mnc_kNm": tuple(round(m, 1) for m in Mnc), "Mnb_kNm": round(Mnb, 1),
          "Mpr_vigas_kNm": round(Mpr, 1), "razon": round(razon, 3), "exige_razon": exige}
     if des:
+        # La tracción de una viga más la compresión de la otra, que en flexión pura vale lo que
+        # la tracción de su acero de abajo. No es el acero de arriba de las dos
         T = suma(lambda v, cara, k: k * fy * v["As"][cara] / 10, FY_PROBABLE)              # kN
         V_col = 0.0 if Pu_sup_kN is None or H_sup_m is None else Mpr / _largo_m({"L": H_sup_m}, 0)
         b_ef = min(col["ancho"] if v["b"] >= col["ancho"] else
-                   min(col["ancho"], v["b"] + col["prof"], 2 * (v["borde"] or col["ancho"] / 2))
+                   min(col["ancho"], v["b"] + col["prof"], 2 * v["borde"] if v["borde"] is not None else math.inf)
                    for v in vigas if v)
         gamma, caras = _gamma(col, vigas, transversales)
         phiVn = PHI_NUDO * gamma * raiz_fc_mpa(fc) * b_ef * col["prof"] / 10              # kN

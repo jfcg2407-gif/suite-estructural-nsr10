@@ -12,7 +12,8 @@ la carga axial es baja, se toma Vc = 0 (C.21.5.4.2). Estribos:
     Vs = Ve/φ − Vc      (φ de `vn_necesario`);   Av·fyt·d / s = Vs   (fyt ≤ 420, C.11.4.2)
     s_conf: `s_max_zona_confinada`, distinta para DES (C.21.5.3.2, Decreto 092
             de 2011) y DMO (C.21.3.4.6);  1er estribo ≤ 50 mm.
-    s_resto: `s_max_cortante`, d/2 y 600 mm, o la mitad si Vs es alto (C.11.4.5).
+    s_resto: `s_max_cortante`, d/2 y 600 mm, o la mitad si Vs es alto (C.11.4.5). Ahí Vc
+            cuenta siempre: C.21.5.4.2 solo lo anula en 2h.
     En las dos zonas, el estribo mínimo si Ve > ½·φ·Vc: `s_max_av_min` (C.11.4.6).
     Vs tiene un tope que solo sube con la sección o el f'c: `vs_maximo` (C.11.4.7.9).
 En DES la luz libre no baja de 4·d: `luz_libre_minima` (C.21.5.1.2). El ancho tiene
@@ -191,16 +192,21 @@ def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
     phi = PHI_V if es_des or max(Vn, Vc) >= V_Mn else PHI_V_FRAGIL
     Vs = max(Vn - Vc, 0.0)                     # kN
 
-    Vs_N = Vs * 1000.0
     fyt = min(fy, 420.0)                       # C.11.4.2
-    s_req = (Av_mm2 * fyt * d / Vs_N) if Vs_N > 0 else d / 2.0       # mm
+
+    def separaciones(Vs_kN):
+        """(la que pide ese Vs, la máxima), en mm. El mínimo de C.11.4.6.1, con el Vc de la
+        sección: C.21.5.4.2 solo lo anula en 2h."""
+        s_max = s_max_cortante(d, Vs_kN * 1000.0 / (b * d), fc)
+        if Ve > 0.5 * phi * Vc_seccion:
+            s_max = min(s_max, s_max_av_min(Av_mm2, b, fc, fyt))
+        return (Av_mm2 * fyt * d / (Vs_kN * 1000.0)) if Vs_kN > 0 else d / 2.0, s_max
+
     s_conf_max = s_max_zona_confinada(d, db_long_mm, db_estribo_mm, nivel)
-    s_max = s_max_cortante(d, Vs_N / (b * d), fc)
-    # C.11.4.6.1 con el Vc de la sección: C.21.5.4.2 solo lo anula en 2h
-    if Ve > 0.5 * phi * Vc_seccion:
-        s_max = min(s_max, s_max_av_min(Av_mm2, b, fc, fyt))
+    s_req, s_max = separaciones(Vs)
+    s_req_resto, s_max_resto = separaciones(max(Vn - Vc_seccion, 0.0))
     s_conf = _redondea(min(s_req, s_conf_max, s_max))
-    s_resto = _redondea(min(s_req, s_max))
+    s_resto = _redondea(min(s_req_resto, s_max_resto))
 
     avisos = []
     luz_min = luz_libre_minima(d, nivel) / 1000.0                    # m
@@ -232,14 +238,14 @@ def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
     #
     # No se sube el diámetro por cuenta propia: `Av_mm2` es un parámetro y esa
     # decisión —estribo mayor, más ramas o más sección— es de quien diseña.
-    s_min_provisto = max(s_conf, s_resto)
-    cumple_cortante = s_min_provisto <= s_req + 1e-9
+    # En 2h es donde menos separación se pide: si ahí alcanza, en el resto también.
+    cumple_cortante = s_conf <= s_req + 1e-9
     if not cumple_cortante:
         avisos.append(
-            f"El estribo de {Av_mm2:.0f} mm² a {s_min_provisto:.0f} mm no alcanza el Vs "
+            f"El estribo de {Av_mm2:.0f} mm² a {s_conf:.0f} mm no alcanza el Vs "
             f"requerido (pide {s_req:.0f} mm y el mínimo constructivo son 50 mm) — "
             f"subir el diámetro del estribo, agregar ramas o aumentar la sección.")
-    if s_min_provisto > s_max + 1e-9:
+    if s_conf > s_max + 1e-9:
         cumple_cortante = False
         avisos.append(
             f"La separación máxima por cortante es {s_max:.0f} mm (C.11.4.5) y el "

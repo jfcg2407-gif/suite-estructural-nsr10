@@ -118,31 +118,38 @@ class TestSeparacionMaximaPorCortante(unittest.TestCase):
                                    Vg_kN=40.0, recub=0.06, **kw)
 
     def test_disenar_cortante_baja_a_d_cuartos(self):
-        """9 cm² por cara: Mpr = 139.8 kN·m, Ve = 133.2 y Vs = 177.6 kN > 154.2
-        → d/4 = 85 → @75. Por resistencia alcanza con 114 y salía @100."""
-        r = self._r(9.0)
-        self.assertAlmostEqual(r["Vs"], 177.6, delta=0.1)
-        self.assertEqual(r["s_resto_m"], 0.075)
-
-    def test_por_debajo_del_limite_manda_la_resistencia(self):
-        """7 cm² por cara: Vs = 153.2 kN, pide 132 mm → @125."""
-        r = self._r(7.0)
-        self.assertAlmostEqual(r["Vs"], 153.2, delta=0.1)
-        self.assertEqual(r["s_resto_m"], 0.125)
-
-    def test_en_dmo_rige_igual(self):
-        """20 cm² por cara: Vs = 248.6 − 79.5 = 169.2 kN > 154.2."""
+        """20 cm² por cara, en DMO, donde el concreto cuenta en toda la viga: Vs = 169.2 kN > 154.2
+        → d/4 = 85 → @75. Por resistencia alcanza con 119 y salía @100."""
         r = self._r(20.0, nivel="DMO")
         self.assertAlmostEqual(r["Vs"], 169.2, delta=0.1)
+        self.assertAlmostEqual(r["s_req_mm"], 119.8, delta=0.15)
         self.assertEqual(r["s_resto_m"], 0.075)
 
-    def test_los_dos_modulos_dan_la_misma_separacion(self):
-        for As in (7.0, 9.0):
+    def test_en_des_el_concreto_cuenta_fuera_de_2h(self):
+        """C.21.5.4.2 lo anula solo en 2h. 9 cm² por cara: Mpr = 139.8 kN·m, Ve = 133.2 y en 2h
+        Vs = 177.6 kN. En el resto quedan 177.6 − 79.5 = 98.1, que piden 207 mm: manda d/2 = 170 →
+        @150. Con 12.5 cm² quedan 136.4, que piden 149 → @125. Salían @75 en los dos."""
+        for As, Vs, resto in ((9.0, 177.6, 0.150), (12.5, 215.9, 0.125)):
             r = self._r(As)
-            Av_m2m = r["Vs"] / (420.0 * 340.0)       # kN / (MPa·mm) = m²/m
-            de = despiece.estribos_viga(Av_m2m, 30.0, 40.0, 1.59, 3.0, fc=21.0)
-            self.assertAlmostEqual(r["s_resto_m"] * 100.0, de["s_resto_cm"],
-                                   msg=f"As={As}")
+            self.assertAlmostEqual(r["Vs"], Vs, delta=0.1)
+            self.assertEqual((r["Vc"], r["s_conf_m"], r["s_resto_m"]), (0.0, 0.075, resto))
+
+    def test_si_manda_la_gravedad_las_dos_zonas_piden_lo_mismo(self):
+        """El concreto ya cuenta en 2h: no se descuenta dos veces."""
+        r = CV.disenar_cortante(9.0, 9.0, 0.30, 0.40, 3.0, fc=21.0, fy=420.0, Vg_kN=130.0, recub=0.06)
+        self.assertAlmostEqual(r["Vc"], 79.5, delta=0.1)
+        self.assertAlmostEqual(r["Vs"], r["Ve"] / 0.75 - 79.5, delta=0.1)
+        self.assertEqual(r["s_resto_m"], 0.075)                      # Vs = 218 > 154.2 → d/4
+
+    def test_los_dos_modulos_dan_la_misma_separacion(self):
+        for As in (7.0, 9.0, 12.5):
+            r = self._r(As)
+            Av, resto = (Vs / (420.0 * 340.0) for Vs in (r["Vs"], r["Vs"] - 79.46))    # m²/m
+            de = despiece.estribos_viga(Av, 30.0, 40.0, 1.59, 3.0, fc=21.0, Av_resto_m2m=resto)
+            for zona in ("conf", "resto"):
+                self.assertAlmostEqual(r[f"s_{zona}_m"] * 100.0, de[f"s_{zona}_cm"], msg=(As, zona))
+            solo = despiece.estribos_viga(Av, 30.0, 40.0, 1.59, 3.0, fc=21.0)
+            self.assertLess(solo["s_resto_cm"], de["s_resto_cm"])                # sin él, el mismo Av
 
     def test_avisa_si_d_cuartos_baja_de_50_mm(self):
         """V25x24, d = 190 mm, Vs = 86.6 kN > 71.8: d/4 = 47.5 y el mínimo
@@ -188,12 +195,12 @@ class TestEstriboMinimo(unittest.TestCase):
 
     def test_en_des_el_umbral_usa_el_vc_de_la_seccion(self):
         """C.21.5.4.2 anula Vc en la zona confinada, no en el resto de la viga.
-        5 cm² por cara: Ve = 105.9 kN < 149.8, no se exige el mínimo y manda la
-        resistencia, 312 mm → @300."""
+        5 cm² por cara: Ve = 105.9 kN < 149.8, no se exige el mínimo. En el resto alcanza
+        el concreto y queda d/2 = 370 → @350; con el mínimo irían @275."""
         r = self._r(5.0, nivel="DES")
         self.assertTrue(r["vc_cero"])
         self.assertAlmostEqual(r["Ve"], 105.9, delta=0.1)
-        self.assertEqual(r["s_resto_m"], 0.3)
+        self.assertEqual(r["s_resto_m"], 0.35)
 
     def test_el_estribo_cuenta_con_420_como_maximo(self):
         """C.11.4.2: con acero de 500 MPa el estribo se calcula con 420."""
@@ -522,11 +529,10 @@ class TestPisoDe50mm(unittest.TestCase):
     EN_EL_HUECO = [(0.60, 0.90, 6.5, 125.5), (0.50, 0.80, 5.5, 83.5),
                    (0.40, 0.70, 6.5, 138.0)]
 
-    def _s_provisto(self, r, h_m, Av=AV_3_MM2, fy=420.0):
+    def _s_provisto(self, r, h_m, Av=AV_3_MM2, fy=420.0, zona="s_conf_m"):
         """Vs que de verdad entregan los estribos al espaciamiento devuelto."""
         d = (h_m - 0.05) * 1000.0
-        s = max(r["s_conf_m"], r["s_resto_m"]) * 1000.0
-        return Av * fy * d / s / 1000.0
+        return Av * fy * d / (r[zona] * 1000.0) / 1000.0
 
     def test_el_hueco_se_reporta(self):
         for b, h, L, As in self.EN_EL_HUECO:
@@ -579,6 +585,9 @@ class TestPisoDe50mm(unittest.TestCase):
                     continue
                 self.assertGreaterEqual(self._s_provisto(r, h) * 1.001, r["Vs"],
                                         msg=f"As={As} V{b*100:.0f}x{h*100:.0f}")
+                Vc = 0.17 * math.sqrt(28) * b * (h - 0.05) * 1000
+                self.assertGreaterEqual((self._s_provisto(r, h, zona="s_resto_m") + Vc) * 1.001,
+                                        r["Ve"] / 0.75, msg=f"As={As} V{b*100:.0f}x{h*100:.0f}, resto")
 
     def test_un_estribo_mayor_resuelve_el_hueco(self):
         """El aviso dice que se suba el diámetro, así que eso tiene que
