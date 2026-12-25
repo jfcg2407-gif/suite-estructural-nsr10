@@ -1022,6 +1022,39 @@ class TestEstabilidadGlobalDelMuro(unittest.TestCase):
         self.assertIn("sobrecarga", r)
 
 
+class TestLlaveSinSismo(unittest.TestCase):
+    """La llave solo contaba en el chequeo con sismo."""
+
+    MURO = dict(H=5.0, t_zapata=0.5, L_base=3.2, a_punta=0.7, t_pantalla=0.35, gamma_relleno=1.8,
+                phi_grados=30.0, sigma_adm=30.0, mu_friccion=0.45, D_empotramiento=1.0)
+    LLAVE = dict(d_llave=0.6, phi_cimentacion=32.0, gamma_cimentacion=1.9)
+
+    def test_a_mano(self):
+        """Kp = tan²(61°) = 3.2546; el diente empuja ½·3.2546·1.9·0.6² = 1.113 Tn/m. El suelo de
+        enfrente no cuenta (H.6.7(b)), aunque se declare el desplante."""
+        sin, con = verificar(**self.MURO), verificar(**self.MURO, **self.LLAVE)
+        s, c = sin["deslizamiento"], con["deslizamiento"]
+        self.assertAlmostEqual(c["aporte_llave"], 1.1131, places=4)
+        self.assertAlmostEqual(c["F_resistente"], s["F_resistente"] + 1.1131, places=4)
+        self.assertAlmostEqual(c["FS_sin_pasivo"], (s["F_resistente"] + 1.1131) / 7.5, places=4)
+        self.assertEqual((s["cumple"], c["cumple"]), (False, True))
+        self.assertEqual(s["aporte_llave"], 0.0)
+        for chequeo in ("volcamiento", "excentricidad", "capacidad_portante", "desplante"):
+            self.assertEqual(sin[chequeo], con[chequeo])
+
+    def test_la_cohesion_es_la_del_suelo_de_abajo(self):
+        c = verificar(**self.MURO, **self.LLAVE, cohesion=0.5)["deslizamiento"]
+        self.assertAlmostEqual(c["aporte_llave"], 1.1131 + 2 * 0.5 * math.sqrt(3.2546) * 0.6, places=3)
+
+    def test_pide_el_suelo_contra_el_que_empuja(self):
+        for falta in ("phi_cimentacion", "gamma_cimentacion"):
+            datos = {k: v for k, v in self.LLAVE.items() if k != falta}
+            with self.assertRaisesRegex(ValueError, "suelo de cimentación"):
+                verificar(**self.MURO, **datos)
+            with self.assertRaisesRegex(ValueError, "suelo de cimentación"):
+                verificar_sismo(**self.MURO, kh=0.1, **datos)
+
+
 class TestAguaDetrasDelMuro(unittest.TestCase):
     """H.6.5: agua detrás del muro. Con altura_agua = 0 todo queda como antes. Con agua, el
     relleno bajo el nivel freático empuja con γ' = γsat − γw, se suma el empuje del agua

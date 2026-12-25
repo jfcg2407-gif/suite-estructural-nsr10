@@ -298,6 +298,12 @@ def _validar_agua(H: float, hw: float, gamma: float, gamma_sat: float | None) ->
                              f"({gamma}) ni que el del agua ({GAMMA_AGUA})")
 
 
+def _exigir_cimentacion(d_llave: float, phi: float | None, gamma: float | None) -> None:
+    if d_llave > 0 and (phi is None or gamma is None):
+        raise ValueError("la llave empuja contra el suelo de cimentación: faltan "
+                         "phi_cimentacion y gamma_cimentacion")
+
+
 def _sin_sismo_con_agua(kh: float, hw: float) -> None:
     """Con sismo y agua no hay cuenta: Mononobe-Okabe no incluye el empuje hidrodinámico."""
     if kh and hw:
@@ -350,7 +356,9 @@ def verificar(H: float, t_zapata: float, L_base: float, a_punta: float,
               cohesion: float = 0.0, usar_pasivo: bool = False,
               gamma_concreto: float = GAMMA_CONCRETO,
               ka: float | None = None, altura_agua: float = 0.0,
-              gamma_sat: float | None = None) -> dict:
+              gamma_sat: float | None = None, d_llave: float = 0.0,
+              phi_cimentacion: float | None = None,
+              gamma_cimentacion: float | None = None) -> dict:
     """Estabilidad externa completa del muro en voladizo.
 
     Devuelve cada chequeo con su valor, su mínimo y su veredicto, más el detalle de
@@ -372,8 +380,13 @@ def verificar(H: float, t_zapata: float, L_base: float, a_punta: float,
         altura_agua:      nivel del agua detrás del muro sobre el fondo de la zapata [m];
                           0 = sin agua
         gamma_sat:        peso específico del relleno saturado [Tn/m³]; obligatorio con agua
+        d_llave:          altura de la llave bajo la zapata [m]. Pide `phi_cimentacion` y
+                          `gamma_cimentacion`, del suelo contra el que empuja (el sumergido, si
+                          está bajo el agua); `cohesion` también es la de ese suelo
     """
     _validar_agua(H, altura_agua, gamma_relleno, gamma_sat)
+    _exigir_cimentacion(d_llave, phi_cimentacion, gamma_cimentacion)
+    llave = llave_cortante(d_llave, 0.0, gamma_cimentacion, phi_cimentacion, cohesion)
     act = empuje_activo(H, gamma_relleno, phi_grados, q=q, ka=ka,
                         hw=altura_agua, gamma_sat=gamma_sat)
     pes = pesos_muro(H, t_zapata, L_base, a_punta, t_pantalla,
@@ -393,11 +406,11 @@ def verificar(H: float, t_zapata: float, L_base: float, a_punta: float,
     M_volc = act["M_volcador"] + M_U
     fs_vol = M_est / M_volc if M_volc else float("inf")
 
-    # Deslizamiento: fricción sobre el peso que queda después de la subpresión
-    F_friccion = (pes["W"] - U) * mu_friccion
-    F_resistente = F_friccion + Ep_util
+    # Deslizamiento: la llave y la fricción sobre el peso que queda después de la subpresión
+    F_base = (pes["W"] - U) * mu_friccion + llave["delta_Ep"]
+    F_resistente = F_base + Ep_util
     fs_desl, fs_sin_pasivo = (F / act["E"] if act["E"] else float("inf")
-                              for F in (F_resistente, F_friccion))
+                              for F in (F_resistente, F_base))
 
     # Presiones y excentricidad: la sobrecarga puede no estar, quedar solo detrás del
     # talón (empuja y no pesa) o cubrir todo el relleno. Manda la peor en cada chequeo;
@@ -421,6 +434,7 @@ def verificar(H: float, t_zapata: float, L_base: float, a_punta: float,
         "deslizamiento": {"FS": fs_desl, "FS_sin_pasivo": fs_sin_pasivo,
                           "minimo": FS_DESLIZAMIENTO_MIN,
                           "cumple": fs_sin_pasivo >= FS_DESLIZAMIENTO_MIN,
+                          "aporte_llave": llave["delta_Ep"],
                           "F_resistente": F_resistente, "F_actuante": act["E"]},
         "excentricidad": exc,
         "capacidad_portante": {"sigma_max": pres["sigma_max"],
@@ -432,7 +446,7 @@ def verificar(H: float, t_zapata: float, L_base: float, a_punta: float,
             "E_agua_Tn_m": act["Eagua"], "E_suelo_bajo_agua_Tn_m": act["Esat"],
             "U_Tn_m": U, "brazo_U_m": 2.0 * L_base / 3.0, "M_U_Tn_m": M_U}
     return {"empuje": act, "pasivo": pas, "pesos": pes, "presiones": pres,
-            "casos": casos, "agua": agua, "drenaje": DRENAJE_H65, **chequeos,
+            "casos": casos, "agua": agua, "drenaje": DRENAJE_H65, "llave": llave, **chequeos,
             **_veredicto(chequeos)}
 
 
@@ -1057,10 +1071,8 @@ def verificar_sismo(H: float, t_zapata: float, L_base: float, a_punta: float,
         raise ValueError("con sismo no hay empuje del agua (Mononobe-Okabe no lo incluye): "
                          "no se calcula con altura_agua > 0")
     kpe = None
+    _exigir_cimentacion(d_llave, phi_cimentacion, gamma_cimentacion)
     if d_llave > 0:
-        if phi_cimentacion is None or gamma_cimentacion is None:
-            raise ValueError("la llave empuja contra el suelo de cimentación: faltan "
-                             "phi_cimentacion y gamma_cimentacion")
         pasivo = kpe_mononobe_okabe(phi_cimentacion, kh, kv)
         kpe = pasivo["kpe"]
     llave = llave_cortante(d_llave if kpe else 0.0, 0.0,
