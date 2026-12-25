@@ -378,26 +378,28 @@ class TestDeformacionMinimaViga(unittest.TestCase):
 
     def test_a_mano(self):
         """V40x30, d = 24: con εt = 0.004, c = 10.29 cm y el concreto da 0.85·21·40·8.74
-        = 624 kN. Los 6 #7 de arriba halan 23.22·414 = 961 kN. En DMO van 6 #4 abajo,
-        que ayudan con 7.74·232 = 180 kN y no alcanzan; en DES, 4 #7, con 359, sí."""
-        f = self._una("DMO")
-        self.assertEqual((f["sup_propuesta"], f["inf_propuesta"]),
-                         ('6Ø7/8" (#7)', '6Ø1/2" (#4)'))
-        self.assertFalse(f["cumple_cuantia"])
-        self.assertEqual(f["estado"], "error")
-        f = self._una("DES")
-        self.assertEqual((f["sup_propuesta"], f["inf_propuesta"]),
-                         ('6Ø7/8" (#7)', '4Ø7/8" (#7)'))
-        self.assertTrue(f["cumple_cuantia"])
-        self.assertEqual(f["estado"], "ok")
+        = 624 kN. Los 6 #7 de arriba halan 23.22·414 = 961 kN. En DMO irían 6 #4 abajo,
+        que ayudan con 7.74·232 = 180 kN y no alcanzan. Faltan 337/0.232 = 14.5 cm²: 4 #7, que
+        en DES ya van por la mitad de lo de arriba."""
+        fc, fy = 21 * 10.19716, 414 * 10.19716
+        for abajo, alcanza in ((7.74, False), (14.2, False), (15.48, True)):
+            self.assertIs(despiece.cumple_cuantia_viga({"As_prop_cm2": 23.22}, {"As_prop_cm2": abajo},
+                                                       40, 30, 24, fc, fy), alcanza)
+        for nivel in ("DMO", "DES"):
+            f = self._una(nivel)
+            self.assertEqual((f["sup_propuesta"], f["inf_propuesta"]),
+                             ('6Ø7/8" (#7)', '4Ø7/8" (#7)'))
+            self.assertTrue(f["cumple_cuantia"])
+            self.assertEqual(f["estado"], "ok")
 
     def test_al_borde(self):
         """V35x35, d = 29: el concreto da 660 kN y los 4 #4 de arriba, 5.16·292 = 151. Los 5
         #7 de abajo halan 19.35·414 = 801 kN: alcanza por el 1 %. V40x40, d = 34: 884 y
-        11.36·335 = 381 dan 1265 kN, y los 6 #8 de arriba halan 30.6·414 = 1267: no."""
+        11.36·335 = 381 dan 1265 kN, y los 6 #8 de arriba halan 30.6·414 = 1267: no, así que
+        abajo van 4 #7 en vez de 4 #6."""
         for nivel, seccion, cara, As, barras in (
                 ("DES", "V35x35", "As_bot_m2", 18, ('4Ø1/2" (#4)', '5Ø7/8" (#7)', "ok")),
-                ("DMO", "V40x40", "As_top_m2", 26, ('6Ø1" (#8)', '4Ø3/4" (#6)', "error"))):
+                ("DMO", "V40x40", "As_top_m2", 26, ('6Ø1" (#8)', '4Ø7/8" (#7)', "ok"))):
             viga = {"seccion": seccion, "L": 6.0, cara: As / 1e4}
             f = despiece.procesar_vigas([viga], nivel=nivel)[0]
             self.assertEqual((f["sup_propuesta"], f["inf_propuesta"], f["estado"]), barras)
@@ -405,7 +407,36 @@ class TestDeformacionMinimaViga(unittest.TestCase):
     def test_tambien_con_el_acero_abajo(self):
         viga = {"seccion": "V40x30", "L": 6.0, "As_bot_m2": 22e-4}
         f = despiece.procesar_vigas([viga], nivel="DMO")[0]
-        self.assertFalse(f["cumple_cuantia"])
+        self.assertEqual((f["sup_propuesta"], f["inf_propuesta"], f["cumple_cuantia"]),
+                         ('4Ø7/8" (#7)', '6Ø7/8" (#7)', True))
+
+    def test_el_acero_de_mas_es_el_justo_y_no_siempre_alcanza(self):
+        """Con un poco menos en la otra cara ya no cumple. Y si las barras de tracción pasan del
+        2.5 %, no hay acero que lo arregle: sigue en error con la propuesta de siempre."""
+        random.seed(3)
+        agregadas = 0
+        for _ in range(1500):
+            b, h = random.choice((30, 35, 40, 50)), random.choice((30, 35, 40, 50))
+            A = b * (h - 6)
+            As = [random.uniform(0.014, 0.026) * A, random.uniform(0.003, 0.012) * A]
+            random.shuffle(As)
+            nivel = random.choice(("DES", "DMO"))
+            f = despiece.procesar_vigas([{"seccion": f"V{b}x{h}", "L": 6.0, "As_top_m2": As[0] / 1e4,
+                                          "As_bot_m2": As[1] / 1e4}], nivel=nivel)[0]
+            minimo = f["As_min_cm2"]
+            justas = despiece.barras_viga(max(As[0], minimo), max(As[1], minimo), b, 12, nivel)
+            puestas = [f["As_sup_prop"], f["As_inf_prop"]]
+            if puestas == [x["As_prop_cm2"] for x in justas]:
+                self.assertTrue(f["cumple_cuantia"] or not f["cabe"] or max(puestas) > 0.025 * A, msg=(b, h, As))
+                continue
+            agregadas += 1
+            self.assertTrue(f["cumple_cuantia"])
+            menor = puestas.index(min(puestas))
+            self.assertGreater(puestas[menor], justas[menor]["As_prop_cm2"])       # solo crece esa
+            self.assertEqual(puestas[1 - menor], justas[1 - menor]["As_prop_cm2"])
+            fc, fy = 21 * 10.19716, 414 * 10.19716
+            self.assertFalse(despiece.cumple_cuantia_viga(*justas, b, h, h - 6, fc, fy))
+        self.assertGreater(agregadas, 40)
 
 
 class TestResistenciaMinimaViga(unittest.TestCase):

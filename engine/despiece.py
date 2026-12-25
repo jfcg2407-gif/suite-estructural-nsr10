@@ -671,8 +671,9 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
     Lo mismo con una viga de menos de 26 cm de alto en `cumple_confinamiento`: en 2h
     irían a menos de 5 cm (`estribos_viga`).
     Si el acero de una cara no entra en una capa (C.7.6.1) sale `cabe` en False y
-    estado «error». Si las barras de una cara pasan de `RHO_MAX_VIGA`, o son tantas que
-    no llegan a εt = 0.004 (`flexion.chequeo_cuantia`), lo mismo en `cumple_cuantia`.
+    estado «error». Si las barras de una cara son tantas que no llegan a εt = 0.004
+    (`flexion.chequeo_cuantia`), se agrega acero en la otra; si no alcanza, o si pasan de
+    `RHO_MAX_VIGA`, lo mismo en `cumple_cuantia`.
     `traslapo_sup_m` y `traslapo_inf_m` = lo que mide cada traslapo. Si no entra fuera de 2h
     (DES, C.21.5.2.3) o de los nudos (DMO, C.21.3.4.5) sale `cabe_traslapo` en False: las
     barras tienen que pasar corridas por esa luz.
@@ -689,8 +690,20 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
         As_min = max(0.25 * math.sqrt(fc) / fy, 1.4 / fy) * b * d   # cm²
         As_sup, As_inf = (float(v.get(k, 0)) * 1e4 for k in ("As_top_m2", "As_bot_m2"))
         # Si no entran en una capa, proponer_barras usa barras MÁS grandes.
-        sup, inf = barras_viga(max(As_sup, As_min), max(As_inf, As_min), b, n_max=12,
-                               nivel=nivel)
+        materiales = fc * KGCM2_POR_MPA, fy * KGCM2_POR_MPA
+        pedidas = [max(As_sup, As_min), max(As_inf, As_min)]
+        otras = sup, inf = barras_viga(*pedidas, b, n_max=12, nivel=nivel)
+        cumple_cuantia = cumple_cuantia_viga(sup, inf, b, h, d, *materiales)
+        while not cumple_cuantia and otras[0]["cabe"] and otras[1]["cabe"]:
+            # Con más acero en la cara comprimida, el de tracción llega a εt = 0.004 (C.10.3.5)
+            puestas = [cara["As_prop_cm2"] for cara in otras]
+            if puestas[0] == puestas[1]:
+                break
+            menor = puestas.index(min(puestas))
+            pedidas[menor] = puestas[menor] + 0.01
+            otras = barras_viga(*pedidas, b, n_max=12, nivel=nivel)
+            if cumple_cuantia_viga(*otras, b, h, d, *materiales):
+                (sup, inf), cumple_cuantia = otras, True
         cabe = sup["cabe"] and inf["cabe"]
         estado = "ok" if cabe and not v.get("error") else "error"   # 2 capas u otra sección
         # C.21.5.3.2(b) / C.21.3.4.6(b): el db de la barra MÁS PEQUEÑA de las dos
@@ -699,8 +712,6 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
         luz = _largo_m(v, 5.0)
         cumple_luz = luz >= luz_libre_minima(d * 10.0, nivel) / 1000.0 - 1e-9
         cumple_ancho = b * 10.0 >= ancho_minimo(h * 10.0, nivel) - 1e-6
-        cumple_cuantia = cumple_cuantia_viga(sup, inf, b, h, d, fc * KGCM2_POR_MPA,
-                                             fy * KGCM2_POR_MPA)
         lap_sup, lap_inf = _lap_m(sup["barra"], fc, fy, superior=True), _lap_m(inf["barra"], fc, fy)
         Av = float(v.get("Av_m2m", 0))
         if es_nivel_des(nivel):
