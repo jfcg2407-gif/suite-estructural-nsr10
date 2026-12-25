@@ -888,6 +888,19 @@ class TestProcesarVigas(unittest.TestCase):
                              (cumple, "ok" if cumple else "error"), msg=caso)
             self.assertTrue(f["cumple_cortante"] and f["cumple_luz"], msg=caso)
 
+    def test_la_cuantia_no_pasa_del_dos_y_medio_por_ciento(self):
+        """C.21.5.2.1 (DES) y C.21.3.4.3 (DMO): ρ ≤ 0.025 arriba y abajo. A una V25x30
+        solo le entran 3 #8 para 14 cm²: 15.3 en 25×24 son 2.55 %, y salía «ok». Con 5 cm
+        más de altura las mismas barras son 2.11 %."""
+        for nivel, cara in itertools.product(("DES", "DMO"), ("As_top_m2", "As_bot_m2")):
+            for seccion, cumple in (("V25x30", False), ("V25x35", True)):
+                viga = {"seccion": seccion, "L": 6.0, "As_top_m2": 4e-4, "As_bot_m2": 4e-4}
+                f = despiece.procesar_vigas([{**viga, cara: 14e-4}], nivel=nivel)[0]
+                caso = (seccion, nivel, cara, f["sup_propuesta"], f["inf_propuesta"])
+                self.assertIn('3Ø1" (#8)', caso, msg=caso)
+                self.assertEqual((f["cabe"], f["cumple_cuantia"], f["estado"]),
+                                 (True, cumple, "ok" if cumple else "error"), msg=caso)
+
     def test_seccion_desconocida_usa_el_default(self):
         self.assertEqual(despiece._dims_cm("PLACA"), (30.0, 30.0))
 

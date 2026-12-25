@@ -30,6 +30,7 @@ ECU = 0.003          # deformación última del concreto — C.10.2.3
 EPS_T_MIN = 0.004    # C.10.3.5: εt mínimo en elementos a flexión
 EPS_T_TC = 0.005     # C.9.3.2: por encima, controlada por tracción → φ = 0.90
 RHO_TEMP = 0.0018    # retracción y temperatura (C.7.12) — losas y zapatas
+RHO_MAX_VIGA = 0.025 # vigas de pórtico, cada cara: C.21.5.2.1 (DES) y C.21.3.4.3 (DMO)
 
 
 def phi_flexion(eps_t: float, fy: float) -> float:
