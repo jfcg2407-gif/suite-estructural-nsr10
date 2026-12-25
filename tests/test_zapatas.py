@@ -126,6 +126,31 @@ class TestSoloMuerta(unittest.TestCase):
         self.assertAlmostEqual(z["arranques"]["Pu"], 56.0, places=6)
 
 
+class TestMallaDeArribaDeLaEsquinera(unittest.TestCase):
+
+    def test_la_diagonal(self):
+        """La losa se apoya en dos vigas que no aguantan torsión: la esquina libre sube y se dobla por
+        la diagonal, con tracción arriba. Líneas de rotura: q·vx·vy/3 = m_y·vx/vy + m_x·vy/vx. La
+        malla mínima usa a lo sumo 0.80 en 1.210 casos al azar; acá, una muestra."""
+        def m(texto, ancho, h):                                    # φMn, Tn·m por metro
+            n, num = map(int, re.match(r"(\d+)Ø.*#(\d)", texto).groups())
+            As = n * {4: 1.29, 5: 1.99, 6: 2.84, 7: 3.87, 8: 5.10}[num] / ancho
+            return 0.9 * As * 4200 * (h * 100 - 7.5 - 2.54 - As * 4200 / (2 * 0.85 * 210 * 100)) / 1e5
+        rnd, cumplen = random.Random(9), 0
+        for _ in range(25):
+            PD, P2 = rnd.uniform(15, 60), rnd.uniform(60, 130)
+            r = zapata_esquinera(PD, PD * 0.4, P2, P2 * 0.3, rnd.uniform(4, 7), 0.4, P2, P2 * 0.3, rnd.uniform(4, 7),
+                                 0.4, 0.4, rnd.uniform(1.2, 3.5), 1.5, 1.8)
+            if not r["cumple_todo"]:
+                continue
+            cumplen += 1
+            z = r["esquinera"]
+            A, B, vx, vy = z["Lx"], z["Ly"], z["Lx"] - 0.4, z["Ly"] - 0.4
+            resiste = m(z["barras_sup_y"], A, z["h"]) * vx / vy + m(z["barras_sup_x"], B, z["h"]) * vy / vx
+            self.assertLess(z["RNU"] / (A * B) * vx * vy / 3, resiste)
+        self.assertGreater(cumplen, 12)
+
+
 class TestMinimosDeLaViga(unittest.TestCase):
 
     def test_estribo_minimo(self):

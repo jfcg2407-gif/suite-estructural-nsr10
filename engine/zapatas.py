@@ -462,7 +462,9 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
     además del axial dimensiona por **presión biaxial**: agranda B hasta que
     σmax ≤ σn y la resultante caiga en el núcleo (sin despegue), y amplifica la
     presión de diseño por el momento. Con Mx=My=0 el resultado es idéntico al
-    concéntrico (regresión intacta).
+    concéntrico (regresión intacta). Van con PD + PL: si el momento es de la carga
+    muerta, sin la viva pesa más que acá, y hay que correrla también con PL = 0
+    (B.2.3.1).
 
     `B_min` = lado mínimo (m) para FORZAR una zapata más grande que la que pide
     la presión — típico cuando el ASENTAMIENTO gobierna (más área → menos
@@ -1173,8 +1175,9 @@ def zapata_esquinera(PD: float, PL: float,
     el ancho de la columna y L/7 de alto hasta que alcanza. La losa se diseña en cada
     dirección con el voladizo completo, de la columna al otro borde, sin repartir la carga
     entre las dos (lado seguro). Como vuela hacia un solo lado de cada viga, lleva además
-    malla mínima arriba; la torsión de las vigas (C.11.5) no se revisa. Las vecinas reciben
-    P2 − H.
+    malla mínima arriba. La torsión de las vigas (C.11.5) no se revisa ni se cuenta con ella:
+    la losa llega a las dos vigas doblándose por la diagonal, y para eso alcanza esa malla
+    (líneas de rotura). Las vecinas reciben P2 − H.
 
     PD,PL          carga de servicio de la columna esquinera (Tn).
     PDx,PLx,Lx,t_x  vecina interior en X: carga, distancia entre ejes (m), lado (m).

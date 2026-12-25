@@ -254,12 +254,13 @@ def zapata_combinada(PD1: float, PL1: float, PD2: float, PL2: float, L: float,
     voladizo = VUELO_MIN + a2 / 2
     S = _ceil5(a1 / 2 + L + voladizo if lindero
                else 2 * max(x_R + a1 / 2 + VUELO_MIN, L - x_R + voladizo))
-    primero, mejor, sin_mejora, presion = S, None, 0, False
+    primero, mejor, sin_mejora, presion, apoya = S, None, 0, False, False
     altos = [round(H_MIN_CONECTADA + 0.05 * i, 2)
              for i in range(round((H_MAX_CONECTADA - H_MIN_CONECTADA) / 0.05) + 1)]
     intento = None                                       # para mostrar algo si ninguna cumple
     while S <= LADO_TOPE + 1e-9 and sin_mejora < PACIENCIA:
         B0, sin_mejora = _ancho_por_presion(S), sin_mejora + (mejor is not None)
+        apoya |= B0 < math.inf                           # algún largo no despega
         if B0 <= ancho_max + 1e-9:
             presion, x1 = True, _x1(S)
             caras = x1 - a1 / 2, x1 + a1 / 2, x1 + L - a2 / 2, x1 + L + a2 / 2
@@ -292,9 +293,9 @@ def zapata_combinada(PD1: float, PL1: float, PD2: float, PL2: float, L: float,
     if not presion:
         mem.append("⚠ NO CUMPLE presión: " + (
             f"la resultante cae a {x_R + a1 / 2:.2f} m del lindero y la zapata, que tiene que llegar "
-            f"a la otra columna, tiene el centro a {primero / 2:.2f} m: se despega o pasa de σn. "
+            f"a la otra columna, tiene el centro a {primero / 2:.2f} m: se despega. "
             f"Revisar tipología (viga de conexión, trapezoidal, losa o pilotes)."
-            if lindero else f"ninguna de hasta {LADO_TOPE:g} m de largo y {ancho_max:g} de ancho "
+            if lindero and not apoya else f"ninguna de hasta {LADO_TOPE:g} m de largo y {ancho_max:g} de ancho "
             f"alcanza. Revisar tipología (losa o pilotes)."))
     inf, sup = r["inf"], r["sup"]
     signo = "≤" if r["Vu"] <= r["phiVc"] else "⚠ >"

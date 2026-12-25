@@ -253,6 +253,15 @@ class TestLindero(unittest.TestCase):
         self.assertIn("el centro a 2.08 m", " ".join(r["memoria"]))
 
 
+    def test_dice_si_es_por_el_ancho_pedido(self):
+        """La misma zapata cumple con 1.35 de ancho; con 0.60 de tope no es culpa de la resultante."""
+        r = zapata_combinada(**JORGE, lindero=True, B_max=0.60)
+        self.assertFalse(r["cumple_presion"] or r["cumple_todo"])
+        memoria = " ".join(r["memoria"])
+        self.assertIn("ninguna de hasta 12 m de largo y 0.6 de ancho alcanza", memoria)
+        self.assertNotIn("la resultante cae", memoria)
+
+
 class TestPunzonamiento(unittest.TestCase):
     """Columna de 0.40×0.40 con 100 Tn y d = 50 cm, en una zapata de 3.00 de ancho sobre la que el
     suelo empuja 60 Tn/m, 20 Tn/m²."""

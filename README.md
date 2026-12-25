@@ -10,7 +10,7 @@ This repository is the **public, self-contained core** of a larger desktop
 application: the pure NSR-10 calculation modules and their test suite. The full
 app (Streamlit UI, live ETABS COM integration, Revit/BIM export, and client
 projects) is private. Everything here runs standalone with `numpy` and the
-standard library — **1138 unit tests, all green**.
+standard library — **1140 unit tests, all green**.
 
 > Built solo as an engineering + software portfolio by a civil engineer who
 > codes. Domain: earthquake-resistant design of concrete frames (NSR-10 Title A
@@ -86,6 +86,10 @@ verified — none of it rests on a number copied from somewhere:
 - **Footings** reproduce the statics of a professional strap-footing spreadsheet (soil
   reaction, footing area, beam moment). Where the sheet falls short of the code — stirrups,
   punching with column moment, steel banded under the column — the module follows the code.
+  Isolated, connected, corner and combined footings were then judged by a second implementation,
+  written from the code text without seeing this one, on 2,562, 287, 179 and 259 random designs.
+  That is how the straight-bar anchorage and two beam minimums got fixed. 1,842 columns and 937
+  beams went through the same check.
 - **Retaining walls** calibrated against three professional spreadsheets, each
   one re-derived outside Excel first. One of them turned out to use a `Ka` that
   does not follow Rankine from its own stated `φ` — so the module takes an
@@ -169,7 +173,7 @@ python -m unittest discover -s tests -v
 ```
 
 ```
-Ran 1138 tests ... OK
+Ran 1140 tests ... OK
 ```
 
 ## Tech stack (full application)
