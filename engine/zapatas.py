@@ -56,7 +56,11 @@ def _ceil5(v: float, minimo: float = 0.0) -> float:
 def presion_neta(sigma_t: float, hf: float, gamma_m: float,
                  s_piso: float = 0.4) -> float:
     """σn [Tn/m²] = σt·10 − hf·γm − sobrecarga de piso. Lo que queda del suelo
-    para la carga de la columna, descontando el relleno encima de la zapata."""
+    para la carga de la columna.
+
+    `hf` = profundidad del fondo de la zapata [m]. `gamma_m` = peso promedio de todo lo que hay
+    encima de ese fondo, el suelo y la zapata [Tn/m³]: con el del suelo solo, el peso propio se
+    queda sin contar (de 0.2 a 0.5 Tn/m²)."""
     return sigma_t * 10.0 - hf * gamma_m - s_piso
 
 
@@ -223,11 +227,72 @@ def _parrilla(x: tuple, y: tuple, h: float, fc: float, fy: float) -> tuple[dict,
                  for c, pide in zip(capas, (x, y), strict=True))
 
 
+PHI_APOYO = 0.65                 # aplastamiento del concreto, C.9.3.2.4
+
+
+def _union(arranques, Pu: float, t: tuple[float, float], fc: float, fy: float) -> dict | None:
+    """Lo que pide el paso de la columna a la zapata (C.15.8) con sus barras, `arranques` =
+    (cuántas, número). None si no se dan. En Tn, cm² y cm:
+
+    `apoyo`    lo que pasa por aplastamiento, φ·0.85·f'c·A1 (C.10.14.1), con el f'c de la zapata
+               y sin contar lo que la ensancha;
+    `As_pide`  lo que cruza por barras: el resto de Pu, y al menos 0.005·Ag (C.15.8.2.1);
+    `largo`    su desarrollo a compresión (C.12.3.2). Criterio: completo, aunque sobre acero;
+               así cubre el del gancho a tracción que piden las columnas DES (C.21.12.2.1)."""
+    if arranques is None:
+        return None
+    nombres = {num: nombre for nombre, num in NUM_BARRA.items() if nombre in DB_CM}
+    try:
+        n, num = arranques
+        nombre = nombres[num]
+    except (TypeError, ValueError, KeyError):
+        nombre = n = None
+    if not n or n < 0:
+        raise ValueError(f"arranques = {arranques}: va (cuántas, número), como (8, 6) para 8 #6, "
+                         f"de la #{min(nombres)} a la #{max(nombres)}")
+    A1 = t[0] * t[1] * 1e4
+    apoyo = PHI_APOYO * 0.85 * fc * A1 / 1000
+    return {"Pu": Pu, "apoyo": apoyo, "As_hay": n * dict(BARRAS)[nombre],
+            "As_pide": max(0.005 * A1, (Pu - apoyo) * 1000 / (PHI_APOYO * fy)),
+            "largo": flexion.desarrollo_a_compresion(DB_CM[nombre], fc, fy)}
+
+
+def _entra(union: dict | None, h: float, *capas: dict) -> dict:
+    """Para `_peralte`: la `union` con una zapata de `h` metros. Las barras bajan hasta la
+    parrilla, y ahí doblan."""
+    if union is None:
+        return {"union": None, "arranques": True}
+    hay = round(h * 100 - 7.5 - sum(c["db"] for c in capas), 6)
+    return {"union": {**union, "hay": hay, "cumple": union["As_hay"] >= union["As_pide"]
+                      and hay >= union["largo"]},
+            "arranques": hay >= union["largo"]}
+
+
+def _dice_union(**uniones: dict | None) -> tuple[bool | None, list[str]]:
+    """(¿cumplen?, renglones de la memoria) de las uniones, cada una con el nombre de su dato.
+    None si alguna no se revisó y las demás cumplen."""
+    def signo(a, b):
+        return ">" if a > b else "≤"
+    mem = [f"Paso de la columna a la zapata ({dato}, C.15.8): Pu {u['Pu']:.1f} "
+           f"{signo(u['Pu'], u['apoyo'])} {u['apoyo']:.1f} Tn por aplastamiento · barras que "
+           f"cruzan: {u['As_hay']:.1f} cm² {'≥' if u['As_hay'] >= u['As_pide'] else '<'} "
+           f"{u['As_pide']:.1f} · se desarrollan en {u['largo']:.0f} cm "
+           f"{signo(u['largo'], u['hay'])} {u['hay']:.0f}{'' if u['cumple'] else ' ⚠ NO CUMPLE'}"
+           for dato, u in uniones.items() if u]
+    faltan = [dato for dato, u in uniones.items() if u is None]
+    if faltan:
+        mem.append("Sin revisar: el paso de la columna a la zapata (C.15.8). Faltan sus barras, en "
+                   + ", ".join(faltan) + ".")
+    if not all(u["cumple"] for u in uniones.values() if u):
+        return False, mem
+    return None if faltan else True, mem
+
+
 def _peralte(h_min: float, h_max: float, con) -> tuple[float, dict]:
-    """(h, con(h)) con el menor h, de 5 en 5 cm, en que pasan "corte" y "flexion"; si no pasa
-    con ninguno, el tope. `con(h)` hace los chequeos."""
+    """(h, con(h)) con el menor h, de 5 en 5 cm, en que pasan "corte", "flexion" y "arranques";
+    si no pasa con ninguno, el tope. `con(h)` hace los chequeos."""
     h, chk = h_min, con(h_min)
-    while h < h_max and not (chk["corte"] and chk["flexion"]):
+    while h < h_max and not (chk["corte"] and chk["flexion"] and chk["arranques"]):
         h = round(h + 0.05, 2)
         chk = con(h)
     return h, chk
@@ -376,7 +441,8 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
                    combo: tuple = COMBO_NSR10, s_piso: float = 0.4,
                    Mx: float = 0.0, My: float = 0.0,
                    factor_sismo: float = 1.0, permite_despegue: bool = False,
-                   contacto_min: float = 0.5, B_min: float = 0.0) -> dict:
+                   contacto_min: float = 0.5, B_min: float = 0.0,
+                   arranques: tuple[int, int] | None = None) -> dict:
     """Zapata aislada cuadrada. Cargas en Tn, dims en m.
 
     Mx, My = momentos de servicio en la base de la columna (Tn·m). Si se dan,
@@ -387,7 +453,13 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
 
     `B_min` = lado mínimo (m) para FORZAR una zapata más grande que la que pide
     la presión — típico cuando el ASENTAMIENTO gobierna (más área → menos
-    presión → menos Se). 0 = automático (sin piso)."""
+    presión → menos Se). 0 = automático (sin piso).
+
+    `factor_sismo` sube la presión admisible donde se revisa el momento. El área que pide la
+    carga vertical sale siempre con σn, en las tres zapatas.
+
+    `arranques` = las barras de la columna, (cuántas, número): (8, 6) son 8 #6. Con ellas se
+    revisa cómo pasa la carga a la zapata y el alto crece hasta que se desarrollan (C.15.8)."""
     mem: list[str] = []
     cd, cl = combo
     P = PD + PL
@@ -463,6 +535,7 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
 
     # En la dirección corta, 2/(β + 1) del acero va en una franja del ancho del lado corto
     # (C.15.4.4.2). Como se reparte parejo, en todo el largo queda β veces eso
+    union = _union(arranques, Pu, (t1, t2), fc, fy)
     beta = max(Bx, By) / min(Bx, By)
     veces_x, veces_y = (2 * beta / (beta + 1) if corta else 1.0 for corta in (Bx < By, By < Bx))
 
@@ -473,7 +546,7 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
                               d * 100)
         phiVcp = PHI_CORTE * flexion.vc_punzonamiento(200 * (t1 + t2 + 2 * d), d * 100, fc,
                                                       t1 * 100, t2 * 100)
-        return {"x": x, "y": y, "Vup": Vup, "phiVcp": phiVcp,
+        return {"x": x, "y": y, "Vup": Vup, "phiVcp": phiVcp, **_entra(union, h_v, x, y),
                 "corte": (Vup <= phiVcp and _pasa_uni(wnu, By, lv_x, x["d"], fc)
                           and _pasa_uni(wnu, Bx, lv_y, y["d"], fc)),
                 "flexion": x["permitida"] and y["permitida"]}
@@ -515,6 +588,9 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
                    f"{parejo / beta:.1f} de {pide:.1f} cm² en los {min(Bx, By):.2f} m centrados "
                    f"en la columna y el resto a los lados; repartido parejo son {parejo:.1f} cm²")
 
+    cumple_arranques, memo = _dice_union(arranques=chk["union"])
+    mem += memo
+
     return {"tipo": "aislada", "B": Bx, "Bx": Bx, "By": By, "h": h,
             "sigma_n": round(sn, 2), "Az_req": round(Az, 3), "Wnu": round(wnu, 2),
             "Mu": round(max(Mu_x, Mu_y), 2), "As_cm2": As_x,
@@ -526,7 +602,9 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
             "ey": pb["ey"], "sin_despegue": pb["sin_despegue"],
             "contacto": round(contacto, 3), "cumple_presion": cumple_presion,
             "cumple_cortante": cumple_cortante, "cumple_flexion": cumple_flexion,
-            "cumple_todo": cumple_presion and cumple_cortante and cumple_flexion,
+            "arranques": chk["union"], "cumple_arranques": cumple_arranques,
+            "cumple_todo": (cumple_presion and cumple_cortante and cumple_flexion
+                            and cumple_arranques is not False),
             "memoria": mem, "combo": combo}
 
 
@@ -633,8 +711,8 @@ def _viga_conexion(Pu: float, RNU: float, S1: float, wvu: float, t1: float, b_v:
 
 def _zapata_interior(nombre: str, formula: str, P2ef: float, P2uef: float, M2x: float,
                      M2y: float, t2: tuple[float, float], sn: float, sn_chk: float,
-                     permite_despegue: bool, contacto_min: float, fc: float, fy: float
-                     ) -> tuple[dict, list[str]]:
+                     permite_despegue: bool, contacto_min: float, fc: float, fy: float,
+                     union: dict | None) -> tuple[dict, list[str]]:
     """Zapata cuadrada de la columna que sujeta la viga, de `t2` = (en X, en Y): le queda P2ef,
     lo que pesa menos lo que la viga la levanta. La parrilla es igual en los dos sentidos, con
     el voladizo del lado corto. Devuelve la zapata y sus renglones de la memoria."""
@@ -677,6 +755,7 @@ def _zapata_interior(nombre: str, formula: str, P2ef: float, P2uef: float, M2x: 
         phiVcp = PHI_CORTE * flexion.vc_punzonamiento(200 * (tx + ty + 2 * d), d * 100, fc,
                                                       tx * 100, ty * 100)
         return {"capa": arriba, "Vup": Vup, "phiVcp": phiVcp, "flexion": arriba["permitida"],
+                **_entra(union, h_v, abajo, arriba),
                 "corte": Vup <= phiVcp and _pasa_uni(wnu2, B2, lv2, arriba["d"], fc)}
 
     h2, chk2 = _peralte(H_MIN_CONECTADA, H_MAX_CONECTADA, _con)
@@ -705,7 +784,7 @@ def _zapata_interior(nombre: str, formula: str, P2ef: float, P2uef: float, M2x: 
     return {"B": B2, "h": h2, "P2ef": round(P2ef, 2),
             "P2uef": round(P2uef, 2), "Az_req": round(Az2, 3),
             "Mu": round(Mu2, 2), "As": As2, "barras": prop2["texto"],
-            "anclaje": prop2["anclaje"],
+            "anclaje": prop2["anclaje"], "arranques": chk2["union"],
             "sin_despegue": sin_despegue, "cumple_presion": presion_2,
             "cumple_cortante": cumple_h2, "cumple_flexion": flexion_2,
             "contacto": round(contacto2, 3)}, memo
@@ -715,7 +794,8 @@ def _cumple_todo(r: dict, *vigas) -> bool:
     """Los chequeos de la zapata, que no se monte sobre la vecina y que las barras de cada viga
     entren en una capa."""
     return (r["cumple_presion"] and r["cumple_cortante"] and r["cumple_flexion"]
-            and r["solape"] == 0 and all(v["cabe"] for v in vigas))
+            and r["cumple_arranques"] is not False and r["solape"] == 0
+            and all(v["cabe"] for v in vigas))
 
 
 def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
@@ -730,7 +810,9 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
                      M1x: float = 0.0, M1y: float = 0.0,
                      M2x: float = 0.0, M2y: float = 0.0,
                      factor_sismo: float = 1.0, permite_despegue: bool = False,
-                     contacto_min: float = 0.5, eje_t1: str = "x") -> dict:
+                     contacto_min: float = 0.5, eje_t1: str = "x",
+                     arranques1: tuple[int, int] | None = None,
+                     arranques2: tuple[int, int] | None = None) -> dict:
     """
     Zapata conectada: columna EXTERIOR (1, medianera en el lindero) + columna
     INTERIOR (2) unidas por viga de conexión. Cargas de servicio en Tn,
@@ -752,6 +834,7 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     repartirlos, pero su torsión no se revisa.
 
     `b_viga` y `h_viga` fijan un lado de la viga; el que no se da crece hasta que alcanza.
+    `arranques1` y `arranques2` = barras de cada columna, como en `zapata_aislada`.
     """
     mem: list[str] = []
     cd, cl = combo
@@ -848,6 +931,7 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     f_u = P1u / P1 if P1 > 0 else 0.0
 
     Mu1 = w_T1 * lv1 ** 2 / 2
+    union = _union(arranques1, P1u, (a1, l1), fc, fy)
 
     def _con(h_v: float) -> dict:
         # a lo largo de T1, contra el suelo; a lo largo de S1, encima y con el mínimo
@@ -862,6 +946,7 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
              "phiVcl": PHI_CORTE * _vc_uni(T1 * 100, en_S1["d"], fc),
              "Vup": Vup, "phiVcp": phiVcp}
         return {**c, "en_T1": en_T1, "en_S1": en_S1, "flexion": en_T1["permitida"],
+                **_entra(union, h_v, en_T1, en_S1),
                 "corte": all(c["Vu" + k] <= c["phiVc" + k] for k in "tlp")}
 
     h1, chk1 = _peralte(H_MIN_CONECTADA, H_MAX_CONECTADA, _con)
@@ -888,8 +973,10 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     P2ef = P1 + P2 + wv * Lv - RN
     P2uef = P1u + P2u + wvu * Lv - RNU
     interior, memo = _zapata_interior("Z.int", "P1+P2+wv·Lv−RN", P2ef, P2uef, M2x, M2y, t2,
-                                      sn, sn_chk, permite_despegue, contacto_min, fc, fy)
-    mem += memo
+                                      sn, sn_chk, permite_despegue, contacto_min, fc, fy,
+                                      _union(arranques2, P2u, t2, fc, fy))
+    cumple_arranques, pasos = _dice_union(arranques1=chk1["union"], arranques2=interior["arranques"])
+    mem += memo + pasos
     solape = max(S1 - a1 / 2 + interior["B"] / 2 - L, 0.0)
     if solape > 1e-6:
         mem.append(f"⚠ Las zapatas se montan {solape:.2f} m: probar con S1 menor o pasar a "
@@ -902,13 +989,14 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
         "cumple_cortante": (cumple_h1 and interior["cumple_cortante"]
                             and viga["cumple_cortante"]),
         "cumple_flexion": viga["cumple_flexion"] and flexion_1 and interior["cumple_flexion"],
+        "cumple_arranques": cumple_arranques,
         "solape": round(solape, 2),
         "viga": viga,
         "exterior": {"T1": T1, "S1": S1, "h": h1, "RN": round(RN, 2),
                      "RNU": round(RNU, 2), "Az_req": round(Az1, 3),
                      "Mu": round(Mu1, 2), "As": As1,
                      "barras": prop1["texto"], "barras_transv": prop1t["texto"],
-                     "anclaje": prop1["anclaje"],
+                     "anclaje": prop1["anclaje"], "arranques": chk1["union"],
                      "sin_despegue": pb1["sin_despegue"], "cumple_presion": presion_1,
                      "cumple_cortante": cumple_h1, "cumple_flexion": flexion_1,
                      "contacto": round(contacto1, 3)},
@@ -1000,7 +1088,10 @@ def zapata_esquinera(PD: float, PL: float,
                      Mxx: float = 0.0, Mxy: float = 0.0,
                      Myx: float = 0.0, Myy: float = 0.0,
                      factor_sismo: float = 1.0, permite_despegue: bool = False,
-                     contacto_min: float = 0.5) -> dict:
+                     contacto_min: float = 0.5,
+                     arranques_esq: tuple[int, int] | None = None,
+                     arranques_x: tuple[int, int] | None = None,
+                     arranques_y: tuple[int, int] | None = None) -> dict:
     """Zapata ESQUINERA (doble excéntrica): columna en la esquina del lote, que no puede
     centrarse NI en X NI en Y. La centran DOS vigas de conexión, una hacia la columna vecina
     en X y otra hacia la vecina en Y.
@@ -1022,6 +1113,7 @@ def zapata_esquinera(PD: float, PL: float,
     Mex,Mey        momentos de servicio de la columna ESQUINERA (Tn·m); Mxx,Mxy los de la
                    vecina X; Myx,Myy los de la vecina Y. Chequean biaxialmente cada zapata;
                    las vigas no los toman.
+    arranques_esq, arranques_x, arranques_y: barras de cada columna, como en `zapata_aislada`.
     """
     cd, cl = combo
     t, t_x, t_y = _lados(t_esq), _lados(t_x), _lados(t_y)
@@ -1082,6 +1174,7 @@ def zapata_esquinera(PD: float, PL: float,
     vx, vy = A - t[0], B - t[1]
     f_u = Pu / P if P > 0 else 0.0
     Mu_x, Mu_y = qu_losa * B * vx ** 2 / 2, qu_losa * A * vy ** 2 / 2
+    union = _union(arranques_esq, Pu, t, fc, fy)
 
     def _losa(h_: float) -> dict:
         x, y = _parrilla((Mu_x, B, vx), (Mu_y, A, vy), h_, fc, fy)
@@ -1095,6 +1188,7 @@ def zapata_esquinera(PD: float, PL: float,
              "phiVcy": PHI_CORTE * _vc_uni(A * 100, y["d"], fc),
              "Vup": Vup, "phiVcp": phiVcp}
         return {**c, "x": x, "y": y, "flexion": x["permitida"] and y["permitida"],
+                **_entra(union, h_, x, y),
                 "corte": all(c["Vu" + k] <= c["phiVc" + k] for k in "xyp")}
 
     h_z, chk = _peralte(H_MIN_CONECTADA, H_MAX_CONECTADA, _losa)
@@ -1135,11 +1229,12 @@ def zapata_esquinera(PD: float, PL: float,
         mem.append(f"Losa: {_NO_FLEXION} h = {h_z*100:.0f} cm.")
     mem.append("Losa: " + _dice_anclaje(("X ", chk["x"]), ("Y ", chk["y"])))
     vecinas, solape = [], 0.0
-    for i, (eje, Pd2, Pl2, M2x, M2y, t2) in enumerate((("X", PDx, PLx, Mxx, Mxy, t_x),
-                                                       ("Y", PDy, PLy, Myx, Myy, t_y))):
-        z, memo = _zapata_interior(f"Vecina {eje}", "P2−H", Pd2 + Pl2 - H[i],
-                                   cd * Pd2 + cl * Pl2 - Hu[i], M2x, M2y, t2, sn, sn_chk,
-                                   permite_despegue, contacto_min, fc, fy)
+    for i, (eje, Pd2, Pl2, M2x, M2y, t2, barras) in enumerate((
+            ("X", PDx, PLx, Mxx, Mxy, t_x, arranques_x), ("Y", PDy, PLy, Myx, Myy, t_y, arranques_y))):
+        Pu2 = cd * Pd2 + cl * Pl2
+        z, memo = _zapata_interior(f"Vecina {eje}", "P2−H", Pd2 + Pl2 - H[i], Pu2 - Hu[i], M2x,
+                                   M2y, t2, sn, sn_chk, permite_despegue, contacto_min, fc, fy,
+                                   _union(barras, Pu2, t2, fc, fy))
         vecinas.append(z)
         mem += memo
         monta = (A, B)[i] - t[i] / 2 + z["B"] / 2 - luces[i]
@@ -1149,6 +1244,9 @@ def zapata_esquinera(PD: float, PL: float,
             solape = max(solape, monta)
     interior_x, interior_y = vecinas
     piezas = (viga_x, viga_y, interior_x, interior_y)
+    cumple_arranques, memo = _dice_union(arranques_esq=chk["union"], arranques_x=interior_x["arranques"],
+                                         arranques_y=interior_y["arranques"])
+    mem += memo
     r = {
         "tipo": "esquinera", "sigma_n": round(sn, 2), "combo": combo,
         "sin_despegue": (sin_despegue and interior_x["sin_despegue"]
@@ -1157,11 +1255,13 @@ def zapata_esquinera(PD: float, PL: float,
                            and interior_y["cumple_presion"]),
         "cumple_cortante": corte_z and all(p["cumple_cortante"] for p in piezas),
         "cumple_flexion": chk["flexion"] and all(p["cumple_flexion"] for p in piezas),
+        "cumple_arranques": cumple_arranques,
         "solape": round(solape, 2),
         "esquinera": {"Lx": A, "Ly": B, "h": h_z, "RN": round(R, 2), "RNU": round(Ru, 2),
                       "As_x": round(As_x, 2), "As_y": round(As_y, 2),
                       "barras_x": barras_x, "barras_y": barras_y,
                       "anclaje_x": chk["x"]["anclaje"], "anclaje_y": chk["y"]["anclaje"],
+                      "arranques": chk["union"],
                       "barras_sup_x": sup_x, "barras_sup_y": sup_y,
                       "sin_despegue": sin_despegue, "cumple_presion": presion,
                       "cumple_cortante": corte_z, "cumple_flexion": chk["flexion"],

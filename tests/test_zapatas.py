@@ -899,11 +899,13 @@ class TestCumpleTodo(unittest.TestCase):
                     self.assertFalse(r[falla])
 
     def test_uno_solo_que_falle_alcanza(self):
-        pasa = dict(cumple_presion=True, cumple_cortante=True, cumple_flexion=True, solape=0.0)
+        pasa = dict(cumple_presion=True, cumple_cortante=True, cumple_flexion=True,
+                    cumple_arranques=True, solape=0.0)
         si, no = dict(cabe=True), dict(cabe=False)
         self.assertTrue(zapatas._cumple_todo(pasa, si, si))
+        self.assertTrue(zapatas._cumple_todo({**pasa, "cumple_arranques": None}, si, si))
         for falla in (dict(cumple_presion=False), dict(cumple_cortante=False),
-                      dict(cumple_flexion=False), dict(solape=0.01)):
+                      dict(cumple_flexion=False), dict(cumple_arranques=False), dict(solape=0.01)):
             self.assertFalse(zapatas._cumple_todo(dict(pasa, **falla), si, si), msg=falla)
         self.assertFalse(zapatas._cumple_todo(pasa, si, no))
         self.assertFalse(zapatas._cumple_todo(pasa, no, si))
@@ -1627,6 +1629,116 @@ class TestColumnasRectangulares(unittest.TestCase):
             with self.assertRaises(ValueError, msg=t) as e:
                 zapata_conectada(**self.CON, t1=t, t2=0.4)
             self.assertIn("columna", str(e.exception))
+
+
+class TestArranques(unittest.TestCase):
+    """El paso de la columna a la zapata (C.15.8). No se revisaba: con barras #6, a 9 de cada
+    10 zapatas aisladas les faltaba alto para desarrollarlas."""
+
+    CHICA = dict(PD=10.5, PL=4.5, sigma_t=1.5, hf=1.5, gamma_m=1.8, t1=0.4, t2=0.4)
+
+    def test_a_mano(self):
+        """Columna de 0.40×0.40 con 8 #5 y f'c 210. Aplastamiento: 0.65·0.85·210·1600 = 185.6 Tn.
+        Cruzan por lo menos 0.005·1600 = 8 cm² y hay 15.92. Largo: 21.79·1.59 = 34.64 cm. Con 45
+        de alto la parrilla es de #5 y quedan 45 − 7.5 − 3.18 = 34.32; con 50, de #6 y 38.68."""
+        sin = zapatas.zapata_aislada(**self.CHICA)
+        r = zapatas.zapata_aislada(**self.CHICA, arranques=(8, 5))
+        self.assertEqual((sin["h"], r["h"]), (0.30, 0.50))
+        self.assertIn("(#6)", r["barras"])
+        u = r["arranques"]
+        self.assertAlmostEqual(u["apoyo"], 185.64, places=2)
+        self.assertAlmostEqual(u["As_pide"], 8.0, places=9)
+        self.assertAlmostEqual(u["As_hay"], 15.92, places=9)
+        self.assertAlmostEqual(u["largo"], 34.64, delta=0.01)
+        self.assertAlmostEqual(u["hay"], 38.68, places=6)
+        self.assertTrue(u["cumple"] and r["cumple_todo"])
+        self.assertIn("se desarrollan en 35 cm ≤ 39", " ".join(r["memoria"]))
+
+    def test_lo_que_no_pasa_por_aplastamiento_va_por_las_barras(self):
+        """0.30×0.30 con Pu = 158.4 Tn: por el concreto pasan 104.42 y las otras 53.98 piden
+        53980/(0.65·4200) = 19.77 cm²."""
+        for barras, cumple in (((8, 6), True), ((8, 5), False)):
+            r = zapatas.zapata_aislada(84.0, 36.0, 2.0, 1.5, 1.8, 0.3, 0.3, arranques=barras)
+            self.assertAlmostEqual(r["arranques"]["As_pide"], 19.77, delta=0.01)
+            self.assertEqual((r["arranques"]["cumple"], r["cumple_todo"]), (cumple, cumple))
+        self.assertIn("Pu 158.4 > 104.4 Tn", " ".join(r["memoria"]))
+        self.assertIn("15.9 cm² < 19.8", " ".join(r["memoria"]))
+
+    def test_el_minimo_que_cruza(self):
+        r = zapatas.zapata_aislada(**self.CHICA, arranques=(6, 4))                # 7.74 de 8 cm²
+        self.assertEqual((r["arranques"]["cumple"], r["cumple_todo"]), (False, False))
+
+    def test_sin_las_barras_lo_dice(self):
+        for r in (zapatas.zapata_aislada(**self.CHICA), zapatas.zapata_conectada(**TestColumnasRectangulares.CON, t1=0.4, t2=0.5),
+                  zapatas.zapata_esquinera(**TestColumnasRectangulares.ESQ, t_esq=0.4, t_x=0.5, t_y=0.5)):
+            self.assertEqual(sum("Sin revisar" in m and "C.15.8" in m for m in r["memoria"]), 1)
+            self.assertEqual((r["cumple_arranques"], r["cumple_todo"]), (None, True))
+        self.assertIsNone(zapatas.zapata_aislada(**self.CHICA)["arranques"])
+
+    def test_barras_que_no_existen(self):
+        for barras in ((8, 3), (8, 9), (0, 5), (-4, 5), 5):
+            with self.assertRaisesRegex(ValueError, "arranques", msg=barras):
+                zapatas.zapata_aislada(**self.CHICA, arranques=barras)
+
+    def test_si_ni_el_tope_alcanza(self):
+        """Con f'c 175 y fy 5250, una #8 pide 0.24·514.8/4.143·2.54 = 75.8 cm; con h_max de 60 no
+        entra, y la zapata no cumple."""
+        with patch.object(zapatas, "H_MAX_AISLADA", 0.60):
+            r = zapatas.zapata_aislada(**self.CHICA, fc=175.0, fy=5250.0, arranques=(8, 8))
+        self.assertEqual((r["h"], r["arranques"]["cumple"], r["cumple_todo"]), (0.60, False, False))
+        self.assertIn("se desarrollan en 76 cm > ", " ".join(r["memoria"]))
+
+    def test_cada_columna_con_su_carga_y_sus_lados(self):
+        """La carga última de cada columna, no la que baja al suelo después de lo que la viga
+        levanta; y el área de sus dos lados."""
+        C, E = TestColumnasRectangulares.CON, TestColumnasRectangulares.ESQ
+        a = zapatas.zapata_aislada(**{**self.CHICA, "t2": 0.6}, arranques=(8, 5))
+        c = zapatas.zapata_conectada(**C, t1=(0.4, 0.6), t2=(0.5, 0.3), arranques1=(9, 5), arranques2=(10, 6))
+        e = zapatas.zapata_esquinera(**E, t_esq=(0.4, 0.5), t_x=(0.5, 0.3), t_y=(0.3, 0.6),
+                                     arranques_esq=(11, 5), arranques_x=(12, 5), arranques_y=(13, 5))
+        for r, dato, z, PD, PL, A1, As in (
+                (a, "arranques", a, 10.5, 4.5, 2400, 8 * 1.99),
+                (c, "arranques1", c["exterior"], C["PD1"], C["PL1"], 2400, 9 * 1.99),
+                (c, "arranques2", c["interior"], C["PD2"], C["PL2"], 1500, 10 * 2.84),
+                (e, "arranques_esq", e["esquinera"], E["PD"], E["PL"], 2000, 11 * 1.99),
+                (e, "arranques_x", e["interior_x"], E["PDx"], E["PLx"], 1500, 12 * 1.99),
+                (e, "arranques_y", e["interior_y"], E["PDy"], E["PLy"], 1800, 13 * 1.99)):
+            u = z["arranques"]
+            for clave, esperado in (("Pu", 1.2 * PD + 1.6 * PL), ("As_hay", As), ("apoyo", 0.116025 * A1)):
+                self.assertAlmostEqual(u[clave], esperado, places=6, msg=(dato, clave))
+            self.assertIn(f"({dato}, C.15.8): Pu {u['Pu']:.1f}", " ".join(r["memoria"]))
+            self.assertIn(f"cruzan: {As:.1f} cm²", " ".join(r["memoria"]))
+            self.assertTrue(r["cumple_arranques"] and r["cumple_todo"], msg=dato)
+        # con una sin dar no se puede decir que cumplen
+        c = zapatas.zapata_conectada(**C, t1=0.4, t2=0.5, arranques2=(10, 6))
+        self.assertEqual((c["cumple_arranques"], c["cumple_todo"]), (None, True))
+
+    def test_conectada_y_esquinera(self):
+        """Cada columna con las suyas, y la carga de la columna, no la que baja al suelo."""
+        base = zapatas.zapata_conectada(**TestColumnasRectangulares.CON, t1=0.4, t2=0.5)
+        r = zapatas.zapata_conectada(**TestColumnasRectangulares.CON, t1=0.4, t2=0.5,
+                                     arranques1=(8, 8), arranques2=(12, 7))
+        for lado, n, area, lados, db in (("exterior", 8, 5.10, 1600, 2.54), ("interior", 12, 3.87, 2500, 2.22)):
+            u = r[lado]["arranques"]
+            self.assertAlmostEqual(u["As_hay"], n * area, places=6)
+            self.assertAlmostEqual(u["apoyo"], 0.65 * 0.85 * 0.210 * lados, places=6)
+            self.assertGreaterEqual(u["hay"], u["largo"])
+            self.assertAlmostEqual(u["largo"], flexion.desarrollo_a_compresion(db, 210.0, 4200.0), places=9)
+            self.assertGreater(r[lado]["h"], base[lado]["h"])
+        self.assertAlmostEqual(r["interior"]["arranques"]["Pu"], 1.2 * TestColumnasRectangulares.CON["PD2"]
+                               + 1.6 * TestColumnasRectangulares.CON["PL2"], places=6)
+        malo = zapatas.zapata_conectada(**TestColumnasRectangulares.CON, t1=0.4, t2=0.5, arranques2=(4, 4))
+        self.assertEqual((malo["interior"]["arranques"]["cumple"], malo["cumple_todo"]), (False, False))
+        self.assertIsNone(malo["exterior"]["arranques"])
+        self.assertEqual(sum("Sin revisar" in m for m in malo["memoria"]), 1)
+        e = zapatas.zapata_esquinera(**TestColumnasRectangulares.ESQ, t_esq=0.4, t_x=0.5, t_y=0.5,
+                                     arranques_esq=(8, 6), arranques_x=(12, 6), arranques_y=(10, 6))
+        for z, n in (("esquinera", 8), ("interior_x", 12), ("interior_y", 10)):
+            self.assertAlmostEqual(e[z]["arranques"]["As_hay"], n * 2.84, places=6)
+            self.assertGreaterEqual(e[z]["arranques"]["hay"], e[z]["arranques"]["largo"])
+        malo = zapatas.zapata_esquinera(**TestColumnasRectangulares.ESQ, t_esq=0.4, t_x=0.5, t_y=0.5,
+                                        arranques_esq=(4, 4))
+        self.assertFalse(malo["cumple_todo"])
 
 
 class TestAnclajeDeLaParrilla(unittest.TestCase):

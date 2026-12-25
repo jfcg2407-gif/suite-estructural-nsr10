@@ -540,6 +540,18 @@ class TestDesarrollo(unittest.TestCase):
         self.assertEqual(flexion.desarrollo_recto(1.59, 210.0, 4200.0, 7.5, uso=0.5), 30.0)       # C.12.2.1
         self.assertAlmostEqual(flexion.desarrollo_recto(2.54, 210.0, 4200.0, 7.5, uso=0.5), 41.92, delta=0.02)
 
+    def test_a_compresion(self):
+        """C.12.3.2: 0.24·fy/√f'c·db, desde 0.043·fy·db y desde 20 cm (C.12.3.1)."""
+        for datos, esperado in (((1.91, 210.0, 4200.0), 41.61), ((1.91, 350.0, 4200.0), 33.83),
+                                ((0.95, 210.0, 2800.0), 20.0)):
+            self.assertAlmostEqual(flexion.desarrollo_a_compresion(*datos), esperado, delta=0.02, msg=datos)
+        # el gancho a tracción nunca pide más: el de compresión sirve para los dos
+        for db in (1.27, 1.59, 1.91, 2.22, 2.54):
+            for fc in (170.0, 210.0, 280.0, 350.0, 420.0, 700.0):
+                for fy in (2800.0, 4200.0):
+                    self.assertGreaterEqual(flexion.desarrollo_a_compresion(db, fc, fy),
+                                            flexion.desarrollo_con_gancho(db, fc, fy))
+
     def test_con_gancho(self):
         """C.12.5.2 (Decreto 945 de 2017): 0.24·fy/√f'c·db, por 0.7 con 5 cm o más de
         recubrimiento en la punta; al menos 8·db y 15 cm."""

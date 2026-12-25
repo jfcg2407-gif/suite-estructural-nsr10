@@ -206,6 +206,12 @@ def desarrollo_recto(db_cm: float, fc: float, fy: float, cb_cm: float,
                * db_cm * uso)
 
 
+def desarrollo_a_compresion(db_cm: float, fc: float, fy: float) -> float:
+    """ℓdc [cm] de una barra a compresión — C.12.3.2: el mayor de 0.24·fy/√f'c·db y
+    0.043·fy·db, y al menos 20 cm. El gancho no cuenta (C.12.5.5)."""
+    return max(20.0, 0.24 * fy / (_K * raiz_fc(fc)) * db_cm, 0.043 * fy / _K ** 2 * db_cm)
+
+
 def desarrollo_con_gancho(db_cm: float, fc: float, fy: float, uso: float = 1.0) -> float:
     """ℓdh [cm] con gancho estándar — C.12.5.2 (Decreto 945 de 2017): 0.24·fy/√f'c·db, por
     0.7 (C.12.5.3(a): 6.5 cm o más al costado y 5 en la punta, lo que hay en una zapata) y
