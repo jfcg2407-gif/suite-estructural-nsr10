@@ -341,10 +341,10 @@ class TestEjeVigaConexion(unittest.TestCase):
             self.assertGreaterEqual(p["contacto"], 0.5)
 
     def test_avisa_si_no_alcanza_la_presion(self):
-        """P1 = 110 Tn con 22 y 11 Tn·m: para en 6.00 m de lado con 19.6 Tn/m² donde el
+        """P1 = 80 Tn con 40 y 11 Tn·m: para en 6.00 m de lado con 13.3 Tn/m² donde el
         suelo da 12.4, y no lo decía. La interior y la aislada paran igual."""
         kw = dict(sigma_t=1.5, hf=1.2, gamma_m=1.8, t1=0.3, t2=0.3)
-        r = zapata_conectada(77, 33, 420, 180, L=3.5, M1x=22.0, M1y=11.0, eje_t1="y", **kw)
+        r = zapata_conectada(56, 24, 168, 72, L=3.0, M1x=40.0, M1y=11.0, eje_t1="y", **kw)
         self.assertIs(r["exterior"]["cumple_presion"], False)
         self.assertIs(r["interior"]["cumple_presion"], True)
         self.assertIs(r["cumple_presion"], False)
@@ -770,6 +770,152 @@ class TestLaLosaDeLaExterior(unittest.TestCase):
         self.assertIn("⚠ Z.ext NO CUMPLE cortante", texto)
         for Vu, signo, phiVc in re.findall(r"Vu (\d+\.\d) ([≤>]) φVc (\d+\.\d)", texto):
             self.assertEqual(signo, "≤" if float(Vu) <= float(phiVc) else ">")
+
+
+class TestLasZapatasCabenEntreLasColumnas(unittest.TestCase):
+    SUELO = dict(hf=1.0, gamma_m=1.8)
+
+    def test_si_se_montan_se_dice(self):
+        """Columnas a 2.50 m con 60 y 72 Tn en suelo de 1 kg/cm²: cada zapata pasa por su
+        lado, pero la exterior llega a 1.95 de su columna y la interior arranca a 1.35."""
+        r = zapata_conectada(42.0, 18.0, 50.4, 21.6, L=2.5, t1=0.4, t2=0.4, sigma_t=1.0,
+                             **self.SUELO)
+        e, i = r["exterior"], r["interior"]
+        monta = e["S1"] - 0.2 + i["B"] / 2 - 2.5
+        self.assertGreater(monta, 0.5)
+        self.assertAlmostEqual(r["solape"], monta, places=2)
+        self.assertTrue(r["cumple_presion"] and r["cumple_cortante"] and r["cumple_flexion"]
+                        and r["viga"]["cabe"])
+        self.assertFalse(r["cumple_todo"])
+        self.assertIn(f"⚠ Las zapatas se montan {monta:.2f} m", " ".join(r["memoria"]))
+
+    def test_si_caben_no_se_dice(self):
+        r = zapata_conectada(**HOJA)
+        self.assertEqual(r["solape"], 0.0)
+        self.assertTrue(r["cumple_todo"])
+        self.assertNotIn("se montan", " ".join(r["memoria"]))
+
+    def test_la_esquinera_con_cada_vecina(self):
+        """La vecina cerca y cargada: a 3 m una zapata de más de 3."""
+        base = dict(TestEsquinera.KW, PDx=60, PLx=25, PDy=60, PLy=25)
+        self.assertEqual(zapata_esquinera(**base)["solape"], 0.0)
+        for cerca, k, lado in (("Lx", "interior_x", "Lx"), ("Ly", "interior_y", "Ly")):
+            with self.subTest(cerca=cerca):
+                kw = dict(base, sigma_t=1.5, **{cerca: 3.2}, **{"PD" + cerca[1]: 130.0})
+                r = zapata_esquinera(**kw)
+                monta = r["esquinera"][lado] - 0.2 + r[k]["B"] / 2 - 3.2
+                self.assertGreater(monta, 0.2)
+                self.assertAlmostEqual(r["solape"], monta, places=2)
+                self.assertFalse(r["cumple_todo"])
+                self.assertIn(f"⚠ La zapata de la esquina y la vecina {cerca[1].upper()} se montan "
+                              f"{monta:.2f} m", " ".join(r["memoria"]))
+        r = zapata_esquinera(28, 12, 126, 54, 3.0, 0.3, 84, 36, 3.0, 0.3, 0.3, 2.0, 1.0, 1.8)
+        en_x, en_y = (r["esquinera"][lado] - 0.15 + r[k]["B"] / 2 - 3.0
+                      for lado, k in (("Lx", "interior_x"), ("Ly", "interior_y")))
+        self.assertGreater(en_x, en_y)
+        self.assertGreater(en_y, 0.05)
+        self.assertAlmostEqual(r["solape"], en_x, places=2)     # la peor de las dos
+
+    def test_la_exterior_no_llega_a_la_otra_columna(self):
+        """Con 200 Tn a 1.50 m el centro de la exterior caía bajo la otra columna: sin palanca,
+        la reacción salía de miles de toneladas o dividía por cero."""
+        for P, L, t1, t2, m in ((200.0, 1.5, 0.3, 0.3, 0.0), (140.0, 1.5, 0.5, 0.6, 0.0),
+                                (90.0, 2.0, 0.3, 0.6, 7.0)):
+            r = zapata_conectada(0.7 * P, 0.3 * P, P, 0.4 * P, L=L, t1=t1, t2=t2, sigma_t=1.0,
+                                 M1x=m, M1y=m, **self.SUELO)
+            e = r["exterior"]
+            self.assertLessEqual(e["S1"], L + (t1 - t2) / 2 + 1e-9)
+            self.assertLess(e["RN"], 2 * P + 10)
+            self.assertFalse(r["cumple_todo"])
+
+    def test_datos_imposibles(self):
+        k = dict(L=5.0, t1=0.4, t2=0.4, sigma_t=2.0, **self.SUELO)
+        for cambio, dice in ((dict(L=0.4), "usar zapata combinada"), (dict(S1=5.1), "S1"),
+                             (dict(S1=0.35), "S1"), (dict(sigma_t=0.2), "ni el relleno"),
+                             (dict(hf=11.0), "ni el relleno")):
+            with self.subTest(cambio=cambio), self.assertRaisesRegex(ValueError, dice):
+                zapata_conectada(20.0, 10.0, 30.0, 15.0, **dict(k, **cambio))
+        zapata_conectada(20.0, 10.0, 30.0, 15.0, **dict(k, S1=0.4))
+        for sigma_t in (0.2, 0.22):                             # σn = −0.2 y 0
+            with self.assertRaisesRegex(ValueError, "ni el relleno"):
+                zapata_aislada(30.0, 10.0, sigma_t=sigma_t, **self.SUELO)
+            with self.assertRaisesRegex(ValueError, "ni el relleno"):
+                zapata_esquinera(**dict(TestEsquinera.KW, sigma_t=sigma_t, hf=1.0, gamma_m=1.8))
+
+    def test_la_columna_que_tira_hacia_arriba(self):
+        with self.assertRaisesRegex(ValueError, "hacia arriba"):
+            zapata_aislada(-5.0, 2.0, sigma_t=2.0, **self.SUELO)
+        with self.assertRaisesRegex(ValueError, "hacia arriba"):
+            zapata_conectada(-5.0, 2.0, 30.0, 15.0, L=5.0, t1=0.4, t2=0.4, sigma_t=2.0,
+                             **self.SUELO)
+        with self.assertRaisesRegex(ValueError, "hacia arriba"):
+            zapata_esquinera(**dict(TestEsquinera.KW, PD=-15.0, PL=1.0))
+        self.assertEqual(zapata_aislada(0.0, 0.0, sigma_t=2.0, **self.SUELO)["B"], 0.80)
+
+    def test_ninguna_zapata_es_menor_que_su_columna(self):
+        c = zapata_conectada(1.4, 0.6, 1.7, 0.7, L=6.0, t1=0.62, t2=1.22, sigma_t=3.0,
+                             **self.SUELO)
+        self.assertEqual((c["exterior"]["S1"], c["exterior"]["T1"], c["interior"]["B"]),
+                         (0.65, 0.65, 1.25))
+        for t1, t2 in ((1.0, 0.4), (0.4, 1.0)):
+            a = zapata_aislada(5.0, 2.0, sigma_t=3.0, t1=t1, t2=t2, **self.SUELO)
+            self.assertGreaterEqual((a["Bx"], a["By"]), (1.0, 1.0))
+
+
+class TestCumpleTodo(unittest.TestCase):
+    """Un solo dato para saber si la zapata sirve."""
+
+    def test_es_la_suma_de_los_chequeos(self):
+        casos = [(zapata_aislada, dict(PD=30.0, PL=20.0, sigma_t=2.0, hf=1.0, gamma_m=1.8), None),
+                 (zapata_conectada, HOJA, None), (zapata_esquinera, TestEsquinera.KW, None),
+                 (zapata_aislada, TestPeralteQueNoAlcanza.NO_DA, "cumple_cortante"),
+                 (zapata_aislada, dict(PD=5.0, PL=0.0, sigma_t=1.0, hf=1.0, gamma_m=1.8, Mx=60.0),
+                  "cumple_presion"),
+                 (zapata_conectada, dict(TestLaFlexionTambienDecide.ALTA, t1=0.3, t2=0.3,
+                                         sigma_t=10), "cumple_flexion")]
+        for funcion, k, falla in casos:
+            with self.subTest(funcion=funcion.__name__, falla=falla):
+                r = funcion(**k)
+                self.assertEqual(r["cumple_todo"], falla is None)
+                if falla:
+                    self.assertFalse(r[falla])
+
+    def test_uno_solo_que_falle_alcanza(self):
+        pasa = dict(cumple_presion=True, cumple_cortante=True, cumple_flexion=True, solape=0.0)
+        si, no = dict(cabe=True), dict(cabe=False)
+        self.assertTrue(zapatas._cumple_todo(pasa, si, si))
+        for falla in (dict(cumple_presion=False), dict(cumple_cortante=False),
+                      dict(cumple_flexion=False), dict(solape=0.01)):
+            self.assertFalse(zapatas._cumple_todo(dict(pasa, **falla), si, si), msg=falla)
+        self.assertFalse(zapatas._cumple_todo(pasa, si, no))
+        self.assertFalse(zapatas._cumple_todo(pasa, no, si))
+
+    def test_la_aislada_que_solo_falla_por_flexion(self):
+        with patch.object(zapatas, "_cabe_flexion", return_value=False):
+            a = zapata_aislada(30.0, 20.0, sigma_t=2.0, hf=1.0, gamma_m=1.8)
+        self.assertTrue(a["cumple_presion"] and a["cumple_cortante"])
+        self.assertFalse(a["cumple_todo"])
+
+    def test_la_esquinera_mira_sus_dos_vigas(self):
+        """60 Tn con las vecinas a 3 y 6 m: en la viga corta no entran las barras."""
+        P = (42.0, 18.0)
+        for Lx, Ly, corta in ((3.0, 6.0, "viga_x"), (6.0, 3.0, "viga_y")):
+            with self.subTest(corta=corta):
+                r = zapata_esquinera(*P, *P, Lx, 0.5, *P, Ly, 0.5, 0.5, 2.0, 1.0, 1.8)
+                self.assertTrue(r["cumple_presion"] and r["cumple_cortante"]
+                                and r["cumple_flexion"] and r["solape"] == 0)
+                self.assertEqual([k for k in ("viga_x", "viga_y") if not r[k]["cabe"]], [corta])
+                self.assertFalse(r["cumple_todo"])
+
+    def test_cuenta_que_las_barras_de_la_viga_entren(self):
+        """V45x65 con poco acero: pasa todo, pero las barras no entran en una capa."""
+        k = dict(PD1=42.0, PL1=18.0, PD2=50.4, PL2=21.6, L=4.5, t1=0.3, t2=0.3, sigma_t=1.0,
+                 hf=1.0, gamma_m=1.8, M1x=4.8, M1y=4.8)
+        r = zapata_conectada(**k)
+        self.assertFalse(r["viga"]["cabe"])
+        self.assertTrue(r["cumple_presion"] and r["cumple_cortante"] and r["cumple_flexion"])
+        self.assertEqual(r["solape"], 0.0)
+        self.assertFalse(r["cumple_todo"])
 
 
 class TestSeparacionDeLaParrilla(unittest.TestCase):

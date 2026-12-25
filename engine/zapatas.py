@@ -60,6 +60,22 @@ def presion_neta(sigma_t: float, hf: float, gamma_m: float,
     return sigma_t * 10.0 - hf * gamma_m - s_piso
 
 
+def _sigma_n(sigma_t: float, hf: float, gamma_m: float, s_piso: float, *cargas) -> float:
+    """σn para dimensionar. Sin suelo que alcance o con una columna que tira hacia arriba no
+    hay zapata que calcular."""
+    sn = presion_neta(sigma_t, hf, gamma_m, s_piso)
+    if sn < 1e-6:
+        raise ValueError(f"el suelo no aguanta ni el relleno y el piso: σn = {sn:.1f} Tn/m²")
+    if min(cargas) < 0:
+        raise ValueError(f"la columna tira hacia arriba ({min(cargas):.1f} Tn): estas zapatas "
+                         f"no sirven para tracción")
+    return sn
+
+
+_MUY_JUNTAS = ("las columnas están muy juntas para una viga de conexión: "
+               "usar zapata combinada")
+
+
 def _as_flexion(Mu_Tnm: float, b_cm: float, d_cm: float,
                 fc: float, fy: float) -> float:
     """As [cm²] por flexión. Wrapper fino sobre engine.flexion.as_flexion
@@ -304,15 +320,15 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
     presión → menos Se). 0 = automático (sin piso)."""
     mem: list[str] = []
     cd, cl = combo
-    sn = presion_neta(sigma_t, hf, gamma_m, s_piso)
     P = PD + PL
+    sn = _sigma_n(sigma_t, hf, gamma_m, s_piso, P)
     Pu = cd * PD + cl * PL
     mem.append(f"σn = {sigma_t:g}·10 − {hf:g}·{gamma_m:g} − {s_piso:g} = "
                f"{sn:.1f} Tn/m² · P = {P:.1f} Tn · Pu = {cd}·{PD:g}+{cl}·{PL:g}"
                f" = {Pu:.1f} Tn")
 
     Az = P / sn
-    B0 = _ceil5(math.sqrt(Az), 0.80)
+    B0 = _ceil5(max(math.sqrt(Az), t1, t2), 0.80)
     if B_min and B_min > B0:                    # piso pedido (p. ej. por asentamiento)
         B0 = _ceil5(B_min, B_min)
         mem.append(f"Lado mínimo pedido B ≥ {B_min:g} m (asentamiento/criterio) → "
@@ -438,6 +454,7 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
             "ey": pb["ey"], "sin_despegue": pb["sin_despegue"],
             "contacto": round(contacto, 3), "cumple_presion": cumple_presion,
             "cumple_cortante": cumple_cortante, "cumple_flexion": cumple_flexion,
+            "cumple_todo": cumple_presion and cumple_cortante and cumple_flexion,
             "memoria": mem, "combo": combo}
 
 
@@ -506,7 +523,7 @@ def _zapata_interior(nombre: str, formula: str, P2ef: float, P2uef: float, M2x: 
     # P2ef ≤ 0: la viga levanta la columna. El área sale negativa y B2 queda en el mínimo
     # para poder terminar la cuenta, pero no cumple.
     levanta = min(P2ef, P2uef) <= 0
-    B2 = _ceil5(math.sqrt(max(Az2, 0.0)), 1.00)
+    B2 = _ceil5(max(math.sqrt(max(Az2, 0.0)), t2), 1.00)
     pb2 = presion_biaxial(P2ef, M2x, M2y, B2, B2)
 
     def _ok2(b2v):                          # ¿cumple la zapata interior?
@@ -576,6 +593,13 @@ def _zapata_interior(nombre: str, formula: str, P2ef: float, P2uef: float, M2x: 
             "contacto": round(contacto2, 3)}, memo
 
 
+def _cumple_todo(r: dict, *vigas) -> bool:
+    """Los chequeos de la zapata, que no se monte sobre la vecina y que las barras de cada viga
+    entren en una capa."""
+    return (r["cumple_presion"] and r["cumple_cortante"] and r["cumple_flexion"]
+            and r["solape"] == 0 and all(v["cabe"] for v in vigas))
+
+
 def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
                      L: float, t1: float, t2: float,
                      sigma_t: float, hf: float, gamma_m: float,
@@ -607,9 +631,11 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     """
     mem: list[str] = []
     cd, cl = combo
-    sn = presion_neta(sigma_t, hf, gamma_m, s_piso)
-    sn_chk = sn * factor_sismo                      # σn admisible (×factor bajo sismo)
     P1, P2 = PD1 + PL1, PD2 + PL2
+    sn = _sigma_n(sigma_t, hf, gamma_m, s_piso, P1, P2)
+    sn_chk = sn * factor_sismo                      # σn admisible (×factor bajo sismo)
+    if L <= (t1 + t2) / 2:
+        raise ValueError(_MUY_JUNTAS)
     P1u = cd * PD1 + cl * PL1
     P2u = cd * PD2 + cl * PL2
     mem.append(f"σn = {sn:.1f} Tn/m² · P1 = {P1:.1f} / P1u = {P1u:.1f} Tn · "
@@ -624,16 +650,21 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
                f"b = P1/(31·L) → {b_v:.2f} m · peso wv = {wv:.3f} Tn/m")
 
     # ── 2. Zapata exterior: ancho S1 y equilibrio ΣM₂=0 ─────────────────────
+    s1_max = L + (t1 - t2) / 2                       # hasta la cara de la otra columna
     if S1 is None:
-        S1 = _ceil5(math.sqrt(1.2 * P1 / sn / 2))    # ~T1≈2·S1 (medianera)
+        S1 = _ceil5(max(math.sqrt(1.2 * P1 / sn / 2), t1))    # ~T1≈2·S1 (medianera)
+        S1 = max(min(S1, round(math.floor(s1_max / 0.05 + 1e-6) * 0.05, 2)), t1)
+    elif not t1 <= S1 <= s1_max:
+        raise ValueError(f"S1 = {S1:g} m tiene que estar entre el ancho de la columna "
+                         f"({t1:g}) y la cara de la otra columna ({s1_max:.2f})")
     Lv = L + t1 / 2                                   # lindero → eje C2
 
     def _RN(S1v):                                     # RN depende de S1 (vía el brazo)
-        return (P1 * L + wv * Lv ** 2 / 2) / max(L - (S1v / 2 - t1 / 2), 0.1)
+        return (P1 * L + wv * Lv ** 2 / 2) / (L - (S1v / 2 - t1 / 2))
 
     RN = _RN(S1)
     Az1 = RN / sn
-    T1 = _ceil5(Az1 / S1)
+    T1 = _ceil5(max(Az1 / S1, t1))
     # S1 va a lo largo de la viga: el brazo de RN es L − (S1/2 − t1/2). El momento que
     # la despega en esa dirección es My si la viga va en X, y Mx si va en Y.
     _m1x, _m1y = (M1x, M1y) if eje_t1 == "x" else (M1y, M1x)
@@ -645,7 +676,7 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     if M1x or M1y:        # el momento de columna puede despegar: agranda la dimensión
         _g = 0           # que GOBIERNA (S1 alivia _m1y; T1 alivia _m1x).
         while not _ok1(RN, T1, S1) and max(T1, S1) < LADO_MAX and _g < 400:
-            if abs(_m1y) / S1 >= abs(_m1x) / T1:
+            if S1 + 0.05 <= s1_max and abs(_m1y) / S1 >= abs(_m1x) / T1:
                 S1 = round(S1 + 0.05, 2)
                 RN = _RN(S1)                           # S1 cambia el brazo → RN
             else:
@@ -730,14 +761,19 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     interior, memo = _zapata_interior("Z.int", "P1+P2+wv·Lv−RN", P2ef, P2uef, M2x, M2y, t2,
                                       sn, sn_chk, permite_despegue, contacto_min, fc, fy)
     mem += memo
+    solape = max(S1 - t1 / 2 + interior["B"] / 2 - L, 0.0)
+    if solape > 1e-6:
+        mem.append(f"⚠ Las zapatas se montan {solape:.2f} m: probar con S1 menor o pasar a "
+                   f"zapata combinada.")
 
-    return {
+    r = {
         "tipo": "conectada", "sigma_n": round(sn, 2), "combo": combo,
         "sin_despegue": pb1["sin_despegue"] and interior["sin_despegue"],
         "cumple_presion": presion_1 and interior["cumple_presion"],
         "cumple_cortante": (cumple_h1 and interior["cumple_cortante"]
                             and viga["cumple_cortante"]),
         "cumple_flexion": viga["cumple_flexion"] and flexion_1 and interior["cumple_flexion"],
+        "solape": round(solape, 2),
         "viga": viga,
         "exterior": {"T1": T1, "S1": S1, "h": h1, "RN": round(RN, 2),
                      "RNU": round(RNU, 2), "Az_req": round(Az1, 3),
@@ -749,6 +785,8 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
         "interior": interior,
         "memoria": mem,
     }
+    r["cumple_todo"] = _cumple_todo(r, viga)
+    return r
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -826,7 +864,7 @@ def zapata_esquinera(PD: float, PL: float,
     """
     cd, cl = combo
     t = t_esq
-    sn = presion_neta(sigma_t, hf, gamma_m, s_piso)
+    sn = _sigma_n(sigma_t, hf, gamma_m, s_piso, PD + PL, PDx + PLx, PDy + PLy)
     sn_chk = sn * factor_sismo
     P, Pu = PD + PL, cd * PD + cl * PL
     luces, lados_v = (Lx, Ly), [Lx + t / 2, Ly + t / 2]
@@ -846,8 +884,7 @@ def zapata_esquinera(PD: float, PL: float,
     vigas = [(min(b, _ceil5(t, 0.30)), h) for b, h in (_seccion_viga(P, L) for L in luces)]
     A = B = _ceil5(t, 0.80)
     if _equilibrio_esquina(P, A, B, Lx, Ly, t, 0, 0)[0] == math.inf:
-        raise ValueError("las columnas están muy juntas para una viga de conexión: "
-                         "usar zapata combinada")
+        raise ValueError(_MUY_JUNTAS)
     while True:
         w = [b * h * GAMMA_CONCRETO for b, h in vigas]
         uso = _uso(A, B)
@@ -943,7 +980,7 @@ def zapata_esquinera(PD: float, PL: float,
                    f"(tope del dimensionador) — revisar tipología.")
     if not chk["flexion"]:
         mem.append(f"Losa: {_NO_FLEXION} h = {h_z*100:.0f} cm.")
-    vecinas = []
+    vecinas, solape = [], 0.0
     for i, (eje, Pd2, Pl2, M2x, M2y, t2) in enumerate((("X", PDx, PLx, Mxx, Mxy, t_x),
                                                        ("Y", PDy, PLy, Myx, Myy, t_y))):
         z, memo = _zapata_interior(f"Vecina {eje}", "P2−H", Pd2 + Pl2 - H[i],
@@ -951,9 +988,14 @@ def zapata_esquinera(PD: float, PL: float,
                                    permite_despegue, contacto_min, fc, fy)
         vecinas.append(z)
         mem += memo
+        monta = (A, B)[i] - t / 2 + z["B"] / 2 - luces[i]
+        if monta > 1e-6:
+            mem.append(f"⚠ La zapata de la esquina y la vecina {eje} se montan {monta:.2f} m: "
+                       f"pasar a zapata combinada o losa.")
+            solape = max(solape, monta)
     interior_x, interior_y = vecinas
     piezas = (viga_x, viga_y, interior_x, interior_y)
-    return {
+    r = {
         "tipo": "esquinera", "sigma_n": round(sn, 2), "combo": combo,
         "sin_despegue": (sin_despegue and interior_x["sin_despegue"]
                          and interior_y["sin_despegue"]),
@@ -961,6 +1003,7 @@ def zapata_esquinera(PD: float, PL: float,
                            and interior_y["cumple_presion"]),
         "cumple_cortante": corte_z and all(p["cumple_cortante"] for p in piezas),
         "cumple_flexion": chk["flexion"] and all(p["cumple_flexion"] for p in piezas),
+        "solape": round(solape, 2),
         "esquinera": {"Lx": A, "Ly": B, "h": h_z, "RN": round(R, 2), "RNU": round(Ru, 2),
                       "As_x": round(As_x, 2), "As_y": round(As_y, 2),
                       "barras_x": barras_x, "barras_y": barras_y,
@@ -972,6 +1015,8 @@ def zapata_esquinera(PD: float, PL: float,
         "interior_x": interior_x, "interior_y": interior_y,
         "memoria": mem,
     }
+    r["cumple_todo"] = _cumple_todo(r, viga_x, viga_y)
+    return r
 
 
 def solapes_zapatas(proyecto, tol=0.15):
