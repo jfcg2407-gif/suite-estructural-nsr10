@@ -68,6 +68,64 @@ class TestValidacionHoja(unittest.TestCase):
         self._cerca(self.r["interior"]["Az_req"] - menos / 31.6, 5.095)
 
 
+class TestSoloMuerta(unittest.TestCase):
+    """C.9-1: U = 1.4D. Manda cuando la viva es menos de la octava parte de la muerta, y no se
+    miraba: 100 Tn de muerta sin viva se diseñaban con 120."""
+
+    S = dict(sigma_t=2.0, hf=1.2, gamma_m=1.8)
+
+    def test_aislada(self):
+        for PL, Pu in ((0.0, 140.0), (5.0, 140.0), (12.5, 140.0), (20.0, 152.0)):
+            r = zapata_aislada(100.0, PL, 2.0, 1.2, 1.8, 0.4, 0.4, arranques=(8, 6))
+            self.assertAlmostEqual(r["Mu"], Pu / r["B"] * ((r["B"] - 0.4) / 2) ** 2 / 2, delta=0.01, msg=PL)
+            self.assertAlmostEqual(r["arranques"]["Pu"], Pu, places=6)
+        self.assertIn("Pu = 1.2·100+1.6·20 = 152.0 Tn", r["memoria"][0])
+        self.assertIn("Pu = 1.4·100 = 140.0 Tn (C.9-1)", zapata_aislada(100.0, 5.0, 2.0, 1.2, 1.8, 0.4, 0.4)["memoria"][0])
+
+    def test_la_combinacion_que_se_pide(self):
+        """Con otra combinación va esa y nada más: puede ser la del sismo, o cargas ya mayoradas."""
+        for combo, Pu in (((1.2, 1.0), 120.0), ((1.0, 1.0), 100.0), (COMBO_E060, 140.0), ([1.2, 1.6], 140.0)):
+            r = zapata_aislada(100.0, 0.0, 2.0, 1.2, 1.8, 0.4, 0.4, combo=combo, arranques=(8, 6))
+            self.assertAlmostEqual(r["arranques"]["Pu"], Pu, places=6, msg=combo)
+
+    def test_conectada(self):
+        """Cada zapata con la que le toca: el lindero sin viva va con 1.4, y su vecina, que tiene
+        60 de muerta y 40 de viva, con 1.2 y 1.6."""
+        r = zapata_conectada(50, 0, 60, 40, L=5.0, t1=0.4, t2=0.4, **self.S, arranques1=(8, 6), arranques2=(8, 6))
+        z, v, i = r["exterior"], r["viga"], r["interior"]
+        w, brazo = v["b"] * v["h"] * 2.4, 5 - z["S1"] / 2 + 0.2
+        RN = (50 * 5 + w * 5.2 ** 2 / 2) / brazo
+        self.assertAlmostEqual(z["RNU"], 1.4 * RN, delta=0.01)
+        self.assertIn("combo 1.2D+1.6L o 1.4D", r["memoria"][0])
+        q = z["RNU"] / z["S1"] - 1.4 * w                               # la viga, con su peso por 1.4
+        self.assertAlmostEqual(v["Mu"], q * (70 / q) ** 2 / 2 - 70 * (70 / q - 0.2), delta=0.02)
+        H = RN - 50 - w * 5.2
+        self.assertAlmostEqual(i["P2uef"], 1.2 * (60 - H) + 1.6 * 40, delta=0.01)
+        self.assertEqual((z["arranques"]["Pu"], i["arranques"]["Pu"]), (70.0, 136.0))
+        # y al revés: la vecina, con 5 de viva
+        i = zapata_conectada(50, 20, 90, 5, L=5.0, t1=0.4, t2=0.4, **self.S, S1=z["S1"], b_viga=v["b"],
+                             h_viga=v["h"], arranques2=(8, 6))["interior"]
+        self.assertAlmostEqual(i["P2uef"], 1.4 * (90 - H), delta=0.01)
+        self.assertAlmostEqual(i["arranques"]["Pu"], 126.0, places=6)
+
+    def test_esquinera(self):
+        K = dict(PD=40, PL=0, PDx=70, PLx=0, Lx=5.0, t_x=0.4, PDy=70, PLy=30, Ly=5.0, t_y=0.4, t_esq=0.4)
+        r = zapata_esquinera(**K, **self.S, arranques_esq=(8, 6), arranques_x=(8, 6), arranques_y=(8, 6), Aa=0.25)
+        z = r["esquinera"]
+        # el amarre, con la columna más cargada de cada viga: 0.25·0.25·1.4·70 y ·(1.2·70 + 1.6·30)
+        self.assertEqual((r["viga_x"]["T"], r["viga_y"]["T"]), (6.125, 8.25))
+        self.assertIn("combo 1.2D+1.6L o 1.4D", " ".join(r["memoria"]))
+        otra = zapata_esquinera(**K, **self.S, combo=COMBO_E060)
+        self.assertIn("combo 1.4D+1.7L", " ".join(otra["memoria"]))
+        self.assertNotIn("L o 1.4D", " ".join(otra["memoria"]))
+        self.assertAlmostEqual(z["RNU"], 1.4 * z["RN"], delta=0.02)
+        for eje, fD, L in (("x", 1.4, 0.0), ("y", 1.2, 30.0)):
+            i = r["interior_" + eje]
+            self.assertAlmostEqual(i["P2uef"], fD * (i["P2ef"] - L) + 1.6 * L, delta=0.02, msg=eje)
+            self.assertAlmostEqual(i["arranques"]["Pu"], fD * 70 + 1.6 * L, places=6)
+        self.assertAlmostEqual(z["arranques"]["Pu"], 56.0, places=6)
+
+
 class TestLaVivaPuedeFaltar(unittest.TestCase):
     """B.2.3.1 y C.9.2.1: lo peor puede venir con una carga que no está. Sin la viva de la columna
     del lindero la viga levanta menos a la interior, y sin la de la interior queda menos para
