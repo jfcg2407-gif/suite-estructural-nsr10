@@ -152,23 +152,6 @@ def _estribos_cortante(Vu: float, b_cm: float, d_cm: float, fc: float, fy: float
             "Vc": round(Vc, 2), "seccion_ok": seccion_ok}
 
 
-def _estribos_desde_viga(v: dict) -> str:
-    """Estribos por cortante a partir de un dict de viga YA calculado (Vu, phiVc, b, h,
-    barras). Reconstruye √f'c de phiVc (no depende de 'materiales') y asume estribo #3
-    fyt=4200. Sirve para que el PLANO muestre el corte real aun en proyectos ya guardados."""
-    Vu = abs(float(v.get("Vu", 0) or 0))
-    phiVc = float(v.get("phiVc", 0) or 0)
-    b_cm = float(v.get("b", 0.30)) * 100
-    d_cm = _d_util(float(v.get("h", 0.60)), 2.54)
-    if Vu <= 0 or phiVc <= 0 or d_cm <= 0 or b_cm <= 0:
-        return 'Ø3/8" (#3) @15 cm'
-    raiz = phiVc * 1000.0 / (PHI_CORTE * 0.53 * b_cm * d_cm)   # phiVc = 0.75·0.53·√fc·b·d/1000
-    fc = raiz ** 2
-    caras = v.get("barras_sup"), v.get("barras_inf")
-    return _estribos_cortante(Vu, b_cm, d_cm, fc, 4200.0, _db_min(*caras),
-                              max(map(_n_barras, caras)))["texto"]
-
-
 def _barras_texto(As_cm2: float, n_min: int, ancho: float, s_max: float = 0.45,
                   s_min: float = 0.10, rec: float = 0.075) -> dict:
     """Barras de una PARRILLA de zapata para As. `ancho` (m) es el lado en que se REPARTEN, no
@@ -465,9 +448,45 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
 _NO_CABE = " ⚠ no cabe en una capa (C.7.6.1): agrandar sección o usar 2 capas"
 
 
-def _seccion_viga(P1: float, L: float) -> tuple[float, float]:
-    """(b, h) [m] de arranque de la viga de conexión: P1/(31·L) × L/7, los de la hoja."""
-    return _ceil5(P1 / (31 * L), 0.30), _ceil5(L / 7, 0.40)
+def _ancho_des(ln: float) -> float:
+    """Lado menor [m] de la viga de conexión en DES, con `ln` libres entre columnas
+    (C.21.12.3.2)."""
+    return min(ln / 20, 0.45)
+
+
+def _seccion_viga(P1: float, L: float, ln: float, b_max: float = math.inf
+                  ) -> tuple[float, float]:
+    """(b, h) [m] de arranque de la viga de conexión: P1/(31·L) × L/7, los de la hoja. El
+    ancho no pasa de `b_max` ni baja del que pide la DES."""
+    return (_ceil5(max(min(P1 / (31 * L), b_max), _ancho_des(ln)), 0.30), _ceil5(L / 7, 0.40))
+
+
+def _viga_que_sigue(v: dict, ln: float, b_dado: float | None = None,
+                    h_dado: float | None = None) -> tuple[float, float] | None:
+    """(b, h) para probar si la viga `v` no alcanza; None si alcanza o si ya no crece. Primero
+    el alto, hasta 2b y ln/4 (C.21.5.1.2), y después el ancho, hasta quedar cuadrada. Los lados
+    que vienen dados no se tocan."""
+    b, h = v["b"], v["h"]
+    if v["cumple_flexion"] and v["cumple_cortante"] and v["cabe"]:
+        return None
+    if not h_dado and (h < 2 * b or b_dado) and h + 0.05 <= ln / 4:
+        return b, round(h + 0.05, 2)
+    if not b_dado and b < h:
+        return round(b + 0.05, 2), h
+    return None
+
+
+def _avisos_des(b: float, h: float, ln: float) -> list[str]:
+    """Lo que le falta a la sección si la estructura es DES. Estas funciones no lo saben:
+    avisan y no rechazan."""
+    si, avisos = "⚠ Si la estructura es DES,", []
+    if min(b, h) < _ancho_des(ln) - 1e-9:
+        avisos.append(f"{si} el lado menor de la viga va de {_ancho_des(ln)*100:.0f} cm "
+                      f"o más: luz libre/20 (C.21.12.3.2).")
+    if _d_util(h, 2.54) > ln * 25:
+        avisos.append(f"{si} el alto útil de la viga no pasa de {ln*25:.0f} cm: luz libre/4 "
+                      f"(C.21.5.1.2).")
+    return avisos
 
 
 def _viga_conexion(Pu: float, RNU: float, S1: float, wvu: float, t1: float, b_v: float,
@@ -480,7 +499,7 @@ def _viga_conexion(Pu: float, RNU: float, S1: float, wvu: float, t1: float, b_v:
     Mu_v = (WNU - wvu) * Xo ** 2 / 2 - Pu * (Xo - t1 / 2)   # < 0: tracción ARRIBA
     d_v = _d_util(h_v, 2.54)
     As_sup = _as_flexion(Mu_v, b_v * 100, d_v, fc, fy)
-    As_min_v = (14 / fy) * b_v * 100 * d_v            # C.10.5 (14/fy)
+    As_min_v = flexion.as_minimo(b_v * 100, d_v, fc, fy)
     As_inf = max(As_min_v, As_sup / 2)                # C.21.5.2.2 (la hoja: un tercio)
     prop_sup, prop_inf = barras_viga(max(As_sup, As_min_v), As_inf, b_v * 100, n_max=24)
     cabe_v = prop_sup["cabe"] and prop_inf["cabe"]
@@ -628,6 +647,8 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     toma cada momento. La viga va fundida con la zapata en todo S1: la columna punzona con
     su propia carga, y lo que la reacción tiene de más se lo lleva la viga. Si la viga llega
     al pedestal, por encima de la zapata, todo RNU baja por la columna y hace falta más h.
+
+    `b_viga` y `h_viga` fijan un lado de la viga; el que no se da crece hasta que alcanza.
     """
     mem: list[str] = []
     cd, cl = combo
@@ -641,15 +662,7 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     mem.append(f"σn = {sn:.1f} Tn/m² · P1 = {P1:.1f} / P1u = {P1u:.1f} Tn · "
                f"P2 = {P2:.1f} / P2u = {P2u:.1f} Tn · combo {cd}D+{cl}L")
 
-    # ── 1. Viga de conexión (predimensionado empírico de la hoja) ────────────
-    b_v, h_v = _seccion_viga(P1, L)
-    b_v, h_v = b_viga or b_v, h_viga or h_v
-    wv = b_v * h_v * GAMMA_CONCRETO              # Tn/m
-    wvu = cd * wv
-    mem.append(f"Viga de conexión: h = L/7 = {L:g}/7 → {h_v:.2f} m · "
-               f"b = P1/(31·L) → {b_v:.2f} m · peso wv = {wv:.3f} Tn/m")
-
-    # ── 2. Zapata exterior: ancho S1 y equilibrio ΣM₂=0 ─────────────────────
+    # ── 1. Zapata exterior: S1, T1 y equilibrio ΣM₂=0, según lo que pesa la viga ─
     s1_max = L + (t1 - t2) / 2                       # hasta la cara de la otra columna
     if S1 is None:
         S1 = _ceil5(max(math.sqrt(1.2 * P1 / sn / 2), t1))    # ~T1≈2·S1 (medianera)
@@ -658,37 +671,52 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
         raise ValueError(f"S1 = {S1:g} m tiene que estar entre el ancho de la columna "
                          f"({t1:g}) y la cara de la otra columna ({s1_max:.2f})")
     Lv = L + t1 / 2                                   # lindero → eje C2
-
-    def _RN(S1v):                                     # RN depende de S1 (vía el brazo)
-        return (P1 * L + wv * Lv ** 2 / 2) / (L - (S1v / 2 - t1 / 2))
-
-    RN = _RN(S1)
-    Az1 = RN / sn
-    T1 = _ceil5(max(Az1 / S1, t1))
     # S1 va a lo largo de la viga: el brazo de RN es L − (S1/2 − t1/2). El momento que
     # la despega en esa dirección es My si la viga va en X, y Mx si va en Y.
     _m1x, _m1y = (M1x, M1y) if eje_t1 == "x" else (M1y, M1x)
+
+    def _ok1(rn: float, s: float, t: float) -> bool:  # ¿cumple la zapata exterior?
+        return _presion_ok(rn, _m1x, _m1y, s, t, sn_chk, permite_despegue, contacto_min)[0]
+
+    def _exterior(wv: float) -> tuple[float, float, float]:
+        """(S1, T1, RN) con una viga que pesa `wv`."""
+        def _RN(s: float) -> float:                   # S1 cambia el brazo
+            return (P1 * L + wv * Lv ** 2 / 2) / (L - (s / 2 - t1 / 2))
+
+        s, rn = S1, _RN(S1)
+        t = _ceil5(max(rn / sn / s, t1))
+        if M1x or M1y:     # el momento puede despegar: agranda el lado que GOBIERNA
+            while not _ok1(rn, s, t) and max(s, t) < LADO_MAX:
+                if s + 0.05 <= s1_max and abs(_m1y) / s >= abs(_m1x) / t:
+                    s = round(s + 0.05, 2)
+                    rn = _RN(s)
+                else:
+                    t = round(t + 0.05, 2)
+        return s, t, rn
+
+    # ── 2. Viga de conexión con últimas: crece hasta que alcanza ────────────
+    ln = L - (t1 + t2) / 2
+    b_v, h_v = _seccion_viga(P1, L, ln)
+    seccion: tuple | None = (b_viga or b_v, h_viga or h_v)
+    while seccion:
+        b_v, h_v = seccion
+        wv = b_v * h_v * GAMMA_CONCRETO               # Tn/m
+        wvu = cd * wv
+        ancho, T1, RN = _exterior(wv)
+        brazo = L - (ancho / 2 - t1 / 2)
+        RNU = (P1u * L + wvu * Lv ** 2 / 2) / brazo
+        viga, memo = _viga_conexion(P1u, RNU, ancho, wvu, t1, b_v, h_v, fc, fy)
+        seccion = _viga_que_sigue(viga, ln, b_viga, h_viga)
+    S1 = ancho
+    Az1 = RN / sn
+    mem.append(f"Viga de conexión: {b_v:.2f} × {h_v:.2f} m, desde P1/(31·L) × L/7 hasta que "
+               f"alcanza · peso wv = {wv:.3f} Tn/m")
+    mem += _avisos_des(b_v, h_v, ln)
     pb1 = presion_biaxial(RN, _m1x, _m1y, S1, T1)
-
-    def _ok1(rn, t1v, s1v):                      # ¿cumple la zapata exterior?
-        return _presion_ok(rn, _m1x, _m1y, s1v, t1v, sn_chk, permite_despegue, contacto_min)[0]
-
-    if M1x or M1y:        # el momento de columna puede despegar: agranda la dimensión
-        _g = 0           # que GOBIERNA (S1 alivia _m1y; T1 alivia _m1x).
-        while not _ok1(RN, T1, S1) and max(T1, S1) < LADO_MAX and _g < 400:
-            if S1 + 0.05 <= s1_max and abs(_m1y) / S1 >= abs(_m1x) / T1:
-                S1 = round(S1 + 0.05, 2)
-                RN = _RN(S1)                           # S1 cambia el brazo → RN
-            else:
-                T1 = round(T1 + 0.05, 2)
-            pb1 = presion_biaxial(RN, _m1x, _m1y, S1, T1)
-            _g += 1
-        Az1 = RN / sn
     pe1 = (presion_biaxial_efectiva(RN, _m1x, _m1y, S1, T1)
            if (permite_despegue and (M1x or M1y)) else None)
     smax1 = pe1["smax"] if pe1 else pb1["smax"]
     contacto1 = pe1["contacto"] if pe1 else (1.0 if pb1["sin_despegue"] else 0.0)
-    brazo = L - (S1 / 2 - t1 / 2)                     # final (memoria + diseño de viga)
     mem.append(f"ΣM₂=0: RN·{brazo:.3f} = P1·{L:g} + wv·{Lv:.2f}²/2 → "
                f"RN = {RN:.2f} Tn (> P1: la palanca carga más la zapata ext.)")
     mem.append(f"Az = RN/σn = {Az1:.3f} m² → usar T1×S1 = {T1:.2f}×{S1:.2f} m")
@@ -699,16 +727,12 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
         mem.append(f"Z.ext biaxial (M col {M1x:g}/{M1y:g} Tn·m): σmax="
                    f"{pb1['smax']:.1f}/{sn:.1f} "
                    f"{'sin despegue ✓' if pb1['sin_despegue'] else '⚠ DESPEGUE'}")
-    presion_1 = _ok1(RN, T1, S1)
+    presion_1 = _ok1(RN, S1, T1)
     if not presion_1:
         mem.append(f"⚠ Z.ext {_NO_PRESION}")
-
-    # ── 3. Viga: diseño con últimas ──────────────────────────────────────────
-    RNU = (P1u * L + wvu * Lv ** 2 / 2) / brazo
-    viga, memo = _viga_conexion(P1u, RNU, S1, wvu, t1, b_v, h_v, fc, fy)
     mem += memo
 
-    # ── 4. Zapata exterior: peralte y refuerzo (volado en dirección T1) ─────
+    # ── 3. Zapata exterior: peralte y refuerzo (volado en dirección T1) ─────
     w_T1 = RNU / T1                                   # Tn/m en la franja T1
     if M1x or M1y:
         w_T1 *= smax1 * S1 * T1 / RN                  # el momento amplifica la presión
@@ -755,7 +779,7 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     if not flexion_1:
         mem.append(f"Z.ext: {_NO_FLEXION} h = {h1*100:.0f} cm.")
 
-    # ── 5. Zapata interior: P2 efectivo (la viga le descarga RN−P1) ─────────
+    # ── 4. Zapata interior: P2 efectivo (la viga le descarga RN−P1) ─────────
     P2ef = P1 + P2 + wv * Lv - RN
     P2uef = P1u + P2u + wvu * Lv - RNU
     interior, memo = _zapata_interior("Z.int", "P1+P2+wv·Lv−RN", P2ef, P2uef, M2x, M2y, t2,
@@ -881,7 +905,8 @@ def zapata_esquinera(PD: float, PL: float,
         return uso
 
     # van sobre el lindero: arrancan del ancho de la columna, no del de la hoja
-    vigas = [(min(b, _ceil5(t, 0.30)), h) for b, h in (_seccion_viga(P, L) for L in luces)]
+    libres = (Lx - (t + t_x) / 2, Ly - (t + t_y) / 2)
+    vigas = [_seccion_viga(P, L, ln, b_max=t) for L, ln in zip(luces, libres, strict=True)]
     A = B = _ceil5(t, 0.80)
     if _equilibrio_esquina(P, A, B, Lx, Ly, t, 0, 0)[0] == math.inf:
         raise ValueError(_MUY_JUNTAS)
@@ -901,17 +926,10 @@ def zapata_esquinera(PD: float, PL: float,
         disenos = [_viga_conexion(Pu + Hu[1 - i] + cd * w[1 - i] * lados_v[1 - i], Ru, (A, B)[i],
                                   cd * w[i], t, *vigas[i], fc, fy, ("Lx", "Ly")[i])
                    for i in (0, 1)]
-        crecio = False
-        for i, (v, _) in enumerate(disenos):
-            b, h = vigas[i]
-            if v["cumple_flexion"] and v["cumple_cortante"] and v["cabe"]:
-                continue
-            if h < 2 * b and h + 0.05 <= (luces[i] - t) / 4:       # C.21.5.1.2
-                vigas[i], crecio = (b, round(h + 0.05, 2)), True
-            elif b < h:
-                vigas[i], crecio = (round(b + 0.05, 2), h), True
-        if not crecio:
+        siguen = [_viga_que_sigue(v, ln) for (v, _), ln in zip(disenos, libres, strict=True)]
+        if not any(siguen):
             break
+        vigas = [nueva or b_h for nueva, b_h in zip(siguen, vigas, strict=True)]
     (viga_x, memo_x), (viga_y, memo_y) = disenos
 
     presion = uso <= 1

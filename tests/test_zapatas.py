@@ -102,7 +102,7 @@ class TestGanchosVigaConexion(unittest.TestCase):
         y entre estribos hay 30.1. Con el triple y 30 cm no entra ninguna barra."""
         def con(k, b):
             cargas = {c: k * self.V30[c] for c in ("PD1", "PL1", "PD2", "PL2")}
-            return zapata_conectada(**{**self.V30, **cargas, "b_viga": b})
+            return zapata_conectada(**{**self.V30, **cargas, "b_viga": b, "h_viga": 0.50})
         r = con(2, 0.40)
         self.assertEqual((r["viga"]["barras_sup"], r["viga"]["cabe"]),
                          ('3Ø7/8" (#7)', True))
@@ -116,12 +116,6 @@ class TestGanchosVigaConexion(unittest.TestCase):
         r = zapata_conectada(**{**self.V30, "PD1": 49, "PL1": 21, "sigma_t": 15, "h_viga": 0.40})
         self.assertEqual((r["viga"]["barras_sup"], r["viga"]["barras_inf"]),
                          ('4Ø3/4" (#6)', '3Ø5/8" (#5)'))
-
-    def test_la_viga_ya_guardada_dice_los_mismos_ganchos(self):
-        for kw in (self.V30, HOJA):
-            v = zapata_conectada(**kw)["viga"]
-            self.assertEqual(zapatas._estribos_desde_viga(v).split(" + ")[1],
-                             v["barras_transv"].split(" + ")[1])
 
     def test_ninguna_rama_sin_barra_ni_barra_alterna_suelta(self):
         for P1, L, b in itertools.product((20, 35, 50, 70), (3.5, 5.0, 6.5),
@@ -602,7 +596,7 @@ class TestEsquinera(unittest.TestCase):
                 if v["b"] > kw["t_esq"] + 0.001:            # se ensancha cuando el alto no da más
                     self.assertTrue(v["h"] >= 2 * v["b"] - 0.101
                                     or v["h"] + 0.05 > (kw["L" + eje] - kw["t_esq"]) / 4)
-        self.assertEqual(zapatas._seccion_viga(52, 5.0), (0.35, 0.75))
+        self.assertEqual(zapatas._seccion_viga(52, 5.0, 4.6), (0.35, 0.75))
         self.assertEqual((self.r["viga_x"]["b"], self.r["viga_x"]["h"]), (0.40, 0.80))
 
     def test_dice_en_que_direccion_no_alcanza_la_viga(self):
@@ -910,12 +904,100 @@ class TestCumpleTodo(unittest.TestCase):
     def test_cuenta_que_las_barras_de_la_viga_entren(self):
         """V45x65 con poco acero: pasa todo, pero las barras no entran en una capa."""
         k = dict(PD1=42.0, PL1=18.0, PD2=50.4, PL2=21.6, L=4.5, t1=0.3, t2=0.3, sigma_t=1.0,
-                 hf=1.0, gamma_m=1.8, M1x=4.8, M1y=4.8)
+                 hf=1.0, gamma_m=1.8, M1x=4.8, M1y=4.8, b_viga=0.45, h_viga=0.65)
         r = zapata_conectada(**k)
         self.assertFalse(r["viga"]["cabe"])
         self.assertTrue(r["cumple_presion"] and r["cumple_cortante"] and r["cumple_flexion"])
         self.assertEqual(r["solape"], 0.0)
         self.assertFalse(r["cumple_todo"])
+
+
+class TestSeccionDeLaVigaDeConexion(unittest.TestCase):
+    """Arranca con la de la hoja y crece hasta que alcanza, sin bajar de lo que pide la DES."""
+
+    LIVIANA = dict(PD1=10.5, PL1=4.5, PD2=12.6, PL2=5.4, t1=0.3, t2=0.3, sigma_t=2.0, hf=1.0,
+                   gamma_m=1.8)
+    CORTA = dict(PD1=24.5, PL1=10.5, PD2=29.4, PL2=12.6, L=3.5, t1=0.3, t2=0.3, sigma_t=1.0,
+                 hf=1.0, gamma_m=1.8)
+    DES = "Si la estructura es DES"
+
+    def _alcanza(self, r):
+        v = r["viga"]
+        return v["cabe"] and v["cumple_flexion"] and v["cumple_cortante"]
+
+    def test_ancho_de_la_luz_libre_entre_veinte(self):
+        """C.21.12.3.2: sin pasar de 45 cm. A 7.50 m salía de 30 y van 36."""
+        for L, b in ((6.3, 0.30), (6.4, 0.35), (7.5, 0.40), (9.0, 0.45), (12.0, 0.45)):
+            with self.subTest(L=L):
+                r = zapata_conectada(L=L, **self.LIVIANA)
+                self.assertEqual(r["viga"]["b"], b)
+                self.assertNotIn(self.DES, " ".join(r["memoria"]))
+        r = zapata_conectada(L=6.4, **dict(self.LIVIANA, t1=0.4, t2=0.5))   # 5.95 m libres
+        self.assertEqual(r["viga"]["b"], 0.30)
+        r = zapata_esquinera(**dict(TestEsquinera.KW, Lx=8.0, Ly=5.0, t_esq=0.3))
+        self.assertGreaterEqual(r["viga_x"]["b"], 0.40)
+        self.assertNotIn(self.DES, " ".join(r["memoria"]))
+
+    def test_si_la_dan_mas_chica_se_avisa(self):
+        """La función no sabe si la estructura es DES: avisa y no la rechaza."""
+        r = zapata_conectada(L=7.5, b_viga=0.30, **self.LIVIANA)
+        self.assertEqual(r["viga"]["b"], 0.30)
+        self.assertTrue(r["cumple_todo"])
+        self.assertIn(f"{self.DES}, el lado menor de la viga va de 36 cm",
+                      " ".join(r["memoria"]))
+        r = zapata_conectada(L=2.7, b_viga=0.40, h_viga=0.80, **self.LIVIANA)
+        self.assertIn(f"{self.DES}, el alto útil de la viga no pasa de 60 cm",
+                      " ".join(r["memoria"]))
+
+    def test_crece_hasta_que_alcanza(self):
+        """35 Tn a 3.50 m en suelo de 1 kg/cm²: en la de 35x50 no entraban las barras."""
+        r = zapata_conectada(M1x=2.8, M1y=2.8, **self.CORTA)
+        v = r["viga"]
+        self.assertGreater(v["b"] * v["h"], 0.35 * 0.50)
+        self.assertTrue(r["cumple_todo"])
+        chica = zapata_conectada(M1x=2.8, M1y=2.8, b_viga=v["b"], h_viga=round(v["h"] - 0.05, 2),
+                                 **self.CORTA)
+        self.assertFalse(self._alcanza(chica))
+        self.assertIn(f"Viga de conexión: {v['b']:.2f} × {v['h']:.2f} m", " ".join(r["memoria"]))
+        peso = v["b"] * v["h"] * 2.4
+        self.assertIn(f"peso wv = {peso:.3f} Tn/m", " ".join(r["memoria"]))
+        self.assertAlmostEqual(
+            r["exterior"]["RN"], (35 * 3.5 + peso * 3.65 ** 2 / 2)
+            / (3.65 - r["exterior"]["S1"] / 2), places=2)
+
+    def test_crece_por_cualquiera_de_los_tres_chequeos(self):
+        v = dict(b=0.30, h=0.50, cumple_flexion=True, cumple_cortante=True, cabe=True)
+        self.assertIsNone(zapatas._viga_que_sigue(v, 5.0))
+        for falla in ("cumple_flexion", "cumple_cortante", "cabe"):
+            mala = {**v, falla: False}
+            self.assertEqual(zapatas._viga_que_sigue(mala, 5.0), (0.30, 0.55), msg=falla)
+            self.assertEqual(zapatas._viga_que_sigue(mala, 2.1), (0.35, 0.50))   # ln/4 = 52
+            self.assertIsNone(zapatas._viga_que_sigue({**mala, "b": 0.50}, 2.1))  # cuadrada
+
+    def test_solo_crece_el_lado_que_no_viene_dado(self):
+        k = dict(self.CORTA, PD1=42.0, PL1=18.0)
+        r = zapata_conectada(b_viga=0.35, h_viga=0.50, **k)
+        self.assertEqual((r["viga"]["b"], r["viga"]["h"]), (0.35, 0.50))
+        self.assertFalse(self._alcanza(r))
+        r = zapata_conectada(b_viga=0.30, **k)
+        self.assertEqual(r["viga"]["b"], 0.30)
+        self.assertGreater(r["viga"]["h"], 0.60)                # más de 2b
+        self.assertLessEqual(r["viga"]["h"], 3.2 / 4)
+        r = zapata_conectada(h_viga=0.70, **k)
+        self.assertEqual(r["viga"]["h"], 0.70)
+        self.assertGreater(r["viga"]["b"], 0.55)
+        self.assertLessEqual(r["viga"]["b"], 0.70)
+
+    def test_acero_minimo_con_concreto_de_350(self):
+        """C.10.5.1: 0.25·√f'c = 1.47 MPa pasa de 1.4. Con 14/fy faltaba el 7 %."""
+        r = zapata_conectada(L=11.0, **dict(self.LIVIANA, PD1=28.0, PL1=12.0), fc=350.0)
+        v = r["viga"]
+        n, num = map(int, re.match(r"(\d+)Ø.*#(\d+)", v["barras_inf"]).groups())
+        d = 100 * v["h"] - 7 - 0.95 - 1.27
+        minimo = 0.25 * (350 / 10.197) ** 0.5 / 420 * 100 * v["b"] * d
+        self.assertGreater(minimo, 1.04 * 1.4 / 420 * 100 * v["b"] * d)
+        self.assertGreaterEqual(v["As_inf"], minimo * 0.999)
+        self.assertGreaterEqual(n * TestSeparacionDeLaParrilla.AREA[num], minimo * 0.995)
 
 
 class TestSeparacionDeLaParrilla(unittest.TestCase):
