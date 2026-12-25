@@ -86,6 +86,22 @@ class TestMemoriaMuro(unittest.TestCase):
         self.assertRegex(txt, rf"con el empuje pasivo .*{des['FS']:.3f}")
 
 
+class TestMemoriaConSobrecarga(unittest.TestCase):
+
+    def test_dice_que_no_pesa_y_con_que_posicion_sale_cada_cifra(self):
+        r = verificar(**{**GEOM, "a_punta": 0.4}, **SUELO, D_empotramiento=1.0, q=1.0)
+        txt = memoria_muro(r, GEOM, SUELO)
+        self.assertIn("sobrecarga empuja y no se cuenta en estos pesos", txt)
+        self.assertEqual((r["presiones"]["sobrecarga"], r["excentricidad"]["sobrecarga"]),
+                         ("en todo el relleno", "detrás del talón"))
+        self.assertRegex(txt, r"σ máxima .*sobrecarga en todo el relleno")
+        self.assertRegex(txt, r"e/B .*sobrecarga detrás del talón")
+        self.assertRegex(txt, rf"excentricidad .*{r['excentricidad']['e']:.3f}")
+
+    def test_sin_sobrecarga_no_la_nombra(self):
+        self.assertNotIn("sobrecarga", _muro().lower())
+
+
 class TestAlcanceDeclarado(unittest.TestCase):
     """Lo que no se verificó tiene que aparecer dicho, no omitido."""
 

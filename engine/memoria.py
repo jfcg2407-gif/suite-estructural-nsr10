@@ -122,6 +122,12 @@ def memoria_muro(resultado: dict, geometria: dict, suelo: dict,
     L.append("  " + "─" * (ANCHO - 4))
     L.append(f"  {'TOTAL':<20}{pes['W']:>12,.3f}{'':>12}"
              f"{pes['M_estabilizador']:>14,.3f}")
+    con_q = len(resultado["casos"]) > 1
+    if con_q:
+        L.append("")
+        L.append("  Nota: la sobrecarga empuja y no se cuenta en estos pesos: es")
+        L.append("  variable. Las presiones se revisan sin ella, con ella en todo el")
+        L.append("  relleno y con ella solo detrás del talón.")
 
     L += _seccion("5. verificaciones de estabilidad")
     vol, des, cap = (resultado["volcamiento"], resultado["deslizamiento"],
@@ -134,15 +140,16 @@ def memoria_muro(resultado: dict, geometria: dict, suelo: dict,
         L.append(_dato("  con el empuje pasivo", des["FS"], "",
                        "no cuenta para el veredicto (H.6.7(b))"))
     pre, exc = resultado["presiones"], resultado["excentricidad"]
+    en_pre, en_exc = (f"   (sobrecarga {c['sobrecarga']})" if con_q else ""
+                      for c in (pre, exc))
     L.append(f"  {'σ máxima':<34}{pre['sigma_max']:>12,.3f} Tn/m²"
              f"  ≤ {cap['sigma_adm']:>6,.2f}   "
-             f"{'CUMPLE' if cap['cumple'] else 'NO CUMPLE'}")
+             f"{'CUMPLE' if cap['cumple'] else 'NO CUMPLE'}{en_pre}")
     L.append(_dato("σ mínima", pre["sigma_min"], "Tn/m²"))
-    L.append(_dato("excentricidad", pre["excentricidad"], "m",
-                   "= L/2 − x_resultante"))
+    L.append(_dato("excentricidad", exc["e"], "m", "= L/2 − x_resultante"))
     L.append(f"  {'e/B':<34}{exc['e_B']:>12,.3f} {'':<6}"
              f" ≤ {exc['maximo']:>6,.3f}   "
-             f"{'CUMPLE' if exc['cumple'] else 'NO CUMPLE'}")
+             f"{'CUMPLE' if exc['cumple'] else 'NO CUMPLE'}{en_exc}")
     desplante = resultado["desplante"]
     if desplante["cumple"] is not None:
         L.append(_veredicto("desplante", desplante["D"], desplante["minimo"],

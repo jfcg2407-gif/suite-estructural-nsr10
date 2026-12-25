@@ -23,6 +23,8 @@ CRITERIOS Y DE DÓNDE SALEN
     en los factores que se informan, para comparar con hojas de terceros; el
     veredicto del deslizamiento sale siempre sin él.
 
+    La sobrecarga es variable: empuja y no se cuenta como peso estabilizador.
+
 VALIDACIÓN
     Contra un banco de calibración armado sobre hojas de cálculo profesionales
     de terceros. Ese banco NO está en este repositorio (vive en un proyecto
@@ -217,9 +219,15 @@ def presiones_base(W: float, M_neto: float, L_base: float) -> dict:
             "sigma_max": sigma_max, "sigma_min": sigma_min}
 
 
-def _excentricidad(presiones: dict, L_base: float, maximo: float) -> dict:
-    e_B = abs(presiones["excentricidad"]) / L_base
-    return {"e_B": e_B, "maximo": maximo, "cumple": e_B <= maximo + 1e-9}
+def _peor_caso(casos: dict, L_base: float, e_B_max: float) -> tuple[dict, dict]:
+    """Presiones y excentricidad que mandan entre las posiciones de la sobrecarga."""
+    nombre = max(casos, key=lambda k: casos[k]["sigma_max"])
+    presiones = {**casos[nombre], "sobrecarga": nombre}
+    nombre = max(casos, key=lambda k: abs(casos[k]["excentricidad"]))
+    e_B = abs(casos[nombre]["excentricidad"]) / L_base
+    return presiones, {"e": casos[nombre]["excentricidad"], "e_B": e_B,
+                       "maximo": e_B_max, "cumple": e_B <= e_B_max + 1e-9,
+                       "sobrecarga": nombre}
 
 
 def _desplante(D: float) -> dict:
@@ -250,7 +258,7 @@ def verificar(H: float, t_zapata: float, L_base: float, a_punta: float,
     """
     act = empuje_activo(H, gamma_relleno, phi_grados, q=q, ka=ka)
     pes = pesos_muro(H, t_zapata, L_base, a_punta, t_pantalla,
-                     gamma_relleno, gamma_concreto, q=q)
+                     gamma_relleno, gamma_concreto)
 
     pas = empuje_pasivo(D_empotramiento, gamma_relleno, phi_grados, cohesion) \
         if D_empotramiento > 0 else {"kp": kp_rankine(phi_grados), "Ep": 0.0,
@@ -268,9 +276,18 @@ def verificar(H: float, t_zapata: float, L_base: float, a_punta: float,
     fs_desl, fs_sin_pasivo = (F / act["E"] if act["E"] else float("inf")
                               for F in (F_resistente, F_friccion))
 
-    # Presiones: la resultante se corre por el momento del empuje
-    M_neto = M_est - act["M_volcador"]
-    pres = presiones_base(pes["W"], M_neto, L_base)
+    # Presiones y excentricidad: la sobrecarga puede no estar, quedar solo detrás del
+    # talón (empuja y no pesa) o cubrir todo el relleno. Manda la peor en cada chequeo;
+    # para los dos factores de arriba siempre es la segunda.
+    casos = {"sin sobrecarga": presiones_base(pes["W"], M_est - act["Ea"] * H / 3.0, L_base)}
+    if q > 0:
+        W_q = q * pes["L_talon"]
+        M_q = W_q * (L_base - pes["L_talon"] / 2.0)
+        casos["detrás del talón"] = presiones_base(
+            pes["W"], M_est - act["M_volcador"], L_base)
+        casos["en todo el relleno"] = presiones_base(
+            pes["W"] + W_q, M_est + M_q - act["M_volcador"], L_base)
+    pres, exc = _peor_caso(casos, L_base, E_B_MAX)
 
     chequeos = {
         "volcamiento": {"FS": fs_vol, "minimo": FS_VOLCAMIENTO_MIN,
@@ -281,13 +298,14 @@ def verificar(H: float, t_zapata: float, L_base: float, a_punta: float,
                           "minimo": FS_DESLIZAMIENTO_MIN,
                           "cumple": fs_sin_pasivo >= FS_DESLIZAMIENTO_MIN,
                           "F_resistente": F_resistente, "F_actuante": act["E"]},
-        "excentricidad": _excentricidad(pres, L_base, E_B_MAX),
+        "excentricidad": exc,
         "capacidad_portante": {"sigma_max": pres["sigma_max"],
                                "sigma_adm": sigma_adm,
                                "cumple": pres["sigma_max"] <= sigma_adm},
         "desplante": _desplante(D_empotramiento),
     }
-    return {"empuje": act, "pasivo": pas, "pesos": pes, "presiones": pres, **chequeos,
+    return {"empuje": act, "pasivo": pas, "pesos": pes, "presiones": pres,
+            "casos": casos, **chequeos,
             "cumple_todo": all(c["cumple"] is not False for c in chequeos.values())}
 
 

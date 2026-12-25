@@ -251,6 +251,60 @@ class TestMinimosDeEstabilidad(unittest.TestCase):
                              msg=D)
 
 
+class TestSobrecargaSobreElRelleno(unittest.TestCase):
+    """La sobrecarga es variable. Puede no estar, cubrir todo el relleno o quedar solo
+    detrás del talón, donde empuja y no pesa. Cada chequeo se hace con la peor.
+
+    Muro de 4.0 m y base de 2.6 m: sin sobrecarga, W = 14.160 Tn/m a 1.639 m de la punta
+    y 4.80 Tn/m de empuje. Con q = 1 Tn/m², 1.333 Tn/m más de empuje a 2.0 m; sobre el
+    talón pesa 1.40 Tn/m a 1.90 m."""
+
+    def _muro(self, q, a_punta=0.9, L_base=2.6):
+        return verificar(H=4.0, t_zapata=0.4, L_base=L_base, a_punta=a_punta,
+                         t_pantalla=0.3, gamma_relleno=1.8, phi_grados=30.0,
+                         sigma_adm=20.0, mu_friccion=0.55, q=q)
+
+    def test_empuja_y_no_estabiliza(self):
+        """Volcamiento: 23.203/(6.40 + 2.667) = 2.559. Deslizamiento: 0.55·14.16/6.133."""
+        r = self._muro(1.0)
+        self.assertAlmostEqual(r["volcamiento"]["FS"], 23.2032 / (6.4 + 8 / 3), places=6)
+        self.assertAlmostEqual(r["deslizamiento"]["FS"], 0.55 * 14.16 / (4.8 + 4 / 3), places=6)
+        self.assertNotIn("sobrecarga", [d["pieza"] for d in r["pesos"]["detalle"]])
+
+    def test_la_excentricidad_es_la_mayor_de_las_tres(self):
+        """Solo detrás del talón: x = (23.203 − 9.067)/14.16 = 0.9983 y e = 0.3017 m. En
+        todo el relleno, e = 0.221 m, y sin ella 0.113 m."""
+        r = self._muro(1.0)
+        self.assertAlmostEqual(r["excentricidad"]["e_B"], 0.30166 / 2.6, places=5)
+        self.assertEqual(r["excentricidad"]["sobrecarga"], "detrás del talón")
+
+    def test_la_presion_es_la_mayor_de_las_tres(self):
+        """Detrás del talón, 14.16/2.6·(1 + 6·0.30166/2.6) = 9.237 Tn/m²; en todo el
+        relleno, 9.030. Con un talón de 3.4 m pesa más de lo que alivia: 10.012 contra
+        9.544."""
+        r = self._muro(1.0)
+        self.assertAlmostEqual(r["presiones"]["sigma_max"], 9.2374, places=4)
+        self.assertEqual(r["presiones"]["sobrecarga"], "detrás del talón")
+        r = self._muro(1.0, a_punta=0.3, L_base=4.0)
+        self.assertAlmostEqual(r["presiones"]["sigma_max"], 10.0115, places=4)
+        self.assertEqual(r["presiones"]["sobrecarga"], "en todo el relleno")
+        self.assertEqual(r["excentricidad"]["sobrecarga"], "detrás del talón")
+
+    def test_con_la_resultante_hacia_el_talon_manda_sin_sobrecarga(self):
+        """Punta de 2.5 m: e = 2.0 − (40.987 − 6.4)/14.208 = −0.434 m sin ella, y el
+        empuje de la sobrecarga la acerca al centro."""
+        exc = self._muro(1.0, a_punta=2.5, L_base=4.0)["excentricidad"]
+        self.assertEqual(exc["sobrecarga"], "sin sobrecarga")
+        self.assertAlmostEqual(exc["e"], -0.4343, places=4)
+        self.assertAlmostEqual(exc["e_B"], 0.4343 / 4.0, places=4)
+
+    def test_sin_sobrecarga_hay_un_solo_caso(self):
+        r = self._muro(0.0)
+        self.assertEqual(set(r["casos"]), {"sin sobrecarga"})
+        self.assertEqual(set(self._muro(1.0)["casos"]),
+                         {"sin sobrecarga", "detrás del talón", "en todo el relleno"})
+
+
 # Geometría de MUROS EN VOLADIZO.xlsx, con la que se valida el módulo.
 GEOM_DELGADA = dict(H=5.0, t_zapata=0.4, L_base=4.1, a_punta=0.4,
                     t_pantalla=0.3)
