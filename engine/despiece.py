@@ -23,8 +23,8 @@ from __future__ import annotations
 import math
 import re
 from engine import secciones as SEC
-from engine.cortante_viga import (ancho_minimo, luz_libre_minima, raiz_fc_mpa, s_max_av_min,
-                                  s_max_cortante, s_max_zona_confinada, vs_maximo)
+from engine.cortante_viga import (ancho_minimo, es_nivel_des, luz_libre_minima, raiz_fc_mpa,
+                                  s_max_av_min, s_max_cortante, s_max_zona_confinada, vs_maximo)
 from engine.flexion import KGCM2_POR_MPA, RHO_MAX_VIGA, chequeo_cuantia, revisar_materiales
 
 # (nombre, área cm²) — orden preferido para proponer
@@ -249,43 +249,55 @@ def ramas_columna(b_cm: float, h_cm: float, n_long: int | None = None,
 
 def estribos_columna(Av_m2m: float, b_cm: float, h_cm: float,
                      db_long_cm: float, L_m: float, *, fc: float = 21.0,
-                     fyt: float = 420.0, n_long: int | None = None) -> dict:
+                     fyt: float = 420.0, n_long: int | None = None,
+                     nivel: str = "DES") -> dict:
     """
-    Estribos Ø3/8" de columna DMO — NSR-10 C.21.3.5. `fc` y `fyt` en MPa.
-      En ℓo = máx(ℓn/6, lado mayor, 50 cm), en los dos extremos, la menor de:
+    Estribos Ø3/8" de columna según el `nivel` de disipación ("DES" o "DMO"). Sin él
+    rige DES, el más estricto. `fc` y `fyt` en MPa.
+      En ℓo, en los dos extremos, la menor de la que pida el cortante y:
+        DES, ℓo = máx(ℓn/6, lado mayor, 45 cm) (C.21.6.4.1):
+        · C.21.6.4.3: 6·db, un cuarto del lado menor y so = 10 + (35 − hx)/3 cm, entre
+          10 y 15, con hx = separación entre ramas;
+        · C.21.6.4.4: la que da el Ash de C.21-7 y C.21-8 en las dos direcciones.
+        DMO, ℓo = máx(ℓn/6, lado mayor, 50 cm):
         · C.21.3.5.6: 8·db, 16·de, un tercio del lado menor, 15 cm;
         · C.21.3.5.7: la que da el Ash de C.21-2 y C.21-3 en las dos direcciones,
-          o @10 cm si aplica la alternativa de C.21.3.5.9;
-        · la que pida el cortante.
-      Primer estribo a ≤ so/2 de la cara (C.21.3.5.10).
-      Fuera de ℓo: el doble de la usada en ℓo (C.21.3.5.11), y la del cortante. Si
-      la columna mide menos de 2ℓo, las dos zonas se juntan a media altura.
+          o @10 cm si aplica la alternativa de C.21.3.5.9.
+      Primer estribo a ≤ so/2 de la cara (C.21.3.5.10; en DES, el mismo criterio).
+      Fuera de ℓo, la del cortante y: en DES, 6·db y 15 cm (C.21.6.4.5); en DMO, el
+      doble de la usada en ℓo (C.21.3.5.11). Si la columna mide menos de 2ℓo, las dos
+      zonas se juntan a media altura.
       Donde el análisis pide Av, s ≤ d/2 (C.11.4.5.1) o d/4 si el cortante es
       alto (C.11.4.5.3).
     `n_long` = nº de barras longitudinales; con él y `db_long_cm` se ajustan las ramas
     (`ramas_columna`).
     `cumple_confinamiento` es False si el Ø3/8" a 5 cm no da el Ash o si las ramas
-    quedan a más de 35 cm (C.21.3.5.8). `cumple_cortante`, como en `estribos_viga`, con
-    el lado menor de ancho: el Av no dice en qué dirección va.
-
-    ⚠ Solo DMO. Una columna DES va por C.21.6.4, que este módulo no trae.
+    quedan a más de 35 cm (C.21.6.4.2 y C.21.3.5.8). `cumple_cortante`, como en
+    `estribos_viga`, con el lado menor de ancho: el Av no dice en qué dirección va. El
+    de una columna DES sale del cortante de C.21.6.5, que acá no se revisa.
     """
+    des = es_nivel_des(nivel)
     lado_min = min(b_cm, h_cm)
     n_x, n_y = ramas_columna(b_cm, h_cm, n_long, db_long_cm)
     # bc: el núcleo entre bordes externos del estribo
     nucleo_b, nucleo_h = max(b_cm - 8.0, 1.0), max(h_cm - 8.0, 1.0)
 
-    # C.21.3.5.7: Ash ≥ ρ·s·bc, con la mayor de C.21-2 y C.21-3
+    # Ash ≥ ρ·s·bc, con la mayor de C.21-7 y C.21-8 (DES) o de C.21-2 y C.21-3 (DMO)
     Ag_Ach = b_cm * h_cm / (nucleo_b * nucleo_h)
-    rho = max(0.2 * (Ag_Ach - 1.0), 0.06) * fc / fyt
+    k_ag, k_min = (0.3, 0.09) if des else (0.2, 0.06)
+    rho = max(k_ag * (Ag_Ach - 1.0), k_min) * fc / fyt
     # round: 10 cm justos salen 9.999… y `_floor_cm` los bajaría a 7.5
     s_ash = round(ESTRIBO_AREA * min(n_y / nucleo_b, n_x / nucleo_h) / rho, 6)
-    # C.21.3.5.9: en vez de Ash, N.º 3 @ 10 cm con f'c ≤ 35 MPa y ramas a
-    # ≤ mín(lado menor/2, 20 cm). El acero de 420 MPa también se escribe 414.
     sep_ramas = max(nucleo_b / (n_y - 1), nucleo_h / (n_x - 1))
-    alternativa = fc <= 35.0 and fyt >= 414.0 and sep_ramas <= min(lado_min / 2, 20.0)
-    s_conf = min(8 * db_long_cm, 16 * ESTRIBO_DE, lado_min / 3, 15.0,
-                 max(s_ash, 10.0) if alternativa else s_ash)
+    if des:
+        so = min(15.0, max(10.0, 10.0 + (35.0 - sep_ramas) / 3.0))        # C.21-5
+        s_conf = min(6 * db_long_cm, lado_min / 4, so, s_ash)
+    else:
+        # C.21.3.5.9: en vez de Ash, N.º 3 @ 10 cm con f'c ≤ 35 MPa y ramas a
+        # ≤ mín(lado menor/2, 20 cm). El acero de 420 MPa también se escribe 414.
+        alternativa = fc <= 35.0 and fyt >= 414.0 and sep_ramas <= min(lado_min / 2, 20.0)
+        s_conf = min(8 * db_long_cm, 16 * ESTRIBO_DE, lado_min / 3, 15.0,
+                     max(s_ash, 10.0) if alternativa else s_ash)
 
     # El Av que llega es uno solo y no dice en qué dirección: manda la peor.
     Av_cm2m = Av_m2m * 1e4
@@ -295,12 +307,14 @@ def estribos_columna(Av_m2m: float, b_cm: float, h_cm: float,
         s_max_v = min(_s_max_cortante_cm(Av_m2m, b_cm, h_cm, fc, fyt),
                       _s_max_cortante_cm(Av_m2m, h_cm, b_cm, fc, fyt))
     s_zona  = _floor_cm(min(s_conf, s_cort, s_max_v))
-    s_resto = _floor_cm(min(2 * s_zona, s_cort, s_max_v))
+    s_resto = _floor_cm(min(min(6 * db_long_cm, 15.0) if des else 2 * s_zona, s_cort, s_max_v))
     # ver nota en estribos_viga
     cumple_cortante = (max(s_zona, s_resto) <= min(s_cort, s_max_v) + 1e-9
                        and _vs_MPa(Av_m2m, min(b_cm, h_cm), fyt) <= vs_maximo(fc) + 1e-9)
     cumple_confinamiento = s_zona <= s_conf + 1e-9 and sep_ramas <= 35.0
-    lo = max(b_cm, h_cm, L_m * 100 / 6, 50.0) / 100      # m
+    # cm, hacia arriba: 73.3 no son 73
+    lo_cm = math.ceil(round(max(b_cm, h_cm, L_m * 100 / 6, 45.0 if des else 50.0), 6))
+    lo = lo_cm / 100                                     # m
     Lconf = min(lo, L_m / 2)                             # m por extremo, sin montarse
     n_est = (2 * Lconf / (s_zona / 100)
              + (L_m - 2 * Lconf) / (s_resto / 100)) + 2
@@ -310,8 +324,8 @@ def estribos_columna(Av_m2m: float, b_cm: float, h_cm: float,
     n_supl = n_x + n_y - 4
     rama_txt = "" if n_supl == 0 else f" + {n_supl} gancho(s) suplem. ({n_x}×{n_y} ramas)"
     return {
-        "texto": f'Ø3/8" (#3): @{s_zona:g} en lo={lo*100:.0f} cm, resto @{s_resto:g} cm{rama_txt}',
-        "s_conf_cm": s_zona, "s_resto_cm": s_resto, "lo_cm": round(lo * 100),
+        "texto": f'Ø3/8" (#3): @{s_zona:g} en lo={lo_cm} cm, resto @{s_resto:g} cm{rama_txt}',
+        "s_conf_cm": s_zona, "s_resto_cm": s_resto, "lo_cm": lo_cm,
         "s_primer_estribo_cm": s_zona / 2,
         "n_ramas_x": n_x, "n_ramas_y": n_y, "sep_ramas_cm": round(sep_ramas, 1),
         "s_ash_cm": round(s_ash, 2), "cumple_confinamiento": cumple_confinamiento,
@@ -372,7 +386,7 @@ def fracciones_momento(nivel: str = "DES") -> tuple[float, float]:
     """Resistencia mínima de una viga de pórtico: (la positiva en la cara del nudo, como
     parte de la negativa de esa cara; la de cualquier sección, como parte de la mayor de
     los nudos). DES, C.21.5.2.2 (Decreto 092 de 2011): 1/2 y 1/4. DMO, C.21.3.4.4: 1/3 y 1/5."""
-    return (1 / 2, 1 / 4) if str(nivel).upper() == "DES" else (1 / 3, 1 / 5)
+    return (1 / 2, 1 / 4) if es_nivel_des(nivel) else (1 / 3, 1 / 5)
 
 
 def barras_viga(As_sup_cm2: float, As_inf_cm2: float, b_cm: float,
@@ -444,11 +458,27 @@ def renombrar_por_dims(datos: dict) -> dict:
     return datos
 
 
+def _dimensiones_columna(b_cm: float, h_cm: float, nivel: str = "DES") -> tuple[bool, bool]:
+    """(cumple_lado, cumple_proporcion) de una columna rectangular.
+    DES, C.21.6.1.1: lado menor ≥ 30 cm. C.21.6.1.2 (Decreto 340 de 2012): menor/mayor ≥
+    0.35 con lado menor hasta 30 cm, 0.25 hasta 50 cm y 0.20 de ahí para arriba.
+    DMO, C.21.3.5.1: lado menor ≥ 25 cm, sin proporción (la proporción vale True)."""
+    lado, otro = min(b_cm, h_cm), max(b_cm, h_cm)
+    if not es_nivel_des(nivel):
+        return lado >= 25.0 - 1e-9, True
+    minima = 0.35 if lado <= 30.0 else 0.25 if lado <= 50.0 else 0.20
+    return lado >= 30.0 - 1e-9, lado / otro >= minima - 1e-9
+
+
 def procesar_columnas(columnas: list[dict], fc: float = 21.0,
-                      fyt: float = 420.0) -> list[dict]:
+                      fyt: float = 420.0, nivel: str = "DES") -> list[dict]:
     """Diseño de columnas: As requerida vs mínimos NSR-10 + propuesta de barras.
     `fc` y `fyt` (MPa) entran en el confinamiento: hay que pasar los del proyecto.
-    Los estribos son los de DMO (ver `estribos_columna`).
+    `nivel` ("DES" o "DMO") fija los estribos (`estribos_columna`) y las medidas mínimas:
+    hay que pasar el del proyecto. Sin él se usa DES, el más estricto.
+    Con un lado muy corto sale `cumple_lado` en False y estado «error»; si es muy
+    alargada, `cumple_proporcion`. Son de columnas de pórtico con Pu > 0.1·f'c·Ag; como
+    acá no llega el Pu, se exigen siempre.
     Si las barras no entran en el perímetro (`caben_en_columna`) sale `cabe` en False
     y estado «error», aunque la cuantía no llegue al 4 %."""
     revisar_materiales(fc, fyt, "MPa")
@@ -481,12 +511,14 @@ def procesar_columnas(columnas: list[dict], fc: float = 21.0,
         elif As_req > As_min:
             estado = "warn" if cuantia > 0.03 else "ok"
         db = DB_CM.get(prop["barra"], 1.59)
-        cabe = prop["n"] <= caben_en_columna(b, h, db)
+        cabe = 0 < prop["n"] <= caben_en_columna(b, h, db)
         est = estribos_columna(float(c.get("Av_m2m", 0)), b, h, db,
                                float(c.get("L", 3.0)), fc=fc, fyt=fyt,
-                               n_long=prop["n"])
-        if not (cabe and est["cumple_cortante"] and est["cumple_confinamiento"]):
-            estado = "error"     # las barras no entran, o el Ø3/8" a 5 cm no da: subir sección
+                               n_long=prop["n"], nivel=nivel)
+        cumple_lado, cumple_prop = _dimensiones_columna(b, h, nivel)
+        if not (cabe and est["cumple_cortante"] and est["cumple_confinamiento"]
+                and cumple_lado and cumple_prop):
+            estado = "error"     # las barras no entran, el Ø3/8" a 5 cm no da o la forma no va
         out.append({
             **c,
             "Ag_cm2": round(Ag, 1),
@@ -502,6 +534,7 @@ def procesar_columnas(columnas: list[dict], fc: float = 21.0,
             "n_ramas_x": est["n_ramas_x"], "n_ramas_y": est["n_ramas_y"],
             "cumple_cortante": est["cumple_cortante"],
             "cumple_confinamiento": est["cumple_confinamiento"],
+            "cumple_lado": cumple_lado, "cumple_proporcion": cumple_prop,
             "estado": estado,
         })
     return out

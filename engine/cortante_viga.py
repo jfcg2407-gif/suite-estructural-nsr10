@@ -51,11 +51,20 @@ def _redondea(s_mm, lo=50.0):
     return max(lo, math.floor(s_mm / 25.0) * 25.0)   # múltiplo de 25 mm, ≥ lo
 
 
+def es_nivel_des(nivel):
+    """¿Rigen las reglas de DES? Con "DMO" no, y con "DMI" tampoco: ahí salen las de DMO, que
+    piden más. Otro nivel da ValueError: antes caía en DMO sin avisar."""
+    n = str(nivel).strip().upper()
+    if n not in ("DES", "DMO", "DMI"):
+        raise ValueError(f"No se entiende el nivel de disipación «{nivel}»: va DES o DMO.")
+    return n == "DES"
+
+
 def luz_libre_minima(d_mm, nivel="DES"):
     """Luz libre mínima (mm) de una viga de pórtico: 4·d en DES (C.21.5.1.2). En DMO,
     C.21.3.4 no pone ese límite y da 0. Fuente única: la usan `disenar_cortante` y
     `despiece.procesar_vigas`. Las vigas de acople entre muros van por C.21.9.7."""
-    return 4.0 * d_mm if str(nivel).upper() == "DES" else 0.0
+    return 4.0 * d_mm if es_nivel_des(nivel) else 0.0
 
 
 def ancho_minimo(h_mm, nivel="DES"):
@@ -68,7 +77,7 @@ def ancho_minimo(h_mm, nivel="DES"):
 
     ⚠ El texto de 2010 (Decreto 926) decía «el más pequeño de 0.3h y 250 mm». Ya no
     rige: con él pasa una V20x40 DES."""
-    return max(0.3 * h_mm, 250.0) if str(nivel).upper() == "DES" else 200.0
+    return max(0.3 * h_mm, 250.0) if es_nivel_des(nivel) else 200.0
 
 
 def s_max_zona_confinada(d_mm, db_long_mm, db_estribo_mm, nivel="DES"):
@@ -85,7 +94,7 @@ def s_max_zona_confinada(d_mm, db_long_mm, db_estribo_mm, nivel="DES"):
     permitido.
 
     db_long_mm = barra longitudinal principal MÁS PEQUEÑA. Sin nivel, DES."""
-    if str(nivel).upper() == "DES":
+    if es_nivel_des(nivel):
         return min(d_mm / 4.0, 6.0 * db_long_mm, 150.0)            # C.21.5.3.2
     return min(d_mm / 4.0, 8.0 * db_long_mm, 24.0 * db_estribo_mm, 300.0)  # C.21.3.4.6
 
@@ -138,7 +147,7 @@ def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
     diámetro del estribo (solo cuenta en DMO), #3 por defecto.
     Devuelve M (Mpr o Mn), Ve, Vc, Vs, la `ruta` que gobernó y estribos.
     """
-    es_des = str(nivel).upper() == "DES"
+    es_des = es_nivel_des(nivel)
     factor_fy = 1.25 if es_des else 1.0
     d_m = max(h_m - recub, 0.1)
     d, b = d_m * 1000.0, b_m * 1000.0          # mm

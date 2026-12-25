@@ -16,13 +16,15 @@ devolvía sin decirlo.
 """
 import itertools
 import math
+import random
+import re
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from engine import despiece
+from engine import cortante_viga, despiece
 
 # Peso lineal de catálogo (kg/m), ASTM A615 — fuente INDEPENDIENTE del módulo.
 CATALOGO_KG_M = {3: 0.560, 4: 0.994, 5: 1.552, 6: 2.235, 7: 3.042,
@@ -462,7 +464,7 @@ class TestEstribosColumna(unittest.TestCase):
     ℓo ≥ máx(ℓn/6; lado mayor; 50 cm). Fuera de ℓo, 2·s (C.21.3.5.11)."""
 
     def _r(self, Av=0.0, b=40.0, h=40.0, db=1.91, L=3.0, **kw):
-        return despiece.estribos_columna(Av, b, h, db, L, **kw)
+        return despiece.estribos_columna(Av, b, h, db, L, **{"nivel": "DMO", **kw})
 
     def test_un_tercio_del_lado_menor(self):
         """C40x40, #6, f'c 17: mín(15.3; 15.2; 40/3 = 13.3; 15) y Ash pide 14.6
@@ -819,7 +821,7 @@ class TestProcesarColumnas(unittest.TestCase):
         base = {"seccion": "C40x40", "L": 3.0, "As_pmm_m2": 20e-4,
                 "Av_m2m": 0.0006}
         base.update(kw)
-        return despiece.procesar_columnas([base])[0]
+        return despiece.procesar_columnas([base], nivel="DMO")[0]
 
     def test_cuantia_minima_del_uno_por_ciento(self):
         """C.10.9.1: aunque el análisis no pida nada, la columna lleva 1 %."""
@@ -1340,6 +1342,251 @@ class TestNBarras(unittest.TestCase):
     def test_sin_cantidad_es_cero(self):
         for txt in ("", "—", "Ø1/2\"", None):
             self.assertEqual(despiece._n_barras(txt), 0)
+
+
+class TestColumnaDES(unittest.TestCase):
+    """Columna DES, NSR-10 C.21.6.4 (págs. C-381 y C-382 del Título C, leídas en imagen):
+      C.21.6.4.1: ℓo ≥ máx(lado mayor; ℓn/6; 450 mm)
+      C.21.6.4.3: s en ℓo ≤ mín(lado menor/4; 6·db; so), con so = 100 + (350 − hx)/3 mm
+                  en [100; 150] mm, hx = espaciamiento entre ramas (C.21.6.4.2: ≤ 350 mm)
+      C.21.6.4.4(b), C-21-7 y C-21-8: Ash ≥ s·bc·0.3·(Ag/Ach − 1)·f'c/fyt y ≥ s·bc·0.09·f'c/fyt,
+                  en cada dirección
+      C.21.6.4.5: fuera de ℓo, s ≤ mín(6·db; 150 mm)
+    DES es el nivel por defecto, como en las vigas."""
+
+    def test_lo_de_c21641(self):
+        """C40x40, luz de 2 m: mín. 450 mm manda sobre ℓn/6 = 33 cm → ℓo = 45 cm."""
+        self.assertEqual(despiece.estribos_columna(0.0, 40.0, 40.0, 1.91, 2.0)["lo_cm"], 45)
+
+    def test_lo_redondea_hacia_arriba(self):
+        """C70x50, luz de 4.4 m: ℓn/6 = 73.3 cm. Mostrar 73 cm es quedarse corto; se
+        muestra 74 cm."""
+        self.assertEqual(despiece.estribos_columna(0.0, 70.0, 50.0, 1.27, 4.4)["lo_cm"], 74)
+
+    def test_lo_sigue_al_lado_mayor(self):
+        """C60x60, luz de 3 m: el lado mayor (60) manda sobre 50 y 45 → ℓo = 60."""
+        self.assertEqual(despiece.estribos_columna(0.0, 60.0, 60.0, 1.59, 3.0)["lo_cm"], 60)
+
+    def test_lo_sigue_al_lado_mayor_no_al_menor(self):
+        """C60x40, luz de 2 m: el lado mayor (60) manda; con el menor serían 45."""
+        self.assertEqual(despiece.estribos_columna(0.0, 60.0, 40.0, 1.59, 2.0)["lo_cm"], 60)
+
+    def test_c_21_8_manda_en_un_nucleo_grande(self):
+        """C100x100 (ramas 5×5, bc = 92): Ag/Ach − 1 = 0.185 y 0.3·0.185 = 0.056 < 0.09,
+        manda C-21-8: ρ = 0.09·0.05 = 0.0045 → s = 0.71·(5/92)/0.0045 = 8.57. Con 0.06
+        daría 12.86."""
+        self.assertAlmostEqual(despiece.estribos_columna(0.0, 100.0, 100.0, 1.91, 3.0)["s_ash_cm"],
+                               8.57, places=2)
+
+    def test_mas_de_35_cm_entre_ramas_aun_con_ocho_barras(self):
+        """C80x80 con 8 barras: 3×3 ramas, separación 72/2 = 36 cm > 35 (hx > 350 mm)."""
+        r = despiece.estribos_columna(0.0, 80.0, 80.0, 1.59, 3.0, n_long=8)
+        self.assertEqual(r["sep_ramas_cm"], 36.0)
+        self.assertFalse(r["cumple_confinamiento"])
+
+    def test_lado_menor_manda_un_cuarto(self):
+        """C40x40, 24 #7, f'c 17: lado/4 = 10 cm, 6·db = 13.3, Ash = 12.99. Con lado/3
+        daría 12.99 y @12.5."""
+        self.assertEqual(despiece.estribos_columna(0.0, 40.0, 40.0, 2.22, 3.0, n_long=24,
+                                                   fc=17.0)["s_conf_cm"], 10.0)
+
+    def test_seis_db_y_no_ocho(self):
+        """C40x40, 20 #4, f'c 17: 6·1.27 = 7.62 manda (8·db = 10.2 daría @10)."""
+        self.assertEqual(despiece.estribos_columna(0.0, 40.0, 40.0, 1.27, 3.0, n_long=20,
+                                                   fc=17.0)["s_conf_cm"], 7.5)
+
+    def test_so_decide_con_fyt_de_700(self):
+        """C50x65, #7, f'c 17, fyt 700 (solo A1035, C.21.6.4.4): hx = 28.5 cm →
+        so = 100 + (350 − 285)/3 = 121.7 mm; s_conf = 12.17 y el piso de 2.5 cm da 10.
+        Con so/2 daría 12.5. Con fyt 420 la fórmula no cambia el resultado."""
+        self.assertEqual(despiece.estribos_columna(0.0, 50.0, 65.0, 2.22, 3.0, fc=17.0,
+                                                   fyt=700.0)["s_conf_cm"], 10.0)
+
+    def test_ash_en_cada_direccion_des(self):
+        """C30x60, 3 ramas sobre h = 60 (bc = 52) y 2 sobre b = 30 (bc = 22).
+        Ag/Ach = 1800/(22·52) = 1.5734 → ρ = max(0.3·0.5734; 0.09)·21/420 = 0.0086014.
+        s = min(2·0.71/(0.0086014·22); 3·0.71/(0.0086014·52)) = min(7.50; 4.76) = 4.76."""
+        r = despiece.estribos_columna(0.0, 30.0, 60.0, 1.59, 3.0)
+        self.assertEqual((r["n_ramas_x"], r["n_ramas_y"]), (3, 2))
+        self.assertAlmostEqual(r["s_ash_cm"], 4.76, places=2)
+
+    def test_mas_de_35_cm_entre_ramas_no_cumple(self):
+        """C60x60 con 4 barras de esquina: 2 ramas por cara, separación 52 cm (hx > 350 mm)."""
+        r = despiece.estribos_columna(0.0, 60.0, 60.0, 1.27, 3.0, n_long=4)
+        self.assertEqual(r["sep_ramas_cm"], 52.0)
+        self.assertFalse(r["cumple_confinamiento"])
+
+    def test_columna_bien_zunchada_cumple(self):
+        """C60x60 con 16 barras y 3×3 ramas: sep = 26 cm → so = 130 mm; Ash pide 8.2 cm
+        y lado/4 = 15, así que @7.5 en ℓo, y cumple."""
+        r = despiece.estribos_columna(0.0, 60.0, 60.0, 1.59, 3.0, n_long=16)
+        self.assertEqual(r["s_conf_cm"], 7.5)
+        self.assertTrue(r["cumple_confinamiento"])
+
+    def test_fuera_de_lo_seis_db_o_15_cm(self):
+        """C40x40 con #6: 6·1.91 = 11.5 cm, y 15 cm. Sin cortante, a 2.5 cm de múltiplo: 10 cm.
+        DMO daba el doble de la confinada (C.21.3.5.11); DES no."""
+        self.assertEqual(despiece.estribos_columna(0.0, 40.0, 40.0, 1.91, 3.0)["s_resto_cm"], 10.0)
+
+    def test_menos_de_cinco_cm_no_se_puede_construir(self):
+        """C30x60: Ash pide 4.76 cm en ℓo. El piso práctico de 5 cm lo pasa: no cumple."""
+        r = despiece.estribos_columna(0.0, 30.0, 60.0, 1.59, 3.0)
+        self.assertEqual(r["s_conf_cm"], 5.0)
+        self.assertFalse(r["cumple_confinamiento"])
+
+    def test_procesar_columnas_des_por_defecto(self):
+        """La misma C30x60 con 1 %: DES sale en error, DMO (que pide 7.14) la acepta."""
+        des = despiece.procesar_columnas([{"seccion": "C30x60", "As_pmm_m2": 0.0}])[0]
+        dmo = despiece.procesar_columnas([{"seccion": "C30x60", "As_pmm_m2": 0.0}], nivel="DMO")[0]
+        self.assertFalse(des["cumple_confinamiento"])
+        self.assertEqual(des["estado"], "error")
+        self.assertTrue(dmo["cumple_confinamiento"])
+        self.assertEqual(dmo["estado"], "ok")
+
+
+class TestColumnasContraLaNorma(unittest.TestCase):
+    """900 columnas al azar por nivel. La regla está escrita acá aparte, en mm y MPa, y mira
+    solo lo que se construye: las barras y los estribos que dicen los textos."""
+
+    REC, DE, AE = 40.0, 9.5, 71.0
+    BARRA = {4: (12.7, 129), 5: (15.9, 199), 6: (19.05, 284), 7: (22.2, 387), 8: (25.4, 510)}
+
+    def _no_cumple(self, des, b, h, L, fc, As_req, r):
+        n, (db, area) = int(r["propuesta"].split("Ø")[0]), self.BARRA[int(r["propuesta"][-2])]
+        s, lo, resto = (10 * float(x) for x in re.search(
+            r"@([\d.]+) en lo=(\d+) cm, resto @([\d.]+)", r["estribos"]).groups())
+        menor, mayor, nucleo_b, nucleo_h = min(b, h), max(b, h), b - 2 * self.REC, h - 2 * self.REC
+        ramas_h, ramas_b = r["n_ramas_x"], r["n_ramas_y"]          # las que se reparten en h y en b
+        hx = max(nucleo_h / (ramas_h - 1), nucleo_b / (ramas_b - 1))
+        de_mas = b * h / (nucleo_b * nucleo_h) - 1
+        cuantia = max((0.3 if des else 0.2) * de_mas, 0.09 if des else 0.06) * fc / 420
+        poco_ash = any(ramas * self.AE / s < cuantia * bc * 0.999
+                       for ramas, bc in ((ramas_h, nucleo_h), (ramas_b, nucleo_b)))
+        malo = {"acero": not max(As_req, 0.01 * b * h) - 1 <= n * area <= 0.04 * b * h + 1,
+                "ramas": hx > 350.1}
+        if des:
+            so = min(150, max(100, 100 + (350 - hx) / 3))
+            minimo = 0.35 if menor <= 300 else 0.25 if menor <= 500 else 0.20
+            malo.update(ash=poco_ash, s=s > min(menor / 4, 6 * db, so) + 0.1,
+                        resto=resto > min(6 * db, 150) + 0.1, lo=lo < max(mayor, L / 6, 450),
+                        forma=menor < 300 or menor / mayor < minimo - 1e-9)
+        else:
+            sin_ash = fc <= 35 and s <= 100 and hx <= min(menor / 2, 200)              # C.21.3.5.9
+            malo.update(ash=poco_ash and not sin_ash, resto=resto > 2 * s + 0.1,
+                        s=s > min(menor / 3, 8 * db, 16 * self.DE, 150) + 0.1,
+                        lo=lo < max(mayor, L / 6, 500), forma=menor < 250)
+        return [k for k, v in malo.items() if v]
+
+    def test_lo_que_sale_ok_cumple_y_lo_que_no_tiene_por_que(self):
+        for nivel in ("DES", "DMO"):
+            azar, cumplen = random.Random(21), 0
+            for _ in range(900):
+                b, h = azar.randrange(20, 105, 5), azar.randrange(20, 125, 5)
+                L, fc = azar.choice((2.2, 2.6, 3.0, 4.4)), azar.choice((21.0, 28.0, 35.0, 42.0))
+                As = azar.choice((0, 0.012, 0.02, 0.03)) * b * h
+                r = despiece.procesar_columnas([{"seccion": f"C{b}x{h}", "L": L, "As_pmm_m2": As / 1e4}],
+                                               fc=fc, nivel=nivel)[0]
+                caso = (nivel, b, h, L, fc, As, r["propuesta"], r["estribos"])
+                malo = self._no_cumple(nivel == "DES", 10 * b, 10 * h, 1000 * L, fc, 100 * As, r)
+                if r["estado"] != "error":
+                    self.assertEqual(malo, [], msg=caso)
+                    cumplen += 1
+                elif r["cabe"]:
+                    # lo rechazado incumple algo, o al Ø3/8" le faltan milésimas de cm para los 5
+                    self.assertTrue(malo or 4.99 < r["s_ash_cm"] < 5, msg=caso)
+            self.assertGreater(cumplen, 250, msg=nivel)
+
+    def test_un_acero_que_no_cabe_no_sale_ok(self):
+        """Con As infinito decía «sección insuficiente» y, al lado, «ok»."""
+        r = despiece.procesar_columnas([{"seccion": "C40x40", "As_pmm_m2": math.inf}])[0]
+        self.assertEqual((r["propuesta"], r["cabe"], r["estado"]), ("sección insuficiente", False, "error"))
+
+    def test_nivel_que_no_existe(self):
+        """Cualquier cosa distinta de «DES» daba las reglas de DMO, que piden menos: «DSE»,
+        o None, que es lo que da `nsr10_data.nivel_disipacion` con un sistema que no conoce."""
+        columna = [{"seccion": "C40x40", "As_pmm_m2": 0.0}]
+        viga = [{"seccion": "V30x50", "L": 6.0, "As_top_m2": 6e-4, "As_bot_m2": 4e-4}]
+        for nivel in ("DSE", None, ""):
+            for llamar in (lambda: despiece.procesar_columnas(columna, nivel=nivel),
+                           lambda: despiece.procesar_vigas(viga, nivel=nivel),
+                           lambda: cortante_viga.disenar_cortante(8, 4, 2, 2, 0.3, 0.5, 6, nivel=nivel)):
+                with self.assertRaisesRegex(ValueError, "nivel de disipación"):
+                    llamar()
+        self.assertEqual([cortante_viga.es_nivel_des(n) for n in ("DES", " des", "DMO", "DMI")],
+                         [True, True, False, False])
+        # un DMI se puede armar con las de DMO, que piden más
+        for f, elementos in ((despiece.procesar_columnas, columna), (despiece.procesar_vigas, viga)):
+            self.assertEqual(f(elementos, nivel="DMI"), f(elementos, nivel=" dmo "))
+            self.assertNotEqual(f(elementos, nivel="DMI"), f(elementos, nivel="des"))
+
+
+class TestDimensionesColumna(unittest.TestCase):
+    """Lado mínimo y proporción de la columna. DES, NSR-10 C.21.6.1 (Decreto 340 de 2012):
+      C.21.6.1.1: la dimensión menor ≥ 300 mm.
+      C.21.6.1.2 (340): la relación menor/mayor ≥ 0.35 si la menor es ≤ 300 mm, 0.25 si es
+                  ≤ 500 mm y 0.20 si es mayor (imagen de la pág. 7 del decreto).
+    DMO, C.21.3.5.1: la dimensión menor ≥ 250 mm, sin proporción.
+    El módulo no tiene Pu: aplica estos mínimos a toda columna (criterio, lado seguro)."""
+
+    def _una(self, b, h, nivel=None, **kw):
+        base = {"seccion": f"C{b}x{h}", "As_pmm_m2": 0.0, "L": 3.0, "Av_m2m": 0.0}
+        base.update(kw)
+        return despiece.procesar_columnas([base], **({} if nivel is None else {"nivel": nivel}))[0]
+
+    def test_des_lado_menor_de_30_cm_no_cumple(self):
+        """C20x40 y C25x40 no llegan a 300 mm: en error. Hoy salían «ok»."""
+        for b in (20, 25):
+            f = self._una(b, 40)
+            self.assertFalse(f["cumple_lado"])
+            self.assertEqual(f["estado"], "error")
+
+    def test_des_proporcion_de_0_35_si_la_menor_es_de_300(self):
+        """C30x100: 0.30 < 0.35 (C.21.6.1.2a). C30x60 con 0.5 sí."""
+        self.assertFalse(self._una(30, 100)["cumple_proporcion"])
+        self.assertEqual(self._una(30, 100)["estado"], "error")
+        self.assertTrue(self._una(30, 60)["cumple_proporcion"])
+
+    def test_des_proporcion_de_0_25_entre_300_y_500(self):
+        """C40x160: 0.25 justo (C.21.6.1.2b) cumple; C40x170 con 0.235 no."""
+        self.assertTrue(self._una(40, 160)["cumple_proporcion"])
+        self.assertFalse(self._una(40, 170)["cumple_proporcion"])
+        self.assertEqual(self._una(40, 170)["estado"], "error")
+
+    def test_des_limite_de_500_mm_incluido(self):
+        """C50x210: lado 500 mm está en el tramo de 0.25 (≤ 500), no en el de 0.20:
+        0.238 no cumple. C50x200 con 0.25 sí."""
+        self.assertFalse(self._una(50, 210)["cumple_proporcion"])
+        self.assertTrue(self._una(50, 200)["cumple_proporcion"])
+
+    def test_des_proporcion_de_0_20_sobre_500(self):
+        """C60x320: 0.1875 < 0.20 (C.21.6.1.2c); C60x180 con 0.333 sí."""
+        self.assertFalse(self._una(60, 320)["cumple_proporcion"])
+        self.assertTrue(self._una(60, 180)["cumple_proporcion"])
+
+    def test_dmo_lado_de_250_mm(self):
+        """DMO, C.21.3.5.1: C24x40 no llega a 250 mm; C25x40 sí."""
+        self.assertFalse(self._una(24, 40, nivel="DMO")["cumple_lado"])
+        self.assertTrue(self._una(25, 40, nivel="DMO")["cumple_lado"])
+
+    def test_dmo_no_pide_proporcion(self):
+        """C25x120 tiene 0.21 y DMO no lo pide: cumple_proporcion queda en True. Su error es
+        de confinamiento (4×2 ramas, hx = 37 cm > 35), no de forma."""
+        f = self._una(25, 120, nivel="DMO")
+        self.assertTrue(f["cumple_proporcion"])
+        self.assertFalse(f["cumple_confinamiento"])
+
+    def test_lado_de_menos_de_30_se_dice_aunque_el_resto_cumpla(self):
+        """C20x20 tiene barras y estribos de sobra; igual sale en error por lado."""
+        f = self._una(20, 20)
+        self.assertEqual(f["estado"], "error")
+        self.assertFalse(f["cumple_lado"])
+
+    def test_la_minima_se_prueba_directo(self):
+        """Lo mismo que las claves, sin pasar por el diseño: la función es la misma."""
+        self.assertTrue(despiece._dimensiones_columna(30.0, 60.0, "DES")[0])
+        self.assertFalse(despiece._dimensiones_columna(29.0, 60.0, "DES")[0])
+        self.assertFalse(despiece._dimensiones_columna(30.0, 100.0, "DES")[1])
+        self.assertTrue(despiece._dimensiones_columna(25.0, 120.0, "DMO")[1])
 
 
 if __name__ == "__main__":
