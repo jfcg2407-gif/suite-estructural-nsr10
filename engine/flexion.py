@@ -204,18 +204,17 @@ def raiz_fc(fc: float) -> float:
     return min(math.sqrt(fc), RAIZ_FC_MAX)
 
 
-def desarrollo_recto(db_cm: float, fc: float, fy: float, cb_cm: float,
-                     uso: float = 1.0) -> float:
+def desarrollo_recto(db_cm: float, fc: float, fy: float, cb_cm: float) -> float:
     """ℓd [cm] de una barra recta a tracción, abajo y sin epóxico — C.12.2.3 con Ktr = 0:
 
-        ℓd = fy·ψs / (1.1·√f'c·mín(cb/db; 2.5)) · db · uso ≥ 30 cm
+        ℓd = fy·ψs / (1.1·√f'c·mín(cb/db; 2.5)) · db ≥ 30 cm
 
     `cb_cm`: lo menor entre el centro de la barra al borde de concreto y la mitad de la
-    separación entre barras. ψs es 0.8 hasta la #6. `uso` = acero que hace falta sobre el que
-    hay (C.12.2.5)."""
+    separación entre barras. ψs es 0.8 hasta la #6. No se descuenta el acero de más: C.12.2.5 no
+    lo deja en edificios DES (C.21.1.1.6), y acá no se sabe de cuál es."""
     psi_s = 0.8 if db_cm < 2.0 else 1.0
     return max(30.0, fy / (_K * raiz_fc(fc)) * psi_s / (1.1 * min(cb_cm / db_cm, 2.5))
-               * db_cm * uso)
+               * db_cm)
 
 
 def desarrollo_a_compresion(db_cm: float, fc: float, fy: float) -> float:
@@ -227,7 +226,7 @@ def desarrollo_a_compresion(db_cm: float, fc: float, fy: float) -> float:
 def desarrollo_con_gancho(db_cm: float, fc: float, fy: float, uso: float = 1.0) -> float:
     """ℓdh [cm] con gancho estándar — C.12.5.2 (Decreto 945 de 2017): 0.24·fy/√f'c·db, por
     0.7 (C.12.5.3(a): 6.5 cm o más al costado y 5 en la punta, lo que hay en una zapata) y
-    por `uso` (C.12.5.3(d)). Al menos 8·db y 15 cm."""
+    por `uso`, el acero que hace falta sobre el que hay (C.12.5.3(d)). Al menos 8·db y 15 cm."""
     return max(15.0, 8.0 * db_cm, 0.7 * 0.24 * fy / (_K * raiz_fc(fc)) * db_cm * uso)
 
 

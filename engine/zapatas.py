@@ -192,7 +192,7 @@ def _anclaje(c: dict, Mu: float, ancho: float, lv: float, h: float, fc: float,
     así entran, «no alcanza». Largos en cm."""
     hay = round(lv * 100 - 7.5, 6)                # 0.375 m daba 29.999999
     cb = min(h * 100 - c["d"], (ancho * 100 - 15) / max(c["n"] - 1, 1) / 2)
-    recta = flexion.desarrollo_recto(c["db"], fc, fy, cb, c["uso"])
+    recta = flexion.desarrollo_recto(c["db"], fc, fy, cb)
     gancho = flexion.desarrollo_con_gancho(c["db"], fc, fy, c["uso"])
     forma = ("rectas" if recta <= hay or Mu <= 0 else "con gancho" if gancho <= hay
              else "no alcanza")

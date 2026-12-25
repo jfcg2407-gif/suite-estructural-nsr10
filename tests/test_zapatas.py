@@ -1984,18 +1984,19 @@ class TestAnclajeDeLaParrilla(unittest.TestCase):
         return [r[k]["forma"] for k in claves]
 
     def test_recta_o_con_gancho(self):
-        # 1.15×1.15 con columna de 0.50: vuela 0.325, quedan 25 cm y una recta pide 30
+        # 1.15×1.15 con columna de 0.50: vuela 0.325, quedan 25 cm y una #4 recta pide 33.5
         r = zapatas.zapata_aislada(10.5, 4.5, 1.5, 1.5, 1.8, 0.5, 0.5)
         self.assertEqual(r["B"], 1.15)
         self.assertEqual(self._formas(r, "anclaje_x", "anclaje_y"), ["con gancho", "con gancho"])
         self.assertAlmostEqual(r["anclaje_x"]["hay"], 25.0, places=6)
-        self.assertEqual((r["anclaje_x"]["recta"], r["anclaje_x"]["gancho"]), (30.0, 15.0))
-        self.assertIn("con gancho de 90° (rectas piden 30 cm y hay 25)", " ".join(r["memoria"]))
-        # con columna de 0.40 vuela 0.375 y quedan los 30 cm justos
-        r = zapatas.zapata_aislada(10.5, 4.5, 1.5, 1.5, 1.8, 0.4, 0.4)
+        self.assertAlmostEqual(r["anclaje_x"]["recta"], 33.53, delta=0.01)
+        self.assertEqual(r["anclaje_x"]["gancho"], 15.0)
+        self.assertIn("con gancho de 90° (rectas piden 34 cm y hay 25)", " ".join(r["memoria"]))
+        # con columna de 0.30 vuela 0.425 y quedan 35 cm
+        r = zapatas.zapata_aislada(10.5, 4.5, 1.5, 1.5, 1.8, 0.3, 0.3)
         self.assertEqual((r["B"], r["anclaje_x"]["forma"]), (1.15, "rectas"))
-        # 0.40×0.60: en X vuela 0.375 y en Y, 0.275
-        r = zapatas.zapata_aislada(10.5, 4.5, 1.5, 1.5, 1.8, 0.4, 0.6)
+        # 0.30×0.60: en X vuela 0.425 y en Y, 0.275
+        r = zapatas.zapata_aislada(10.5, 4.5, 1.5, 1.5, 1.8, 0.3, 0.6)
         self.assertEqual(self._formas(r, "anclaje_x", "anclaje_y"), ["rectas", "con gancho"])
         self.assertIn("X rectas · Y con gancho de 90°", " ".join(r["memoria"]))
         # con más vuelo entran rectas
@@ -2004,12 +2005,19 @@ class TestAnclajeDeLaParrilla(unittest.TestCase):
         self.assertIn("Anclaje desde la cara de la columna (C.15.6): rectas", " ".join(r["memoria"]))
 
     def test_cuenta_a_mano(self):
-        """Barras #5 cada 15 cm en 1.50 de ancho con 10 Tn·m: As 8.38 de 19.9 cm²
-        puestos, 0.42 de su resistencia. Recta: 41.98·0.42 = 17.7, y manda el mínimo de 30."""
+        """Barras #5 cada 15 cm en 1.50 de ancho con 10 Tn·m: As 8.38 de 19.9 cm² puestos,
+        0.42 de su resistencia. La recta pide los 41.98 completos: en un edificio DES no se
+        descuenta el acero de más (C.12.2.5). Daba 17.7, y mandaba el mínimo de 30."""
         c = dict(n=10, db=1.59, d=31.7, uso=0.42)
         a = zapatas._anclaje(c, 10.0, 1.50, 0.80, 0.40, 210.0, 4200.0)
-        self.assertEqual((a["forma"], a["recta"]), ("rectas", 30.0))
+        self.assertEqual(a["forma"], "rectas")
+        self.assertAlmostEqual(a["recta"], 41.98, delta=0.01)
         self.assertAlmostEqual(a["hay"], 72.5, places=9)
+        # el gancho sí lo descuenta (C.12.5.3(d)): 0.7·0.24·4200/√210·1.59·0.42 = 10.2, y mandan 15
+        self.assertEqual(a["gancho"], 15.0)
+        # una #4 con f'c = 350 pide 26, el mínimo es 30, y volando 0.375 quedan los 30 justos
+        a = zapatas._anclaje({**c, "db": 1.27}, 10.0, 1.50, (1.15 - 0.40) / 2, 0.40, 350.0, 4200.0)
+        self.assertEqual((a["forma"], a["recta"], a["hay"]), ("rectas", 30.0, 30.0))
         # separadas 7.5 entre ejes manda la separación: cb = 3.75, 41.98·2.5/2.358 = 44.5
         a = zapatas._anclaje({**c, "n": 19, "uso": 1.0}, 40.0, 1.50, 0.50, 0.40, 210.0, 4200.0)
         self.assertAlmostEqual(a["recta"], 44.50, delta=0.05)

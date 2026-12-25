@@ -594,8 +594,7 @@ class TestDesarrollo(unittest.TestCase):
                                 ((2.54, 210.0, 4200.0, 3.0), 177.43), ((1.91, 280.0, 4200.0, 4.0), 52.13),
                                 ((2.22, 280.0, 4200.0, 4.0), 88.04)):
             self.assertAlmostEqual(flexion.desarrollo_recto(*datos), esperado, delta=0.02, msg=datos)
-        self.assertEqual(flexion.desarrollo_recto(1.59, 210.0, 4200.0, 7.5, uso=0.5), 30.0)       # C.12.2.1
-        self.assertAlmostEqual(flexion.desarrollo_recto(2.54, 210.0, 4200.0, 7.5, uso=0.5), 41.92, delta=0.02)
+        self.assertEqual(flexion.desarrollo_recto(0.95, 210.0, 4200.0, 7.5), 30.0)     # 25.1: C.12.2.1
 
     def test_a_compresion(self):
         """C.12.3.2: 0.24·fy/√f'c·db, desde 0.043·fy·db y desde 20 cm (C.12.3.1)."""
