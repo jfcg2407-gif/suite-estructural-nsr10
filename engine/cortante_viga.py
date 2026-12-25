@@ -14,6 +14,7 @@ la carga axial es baja, se toma Vc = 0 (C.21.5.4.2). Estribos:
             de 2011) y DMO (C.21.3.4.6);  1er estribo ≤ 50 mm.
     s_resto: `s_max_cortante`, d/2 y 600 mm, o la mitad si Vs es alto (C.11.4.5).
     En las dos zonas, el estribo mínimo si Ve > ½·φ·Vc: `s_max_av_min` (C.11.4.6).
+    Vs tiene un tope que solo sube con la sección o el f'c: `vs_maximo` (C.11.4.7.9).
 En DES la luz libre no baja de 4·d: `luz_libre_minima` (C.21.5.1.2). El ancho tiene
 su mínimo en DES y en DMO: `ancho_minimo` (C.21.5.1.3 y C.21.3.4.1).
 
@@ -95,6 +96,13 @@ def s_max_av_min(Av_mm2, bw_mm, fc, fyt):
     return Av_mm2 * fyt / (max(0.062 * math.sqrt(fc), 0.35) * bw_mm)
 
 
+def vs_maximo(fc):
+    """Tope (MPa) de vs = Vs/(bw·d): 0.66·√f'c (C.11.4.7.9). Por encima no alcanza ningún
+    estribo: hace falta más sección o más f'c. Fuente única: la usan `disenar_cortante`
+    y, en `despiece`, vigas y columnas."""
+    return 0.66 * math.sqrt(fc)
+
+
 def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
                      Vg_kN=0.0, db_long_mm=15.9, recub=0.05, nivel="DES",
                      Av_mm2=AV_3_MM2, V2max_kN=None, db_estribo_mm=9.5):
@@ -174,8 +182,8 @@ def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
         avisos.append(f"El ancho es {b/10:g} cm y en {en} no puede bajar de "
                       f"{ancho_min/10:g} cm ({numeral}) — ensanchar la viga.")
     # Tope C.11.4.7.9: Vs ≤ 0.66·√f'c·b·d (fc en MPa — 2.2 es el coef. de kg/cm²)
-    Vn_max = (Vc + 0.66 * math.sqrt(fc) * b * d / 1000.0)
-    if Ve / PHI_V > Vn_max:
+    excede_tope = Ve / PHI_V > Vc + vs_maximo(fc) * b * d / 1000.0
+    if excede_tope:
         avisos.append("Ve excede la resistencia máxima a cortante — aumentar la sección.")
 
     # `_redondea` tiene un piso constructivo de 50 mm. Redondear hacia abajo es
@@ -203,6 +211,7 @@ def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
         avisos.append(
             f"La separación máxima por cortante es {s_max:.0f} mm (C.11.4.5) y el "
             f"mínimo constructivo son 50 mm — aumentar la altura.")
+    cumple_cortante = cumple_cortante and not excede_tope
 
     return {
         "nivel": "DES" if es_des else "DMO",

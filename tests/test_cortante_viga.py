@@ -5,6 +5,7 @@ momento probable (1.25·fy), Ve, Vc=0 si domina el sismo, separación de estribo
 Ejecutar:  python -m unittest discover -s tests
 """
 import itertools
+import math
 import sys
 import unittest
 from pathlib import Path
@@ -12,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from engine import cortante_viga as CV
-from engine import despiece
+from engine import despiece, flexion
 from engine.cortante_viga import AV_3_MM2, disenar_cortante
 
 
@@ -213,6 +214,28 @@ class TestTopeVnMax(unittest.TestCase):
                                 Vg_kN=10)
         self.assertTrue(any("máxima" in a for a in r["avisos"]),
                         f"debió avisar sección insuficiente: {r['avisos']}")
+        self.assertFalse(r["cumple_cortante"])
+
+    def test_es_el_mismo_en_mpa_y_en_kg_cm2(self):
+        """0.66·√21 = 3.02 MPa. Las zapatas trabajan en kg/cm², con `flexion.K_VS_MAX`."""
+        self.assertAlmostEqual(CV.vs_maximo(21.0), 3.0245, places=4)
+        k = 10.19716213                                   # kg/cm² por MPa
+        for fc in (21.0, 28.0, 42.0):
+            self.assertAlmostEqual(CV.vs_maximo(fc) * k,
+                                   flexion.K_VS_MAX * math.sqrt(fc * k), places=9)
+
+    def test_los_dos_modulos_tienen_el_mismo_tope(self):
+        """El Vs que en `disenar_cortante` pasa del tope también lo pasa en `despiece`:
+        el Av de esos estribos es Vs/(fyt·d)."""
+        for As, b, h, fc in itertools.product((8.0, 14.0, 20.0, 26.0), (0.25, 0.30),
+                                              (0.40, 0.55), (21.0, 28.0)):
+            r = disenar_cortante(As, As, b, h, 2.5, fc=fc, Vg_kN=30.0)
+            d = h - 0.05
+            pasa = r["Vs"] > 660.0 * math.sqrt(fc) * b * d
+            self.assertEqual(any("máxima" in a for a in r["avisos"]), pasa)
+            e = despiece.estribos_viga(r["Vs"] / (420e3 * d), b * 100, h * 100, 1.91, 2.5,
+                                       fc=fc)
+            self.assertEqual(e["cumple_cortante"], not pasa, msg=(As, b, h, fc))
 
     def test_no_avisa_caso_normal(self):
         r = CV.disenar_cortante(10.0, 6.0, 0.30, 0.50, 6.0, fc=28, fy=420,

@@ -655,6 +655,42 @@ class TestCortanteNoSeCalla(unittest.TestCase):
         self.assertEqual(filas[0]["estado"], "error")
 
 
+class TestCortanteMaximo(unittest.TestCase):
+    """C.11.4.7.9: Vs ≤ 0.66·√f'c·bw·d. Por encima no alcanza ningún estribo, hace falta
+    más sección. Solo se miraba la separación: una V25x40 con Vs = 328 kN (el máximo
+    son 257) salía «ok» con estribos cada 5 cm."""
+
+    # Av que da justo el máximo, por cm de ancho: 0.66·√21/420 = 0.72 cm²/m
+    JUSTO = 0.66 * math.sqrt(21.0) / 420.0 / 100.0
+
+    def test_viga(self):
+        for k, cumple in ((0.99, True), (1.01, False), (1.28, False)):
+            r = despiece.estribos_viga(k * self.JUSTO * 25, 25.0, 40.0, 1.91, 6.0)
+            self.assertEqual(r["cumple_cortante"], cumple, msg=k)
+            self.assertLessEqual(r["s_resto_cm"], r["s_req_cortante_cm"], msg=k)
+
+    def test_en_la_columna_manda_el_lado_menor(self):
+        for b, h in ((30, 30), (30, 60), (60, 30)):
+            for k, cumple in ((0.99, True), (1.01, False)):
+                r = despiece.estribos_columna(k * self.JUSTO * 30, b, h, 1.91, 3.0)
+                self.assertEqual(r["cumple_cortante"], cumple, msg=(b, h, k))
+                self.assertLessEqual(r["s_resto_cm"], r["s_req_cortante_cm"], msg=(b, h, k))
+
+    def test_mas_concreto_sube_el_tope(self):
+        Av = 1.1 * self.JUSTO * 25
+        self.assertFalse(despiece.estribos_viga(Av, 25.0, 40.0, 1.91, 6.0)["cumple_cortante"])
+        self.assertTrue(despiece.estribos_viga(Av, 25.0, 40.0, 1.91, 6.0,
+                                               fc=28.0)["cumple_cortante"])
+
+    def test_salen_en_error(self):
+        viga = {"seccion": "V25x40", "L": 6.0, "As_top_m2": 8e-4, "As_bot_m2": 6e-4,
+                "Av_m2m": 23e-4}
+        columna = {"seccion": "C30x30", "L": 3.0, "As_pmm_m2": 12e-4, "Av_m2m": 23e-4}
+        for f in (despiece.procesar_vigas([viga])[0], despiece.procesar_columnas([columna])[0]):
+            self.assertEqual((f["cumple_cortante"], f["estado"]), (False, "error"),
+                             msg=f["seccion"])
+
+
 class TestProcesarColumnas(unittest.TestCase):
 
     def _una(self, **kw):

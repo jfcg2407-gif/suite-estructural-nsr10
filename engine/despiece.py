@@ -20,7 +20,7 @@ import math
 import re
 from engine import secciones as SEC
 from engine.cortante_viga import (ancho_minimo, luz_libre_minima, s_max_av_min,
-                                  s_max_cortante, s_max_zona_confinada)
+                                  s_max_cortante, s_max_zona_confinada, vs_maximo)
 
 # (nombre, área cm²) — orden preferido para proponer
 BARRAS = [
@@ -71,11 +71,16 @@ def _floor_cm(v_cm: float, paso: float = 2.5, minimo: float = 5.0) -> float:
     return max(minimo, math.floor(v_cm / paso) * paso)
 
 
+def _vs_MPa(Av_m2m: float, bw_cm: float, fyt: float) -> float:
+    """vs = Vs/(bw·d), en MPa, con el Vs que toman los estribos que dan `Av_m2m`:
+    (Av/s)·fyt/bw."""
+    return Av_m2m * fyt / (bw_cm / 100)
+
+
 def _s_max_cortante_cm(Av_m2m: float, bw_cm: float, h_cm: float,
                        fc: float, fyt: float) -> float:
-    """`s_max_cortante` en cm para la sección bw×h, con d = h − 6 cm y el Vs que
-    toman los estribos que dan `Av_m2m`: Vs/(bw·d) = (Av/s)·fyt/bw."""
-    return s_max_cortante((h_cm - 6.0) * 10.0, Av_m2m * fyt / (bw_cm / 100), fc) / 10.0
+    """`s_max_cortante` en cm para la sección bw×h, con d = h − 6 cm."""
+    return s_max_cortante((h_cm - 6.0) * 10.0, _vs_MPa(Av_m2m, bw_cm, fyt), fc) / 10.0
 
 
 def _caben_por_capa(b_cm: float, db_cm: float = 0.0) -> int:
@@ -126,6 +131,8 @@ def estribos_viga(Av_m2m: float, b_cm: float, h_cm: float,
     `db_long_cm` = la barra longitudinal MÁS PEQUEÑA. Sin `nivel` rige DES, el
     más estricto. `fc` y `fyt` en MPa; el fyt cuenta hasta 420 (C.11.4.2).
     Av_m2m = área de cortante requerida por metro (de ETABS, 2 ramas).
+    `cumple_cortante` es False si el Ø3/8" a 5 cm no alcanza o si Vs pasa de
+    0.66·√f'c·bw·d (C.11.4.7.9): ahí la que no alcanza es la sección.
     """
     d = h_cm - 6.0
     fyt = min(fyt, 420.0)
@@ -144,7 +151,9 @@ def estribos_viga(Av_m2m: float, b_cm: float, h_cm: float,
     # piso de 5 cm: si el cortante pide menos de eso, el estribo Ø3/8" a 5 cm NO
     # alcanza y el dato salía sin avisar. Se reporta en vez de callarse: la salida
     # es la sección o el diámetro de estribo, y eso lo decide quien llama.
-    cumple_cortante = max(s_zona, s_resto) <= min(s_cort, s_max_v) + 1e-9
+    # Si Vs pasa del tope de C.11.4.7.9 no hay estribo que valga: es la sección.
+    cumple_cortante = (max(s_zona, s_resto) <= min(s_cort, s_max_v) + 1e-9
+                       and _vs_MPa(Av_m2m, b_cm, fyt) <= vs_maximo(fc) + 1e-9)
     Lconf = min(2 * h_cm / 100, L_m / 2)                     # m por extremo, sin montarse
     n_2h = 2 * Lconf / (s_zona / 100) + 2                    # estribos en las dos zonas
     n_est = n_2h + (L_m - 2 * Lconf) / (s_resto / 100)
@@ -241,7 +250,8 @@ def estribos_columna(Av_m2m: float, b_cm: float, h_cm: float,
     `n_long` = nº de barras longitudinales; con él y `db_long_cm` se ajustan las ramas
     (`ramas_columna`).
     `cumple_confinamiento` es False si el Ø3/8" a 5 cm no da el Ash o si las ramas
-    quedan a más de 35 cm (C.21.3.5.8).
+    quedan a más de 35 cm (C.21.3.5.8). `cumple_cortante`, como en `estribos_viga`, con
+    el lado menor de ancho: el Av no dice en qué dirección va.
 
     ⚠ Solo DMO. Una columna DES va por C.21.6.4, que este módulo no trae.
     """
@@ -272,7 +282,8 @@ def estribos_columna(Av_m2m: float, b_cm: float, h_cm: float,
     s_zona  = _floor_cm(min(s_conf, s_cort, s_max_v))
     s_resto = _floor_cm(min(2 * s_zona, s_cort, s_max_v))
     # ver nota en estribos_viga
-    cumple_cortante = max(s_zona, s_resto) <= min(s_cort, s_max_v) + 1e-9
+    cumple_cortante = (max(s_zona, s_resto) <= min(s_cort, s_max_v) + 1e-9
+                       and _vs_MPa(Av_m2m, min(b_cm, h_cm), fyt) <= vs_maximo(fc) + 1e-9)
     cumple_confinamiento = s_zona <= s_conf + 1e-9 and sep_ramas <= 35.0
     lo = max(b_cm, h_cm, L_m * 100 / 6, 50.0) / 100      # m
     Lconf = min(lo, L_m / 2)                             # m por extremo, sin montarse
