@@ -540,9 +540,12 @@ def _dimensiones_columna(b_cm: float, h_cm: float, nivel: str = "DES") -> tuple[
 
 
 def procesar_columnas(columnas: list[dict], fc: float = 21.0,
-                      fyt: float = 420.0, nivel: str = "DES") -> list[dict]:
+                      fyt: float = 420.0, nivel: str = "DES",
+                      fy: float | None = None) -> list[dict]:
     """Diseño de columnas: As requerida vs mínimos NSR-10 + propuesta de barras.
-    `fc` y `fyt` (MPa) entran en el confinamiento: hay que pasar los del proyecto.
+    `fc` y `fyt` (MPa) entran en el confinamiento: hay que pasar los del proyecto. `fy` es el
+    de las barras largas y entra en el traslapo; si falta, el `fyt`, pero no menos de 414: el
+    estribo puede ser de un acero más blando y las barras no.
     `nivel` ("DES" o "DMO") fija los estribos (`estribos_columna`) y las medidas mínimas:
     hay que pasar el del proyecto. Sin él se usa DES, el más estricto.
     Con un lado muy corto sale `cumple_lado` en False y estado «error»; si es muy
@@ -552,10 +555,11 @@ def procesar_columnas(columnas: list[dict], fc: float = 21.0,
     y estado «error», aunque la cuantía no llegue al 4 %.
     Los estribos son de Ø3/8" y, donde ese no alcanza ni cada 5 cm, de Ø1/2": sale en
     `estribo` (3 o 4).
-    El traslapo (`traslapo_m`, clase B con `fyt` como fy de las barras) tiene que entrar en
-    la mitad central de la altura (C.21.6.3 y C.21.3.5.3): se prefieren las barras a las
-    que les entra, más juntas si hace falta. Si ninguna da, sale `cabe_traslapo` en False y
-    estado «warn»: pide empalme mecánico, otra sección u otro concreto."""
+    El traslapo (`traslapo_m`, clase B) tiene que entrar en la mitad central de la altura
+    (C.21.6.3 y C.21.3.5.3): se prefieren las barras a las que les entra, más juntas si hace
+    falta. Si ninguna da, sale `cabe_traslapo` en False y estado «warn»: pide empalme
+    mecánico, otra sección u otro concreto."""
+    fy = max(fyt, FY_DEFAULT_MPA) if fy is None else fy
     revisar_materiales(fc, fyt, "MPa")
     out = []
     for c in columnas:
@@ -577,7 +581,7 @@ def procesar_columnas(columnas: list[dict], fc: float = 21.0,
         # (hx ≤ 35 cm) → mínimo 8. Evita el '4Ø1\"' en una C45 (cara de 37 cm).
         n_min = 4 if (max(b, h) - 8) <= 35 else 8
         L = _largo_m(c, 3.0)
-        se_traslapan = [x for x in DB_CM if _lap_m(x, fc, fyt) <= L / 2]
+        se_traslapan = [x for x in DB_CM if _lap_m(x, fc, fy) <= L / 2]
         for estribo in ESTRIBOS:
             for caben in ({x: n_max for x in se_traslapan},
                           {x: caben_en_columna(b, h, DB_CM[x], True, estribo) for x in se_traslapan},
@@ -587,7 +591,7 @@ def procesar_columnas(columnas: list[dict], fc: float = 21.0,
                 if prop["cabe"]:
                     break
             db = DB_CM.get(prop["barra"], 1.59)
-            traslapo = _lap_m(prop["barra"], fc, fyt)
+            traslapo = _lap_m(prop["barra"], fc, fy)
             est = estribos_columna(float(c.get("Av_m2m", 0)), b, h, db, L, fc=fc, fyt=fyt,
                                    n_long=prop["n"], nivel=nivel, traslapo_m=traslapo,
                                    estribo=estribo)

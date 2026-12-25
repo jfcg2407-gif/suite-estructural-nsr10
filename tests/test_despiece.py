@@ -1795,6 +1795,34 @@ class TestVigasContraLaNorma(unittest.TestCase):
             self.assertGreater(cumplen, 250, msg=nivel)
 
 
+class TestTraslapoConElFyDeLasBarras(unittest.TestCase):
+    """C.12.2: el traslapo se calcula con el fy de la barra que se empalma. Con estribos de
+    240 MPa salía de 0.89 m para una #7 que pide 1.56."""
+
+    def una(self, **k):
+        return despiece.procesar_columnas([{"seccion": "C40x40", "L": 3.0, "As_pmm_m2": 32e-4}],
+                                          fc=21.0, **k)[0]
+
+    def test_no_es_el_del_estribo(self):
+        for k, fy in ((dict(fyt=240.0), 414), (dict(fyt=240.0, fy=420.0), 420), (dict(fyt=420.0), 420),
+                      (dict(fyt=414.0), 414), (dict(fyt=420.0, fy=500.0), 500)):
+            r = self.una(**k)
+            num = int(r["propuesta"][-2])
+            db = {4: 12.7, 5: 15.9, 6: 19.1, 7: 22.2, 8: 25.4}[num]
+            pide = 1.3 * fy / ((2.1 if num <= 6 else 1.7) * math.sqrt(21)) * db / 1000
+            self.assertAlmostEqual(r["traslapo_m"], pide, delta=0.004, msg=k)
+            self.assertEqual(r["cabe_traslapo"], pide <= 1.5, msg=k)
+
+    def test_elige_barras_que_se_traslapan_con_ese_fy(self):
+        """Con 240 en los estribos ponía #7, que no entra en media altura."""
+        self.assertTrue(self.una(fyt=240.0)["cabe_traslapo"])
+        self.assertLessEqual(int(self.una(fyt=240.0)["propuesta"][-2]), 6)
+
+    def test_un_fy_que_no_es(self):
+        with self.assertRaises(ValueError):
+            self.una(fy=4200.0)
+
+
 class TestCortantePorCapacidad(unittest.TestCase):
     """C.21.5.4.1: el cortante de una viga DES sale de los momentos probables de las barras que
     tiene. La suite propone un poco más de acero que el pedido y dejaba los mismos estribos."""
