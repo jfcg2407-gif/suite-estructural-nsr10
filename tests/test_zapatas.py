@@ -1385,10 +1385,14 @@ class TestSeccionDeLaVigaDeConexion(unittest.TestCase):
         self.assertEqual(r["viga"]["b"], 0.30)
         self.assertGreater(r["viga"]["h"], 0.60)                # más de 2b
         self.assertLessEqual(r["viga"]["h"], 3.2 / 4)
+        # con el alto dado crece el ancho, desde los 0.50 de L/7
+        k = dict(self.CORTA, PD1=77.0, PL1=33.0, PD2=140.0, PL2=60.0)
         r = zapata_conectada(h_viga=0.70, **k)
         self.assertEqual(r["viga"]["h"], 0.70)
-        self.assertGreater(r["viga"]["b"], 0.55)
+        self.assertGreater(r["viga"]["b"], 0.50)
         self.assertLessEqual(r["viga"]["b"], 0.70)
+        self.assertTrue(self._alcanza(r))
+        self.assertFalse(self._alcanza(zapata_conectada(b_viga=r["viga"]["b"] - 0.05, h_viga=0.70, **k)))
 
     def test_acero_minimo_con_concreto_de_350(self):
         """C.10.5.1: 0.25·√f'c = 1.47 MPa pasa de 1.4. Con 14/fy faltaba el 7 %."""
@@ -1629,6 +1633,29 @@ class TestColumnasRectangulares(unittest.TestCase):
             with self.assertRaises(ValueError, msg=t) as e:
                 zapata_conectada(**self.CON, t1=t, t2=0.4)
             self.assertIn("columna", str(e.exception))
+
+
+class TestVigaMasAnchaQueAlta(unittest.TestCase):
+    """El ancho de arranque, P/(31·L), no tenía tope: con 200 Tn a 2.50 m daba una viga de 2.60 de
+    ancho por 0.40 de alto. Con una columna de 0.40, en DES no puede pasar de 1.00 (C.21.5.1.4)."""
+
+    def test_arranca_cuadrada_como_mucho(self):
+        self.assertEqual(zapatas._seccion_viga(200, 2.5, 2.05), (0.40, 0.40))
+        self.assertEqual(zapatas._seccion_viga(120, 5.0, 4.55), (0.75, 0.75))             # 0.774
+        self.assertEqual(zapatas._seccion_viga(60, 5.0, 4.55), (0.40, 0.75))              # 0.387
+
+    def test_ninguna_sale_mas_ancha_que_alta(self):
+        for P1, L, st in itertools.product((40.0, 80.0, 120.0, 200.0), (2.5, 3.5, 5.0, 7.0), (2.5, 4.0)):
+            r = zapata_conectada(0.7 * P1, 0.3 * P1, 90.0, 40.0, L=L, t1=0.4, t2=0.5, sigma_t=st, hf=1.2,
+                                 gamma_m=1.8)
+            self.assertLessEqual(r["viga"]["b"], r["viga"]["h"], msg=(P1, L, st))
+
+    def test_una_zapata_muy_larga_se_avisa(self):
+        r = zapata_conectada(140.0, 60.0, 56.0, 24.0, L=2.5, t1=0.4, t2=0.5, sigma_t=1.5, hf=1.2, gamma_m=1.8)
+        self.assertGreater(r["exterior"]["T1"], 6)
+        self.assertIn("m a lo largo del lindero: revisar tipología", " ".join(r["memoria"]))
+        r = zapata_conectada(**TestVigaConMomento.CON)
+        self.assertNotIn("a lo largo del lindero: revisar", " ".join(r["memoria"]))
 
 
 class TestVigaConMomento(unittest.TestCase):

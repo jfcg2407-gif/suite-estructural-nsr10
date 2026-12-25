@@ -633,8 +633,9 @@ def _ancho_des(ln: float) -> float:
 def _seccion_viga(P1: float, L: float, ln: float, b_max: float = math.inf
                   ) -> tuple[float, float]:
     """(b, h) [m] de arranque de la viga de conexión: P1/(31·L) × L/7, los de la hoja. El
-    ancho no pasa de `b_max` ni baja del que pide la DES."""
-    return (_ceil5(max(min(P1 / (31 * L), b_max), _ancho_des(ln)), 0.30), _ceil5(L / 7, 0.40))
+    ancho no pasa de `b_max` ni del alto, y no baja del que pide la DES."""
+    h = _ceil5(L / 7, 0.40)
+    return _ceil5(max(min(P1 / (31 * L), b_max, h), _ancho_des(ln)), 0.30), h
 
 
 def _viga_que_sigue(v: dict, ln: float, b_dado: float | None = None,
@@ -957,6 +958,9 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     presion_1 = _ok1(RN, S1, T1)
     if not presion_1:
         mem.append(f"⚠ Z.ext {_NO_PRESION}")
+    if T1 > LADO_MAX:
+        mem.append(f"⚠ Z.ext de {T1:.2f} m a lo largo del lindero: revisar tipología (combinada, "
+                   f"losa o pilotes).")
     mem += memo + _dice_viga(M1 > 0, Aa)
 
     # ── 3. Zapata exterior: peralte y refuerzo (volado en dirección T1) ─────
