@@ -1057,8 +1057,14 @@ class TestProcesarVigas(unittest.TestCase):
                 self.assertEqual((f["cabe"], f["cumple_cuantia"], f["estado"]),
                                  (True, cumple, "ok" if cumple else "error"), msg=caso)
 
-    def test_seccion_desconocida_usa_el_default(self):
-        self.assertEqual(despiece._dims_cm("PLACA"), (30.0, 30.0))
+    def test_una_seccion_que_no_se_entiende_no_se_inventa(self):
+        """«D50», «Muro20» o una fila sin sección se diseñaban como 30×30 y salían «ok»."""
+        for nombre in ("D50", "Muro20", "PLACA", "", None):
+            for procesar in (despiece.procesar_vigas, despiece.procesar_columnas):
+                with self.assertRaisesRegex(ValueError, "No se entiende la sección", msg=nombre):
+                    procesar([{"seccion": nombre, "L": 4.0}])
+        with self.assertRaisesRegex(ValueError, "C30x50"):
+            despiece.procesar_columnas([{"L": 4.0}])
 
     def test_la_barra_alterna_lleva_gancho(self):
         """V30x50 con 3 #6 arriba y 5 #4 abajo: con 2 ramas, abajo quedan 3 barras

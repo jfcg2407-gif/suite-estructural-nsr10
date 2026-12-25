@@ -353,8 +353,13 @@ def estribos_columna(Av_m2m: float, b_cm: float, h_cm: float,
 
 
 def _dims_cm(seccion: str) -> tuple[float, float]:
-    """'C30x30' / 'V30x60' → (b, h) en cm. Fallback 30×30."""
-    return SEC.dims_cm(seccion)      # gramática ÚNICA (engine/secciones, A10)
+    """'C30x30' / 'V30x60' → (b, h) en cm, con la gramática ÚNICA (engine/secciones, A10).
+    ValueError si el nombre no trae medidas: antes se tomaba 30×30 y salía «ok»."""
+    p = SEC.parse(seccion)
+    if p is None:
+        raise ValueError(f"No se entiende la sección «{seccion}»: va con sus medidas, como C30x50. "
+                         "Los nombres de ETABS se arreglan antes con `renombrar_por_dims`.")
+    return p[1], p[2]
 
 
 def proponer_barras(As_cm2: float, n_min: int = 2, n_max: int = 20,

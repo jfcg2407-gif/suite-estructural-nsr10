@@ -109,7 +109,7 @@ class TestConsistenciaEntreModulos(unittest.TestCase):
     gramática. Una divergencia acá es el bug de 2026-07-11 volviendo."""
 
     def test_despiece_usa_la_gramatica_unica(self):
-        for nombre in NOMBRES:
+        for nombre in filter(secciones.parse, NOMBRES):
             self.assertEqual(_dims_cm(nombre), secciones.dims_cm(nombre),
                              msg=f"sección {nombre!r}")
 
