@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from engine.fhe import (calcular_fhe, espectro_nsr10, fhe_permitida,
+from engine.fhe import (amplificacion_torsion, calcular_fhe, espectro_nsr10, fhe_permitida,
                         interpolar_detalle, periodo_aproximado, StoreyInput)
 from engine.nsr10_data import coef_periodo, cu_periodo, fila_periodo
 
@@ -47,6 +47,44 @@ class TestSpectrum(unittest.TestCase):
         Ts_arr, Sa_arr = plateau
         i_mid = next(i for i, t in enumerate(Ts_arr) if T0 < t < Ts)
         self.assertAlmostEqual(Sa_arr[i_mid], SMS, places=6)
+
+
+class TestTorsionAccidental(unittest.TestCase):
+    """A.3.6.7.1: la masa de cada piso, corrida el 5 % de la medida perpendicular al sismo."""
+
+    DATOS = dict(Aa=0.20, Av=0.20, suelo="D", I=1.0, R=5.0, T=0.30)
+
+    def test_a_mano(self):
+        """Dos pisos de 300 kN a 3 y 6 m: V = 0.14·600 = 84 kN, 28 abajo y 56 arriba. Planta de
+        20 (X) × 12 m (Y), y arriba de 10 × 12: con el sismo en X el brazo es 0.05·12."""
+        r = calcular_fhe(**self.DATOS, pisos=[StoreyInput("P1", 3.0, 300.0, 20.0, 12.0),
+                                              StoreyInput("P2", 6.0, 300.0, Lx=10.0, Ly=12.0)])
+        self.assertEqual([round(p["Fx"], 9) for p in r.pisos], [28.0, 56.0])
+        for p, en_x, en_y in zip(r.pisos, (16.8, 33.6), (28.0, 28.0)):
+            self.assertAlmostEqual(p["Mt_x"], en_x, places=9)
+            self.assertAlmostEqual(p["Mt_y"], en_y, places=9)
+
+    def test_sin_medidas_no_se_inventa(self):
+        r = calcular_fhe(**self.DATOS, pisos=[StoreyInput("P1", 3.0, 300.0),
+                                              StoreyInput("P2", 6.0, 300.0, Lx=10.0)])
+        self.assertEqual([p["Mt_x"] for p in r.pisos], [None, None])
+        self.assertIsNone(r.pisos[0]["Mt_y"])
+        self.assertAlmostEqual(r.pisos[1]["Mt_y"], 28.0, places=9)
+
+    def test_una_medida_imposible_se_rechaza(self):
+        for medida in (0.0, -5.0, float("nan")):
+            with self.assertRaisesRegex(ValueError, "planta de P1"):
+                calcular_fhe(**self.DATOS, pisos=[StoreyInput("P1", 3.0, 300.0, 20.0, medida)])
+
+    def test_amplificacion(self):
+        """A.3.6-2: (δmáx/(1.2·δprom))², hasta 3; la norma habla de aumentar, así que no baja
+        de 1."""
+        for maximo, promedio, Ax in ((15.0, 10.0, 1.5625), (12.0, 10.0, 1.0), (10.5, 10.0, 1.0),
+                                     (20.0, 10.0, 2.7777778), (30.0, 10.0, 3.0)):
+            self.assertAlmostEqual(amplificacion_torsion(maximo, promedio), Ax, places=6)
+        for maximo, promedio in ((10.0, 0.0), (9.0, 10.0), (-1.0, 1.0)):
+            with self.assertRaises(ValueError, msg=(maximo, promedio)):
+                amplificacion_torsion(maximo, promedio)
 
 
 class TestBaseShearAndDistribution(unittest.TestCase):

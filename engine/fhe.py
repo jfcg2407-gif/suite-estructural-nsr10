@@ -16,6 +16,8 @@ class StoreyInput:
     nombre: str
     altura_acum: float   # altura acumulada desde la base (m)
     peso: float          # Wi (kN)
+    Lx: Optional[float] = None   # medidas en planta (m), para la torsión accidental
+    Ly: Optional[float] = None
 
 
 @dataclass
@@ -125,6 +127,8 @@ def _revisar_datos(Aa, Av, suelo, I, R, T, pisos, Fa_manual, Fv_manual) -> None:
         _exigir(math.isfinite(p.peso) and p.peso >= 0, f"El peso de {p.nombre} es negativo.")
         _exigir(math.isfinite(p.altura_acum) and p.altura_acum >= 0,
                 f"{p.nombre} está por debajo de la base: la altura se mide desde ahí.")
+        _exigir(all(x is None or _positivo(x) for x in (p.Lx, p.Ly)),
+                f"Las medidas en planta de {p.nombre} tienen que ser mayores que cero.")
     _exigir(any(p.peso * p.altura_acum > 0 for p in pisos),
             "Hace falta al menos un piso con peso y con altura (medida desde la base).")
 
@@ -188,9 +192,14 @@ def calcular_fhe(
     base hasta la mitad o menos. Sin él no hay con qué revisarlo; si T cae en la
     rama que baja, el resultado lo avisa.
 
+    Cada piso con medidas en planta trae el momento de la torsión accidental,
+    `Mt_x` y `Mt_y` (kN·m), con el sismo en X y en Y: 0.05·(medida perpendicular)·Fx
+    (A.3.6.7.1). Va con los dos signos y, con irregularidad 1aP o 1bP, multiplicado
+    por `amplificacion_torsion`. Sin medidas es None, y hay que ponerla en el modelo.
+
     `avisos` también dice cuando el método no se permite ni para un edificio
-    regular (`fhe_permitida`). No están acá la torsión accidental (A.3.6.7.1), las
-    irregularidades ni el límite de altura del sistema: R entra ya reducido."""
+    regular (`fhe_permitida`). No están acá las irregularidades ni el límite de
+    altura del sistema: R entra ya reducido."""
     _revisar_datos(Aa, Av, suelo, I, R, T, pisos, Fa_manual, Fv_manual)
 
     # ── Coeficientes de sitio ─────────────────────────────────────────────────
@@ -264,6 +273,8 @@ def calcular_fhe(
         "Fx":         F,
         "Vi":         sum(f for f, q in zip(Fx, pisos)
                           if q.altura_acum >= p.altura_acum - 1e-6),
+        "Mt_x":       None if p.Ly is None else 0.05 * p.Ly * F,
+        "Mt_y":       None if p.Lx is None else 0.05 * p.Lx * F,
     } for p, x, F in zip(pisos, wh, Fx)]
 
     return FHEResultado(
@@ -277,6 +288,15 @@ def calcular_fhe(
         k=k,
         T_dado=T_dado, Ta=Ta, Cu=Cu, T_max=T_max, avisos=avisos,
     )
+
+
+def amplificacion_torsion(delta_max: float, delta_prom: float) -> float:
+    """Ax de un piso con irregularidad torsional, 1aP o 1bP (A.3.6-2): lo que multiplica a
+    su torsión accidental. (δmáx/(1.2·δprom))², entre 1 y 3, con el desplazamiento mayor
+    del piso y el promedio de los de sus extremos."""
+    _exigir(_positivo(delta_prom) and delta_max >= delta_prom,
+            "δmáx y δprom son desplazamientos del mismo piso: positivos y δmáx ≥ δprom.")
+    return min(max((delta_max / (1.2 * delta_prom)) ** 2, 1.0), 3.0)
 
 
 def espectro_nsr10(SMS: float, SM1: float, T0: float, Ts: float,
