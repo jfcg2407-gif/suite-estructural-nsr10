@@ -476,6 +476,12 @@ class TestPresionBiaxialEfectiva(unittest.TestCase):
         self.assertGreater(r["smax"], presion_biaxial(100, 40, 40, 2.0, 2.0)["smax"])
         self.assertLess(r["contacto"], 1.0)
 
+    def test_dice_cada_excentricidad(self):
+        """My saca la carga en X, y Mx en Y."""
+        for lado in (2.0, 1.5):                              # apoyada entera y despegada
+            r = presion_biaxial_efectiva(100, 5, 20, lado, lado)
+            self.assertEqual((r["ex"], r["ey"]), (0.2, 0.05))
+
     def test_resultante_fuera_es_invalida(self):
         # ex > Bx/2: la resultante cae FUERA → volcaría → inválida (contacto 0, σmax∞)
         r = presion_biaxial_efectiva(100, 0, 110, 2.0, 2.0)     # ex=1.1 > Bx/2=1.0
@@ -1489,7 +1495,12 @@ class TestPunzonamientoDeBordeConMomento(unittest.TestCase):
     sumaban el momento: se suponía que lo repartía la viga, y su torsión no se revisa."""
 
     def _p(self, V, M_S=0.0, M_T=0.0, S=3.0, T=3.0, **kw):
-        return zapatas._punz_lindero(V, 0.0, 0.4, 50.0, S, T, 210.0, M_S=M_S, M_T=M_T, **kw)
+        return zapatas._punz_lindero(V, (0.0, 0.0, 0.0), 0.4, 50.0, S, T, 210.0, M_S=M_S, M_T=M_T, **kw)
+
+    def _plano(self, R, M_S, M_T, S, T):
+        """La presión con toda la zapata apoyada, a + b·s + c·t desde el centro, a mano."""
+        self.assertLess(M_S / R / S + M_T / R / T, 1 / 6)
+        return R / S / T, 12 * M_S / (T * S ** 3), 12 * M_T / (S * T ** 3)
 
     def test_columna_de_borde_a_mano(self):
         """0.40 en el borde, d = 0.50: caras de 0.65, 0.65 y 0.90.
@@ -1528,6 +1539,77 @@ class TestPunzonamientoDeBordeConMomento(unittest.TestCase):
         self.assertAlmostEqual(V, 100.0, places=9)
         self.assertAlmostEqual(fiVc, 48.68, places=1)
 
+    def test_descuenta_el_suelo_que_tiene_debajo(self):
+        """La sección de borde va de 0 a 0.65 m desde el lindero y mide 0.90; en la esquina, 0.65×0.65.
+        Con 90 Tn y 27 Tn·m hacia adentro en una de 3×3, la presión baja de 16 a 4 Tn/m² hacia el
+        lindero: bajo la columna hay 5.30 y no 10, la media."""
+        plano = self._plano(90.0, 27.0, 0.0, 3.0, 3.0)
+        self.assertAlmostEqual(plano[1], 4.0)                                           # Tn/m² por m
+        q = lambda s, t=0.0: plano[0] + plano[1] * s + plano[2] * t                      # noqa: E731
+        self.assertAlmostEqual(q(0.325 - 1.5), 5.30)
+        V = zapatas._punz_lindero(90.0, plano, 0.4, 50.0, 3.0, 3.0, 210.0)[0]
+        self.assertAlmostEqual(V, 90.0 - 5.30 * 0.65 * 0.90, places=6)
+        # en la esquina descarga con los dos momentos
+        plano = self._plano(90.0, 13.5, 9.0, 3.0, 3.0)
+        q_c = 10.0 + 2.0 * (0.325 - 1.5) + plano[2] * (0.325 - 1.5)
+        V = zapatas._punz_lindero(90.0, plano, 0.4, 50.0, 3.0, 3.0, 210.0, esquina=True)[0]
+        self.assertAlmostEqual(V, 90.0 - q_c * 0.65 ** 2, places=6)
+        # si ahí ya no apoya, o si vuelca, no descuenta nada
+        for sin_suelo in ((1.0, 9.0, 0.0), None):
+            self.assertEqual(zapatas._punz_lindero(90.0, sin_suelo, 0.4, 50.0, 3.0, 3.0, 210.0)[0], 90.0)
+
+    def test_la_esquina_descuenta_con_cada_momento_en_su_lado(self):
+        """Columna de 0.3×0.9 con momento en una sola dirección: Mex flexiona en Y, y Mey en X."""
+        k = dict(PD=63.0, PL=27.0, PDx=120.0, PLx=40.0, Lx=6.0, t_x=0.4, PDy=120.0, PLy=40.0, Ly=6.0, t_y=0.4,
+                 t_esq=(0.3, 0.9), sigma_t=2.5, hf=1.0, gamma_m=1.8)
+        Pu = 1.2 * 63 + 1.6 * 27
+        for Mex, Mey in ((14.0, 0.0), (0.0, 14.0)):
+            r = zapatas.zapata_esquinera(**k, Mex=Mex, Mey=Mey)
+            e = r["esquinera"]
+            d = peraltes(e["h"], e["barras_x"], e["barras_y"])[2]
+            encima = sum(1.2 * 2.4 * r[v]["b"] * r[v]["h"] * (t + d / 2) for v, t in (("viga_x", 0.3), ("viga_y", 0.9)))
+            M_S, M_T, A, B = Mey * Pu / 90, Mex * Pu / 90, e["Lx"], e["Ly"]
+            V, cambiada = (zapatas._punz_lindero(Pu + encima, self._plano(e["RNU"], *M, A, B), (0.3, 0.9), d * 100, A, B,
+                                                 210.0, esquina=True, M_S=M_S, M_T=M_T)[0] for M in ((M_S, M_T), (M_T, M_S)))
+            self.assertAlmostEqual(self._impreso(r, "esquina"), V, delta=0.15)
+            self.assertGreater(abs(V - cambiada), 0.4)
+
+    def test_lo_que_empuja_el_suelo_en_un_rectangulo(self):
+        """Presión 2 + 3x − y, a mano: en [0, 1]×[0, 2] sube de 0 a 5. Y con 4x, que en la mitad
+        izquierda no apoya: solo empuja la derecha, un triángulo."""
+        F, X, Y = zapatas._empuja((2.0, 3.0, -1.0), 0.0, 1.0, 0.0, 2.0)
+        self.assertAlmostEqual(F, 2 * (2 + 1.5 - 1), places=9)
+        self.assertAlmostEqual(X, 2 * (1 + 1 - 0.5), places=9)
+        self.assertAlmostEqual(Y, 4 + 3 - 8 / 3, places=9)
+        F, X, Y = zapatas._empuja((0.0, 4.0, 0.0), -1.0, 1.0, 1.0, 3.0)
+        self.assertAlmostEqual(F, 4.0, delta=0.01)
+        self.assertAlmostEqual(X, 8 / 3, delta=0.01)
+        self.assertAlmostEqual(Y, 8.0, delta=0.02)
+
+    def test_la_exterior_engrosa_si_el_momento_descarga_su_columna(self):
+        """Con la presión media esta quedaba en 40 cm: 57.9 Tn, menos de 0.75·φVc, y el momento
+        se iba por flexión. Con la que hay debajo de la columna pasa de ahí y hacen falta más."""
+        k = dict(PD1=30.0, PL1=12.0, PD2=60.0, PL2=20.0, L=5.0, t1=0.4, t2=0.4, sigma_t=1.6, hf=1.2, gamma_m=1.8)
+        engrosan = 0
+        for M in np.arange(5.0, 11.0, 0.5):
+            r = zapatas.zapata_conectada(**k, M1y=M)
+            e, v, Pu = r["exterior"], r["viga"], 1.2 * 30 + 1.6 * 12
+            a = 0.4 + peraltes(e["h"], e["barras"], e["barras_transv"])[2] / 2
+            d, S, T = 2 * (a - 0.4), e["S1"], e["T1"]
+            if a >= S or 0.4 + d >= T or M * Pu / 42 / e["RNU"] > S / 6:
+                continue
+            q_c = e["RNU"] / (S * T) * (1 - 6 * M * Pu / 42 / e["RNU"] * (S - a) / S ** 2)
+            V = Pu + 1.2 * 2.4 * v["b"] * v["h"] * a - q_c * a * (0.4 + d)
+            fiVc = zapatas._punz_lindero(V, (0.0, 0.0, 0.0), 0.4, d * 100, S, T, 210.0)[1]
+            if V > 0.75 * fiVc:                          # el momento entra: γv·M·c/J, con la sección a mano
+                b, x = 0.4 + d, a * (0.4 + d + a) / (2 * a + 0.4 + d)
+                J = d * a ** 3 / 6 + a * d ** 3 / 6 + 2 * a * d * (x - a / 2) ** 2 + b * d * (a - x) ** 2
+                V += (1 - 1 / (1 + 2 / 3 * math.sqrt(a / b))) * M * Pu / 42 * x / J * (2 * a + b) * d
+            self.assertAlmostEqual(self._impreso(r, "borde"), V, delta=0.15, msg=M)
+            self.assertLessEqual(V, fiVc * 1.001, M)
+            engrosan += e["h"] > 0.40
+        self.assertGreater(engrosan, 2)
+
     def _impreso(self, r, cual):
         renglon = [m for m in r["memoria"] if f"punz. de {cual} con su momento" in m][0]
         return float(re.search(r"con su momento: Vu (\d+\.\d)", renglon).group(1))
@@ -1541,9 +1623,10 @@ class TestPunzonamientoDeBordeConMomento(unittest.TestCase):
             r = zapatas.zapata_conectada(**k, eje_t1=eje, **{a_S: 14.0, a_T: 5.0})
             e, v = r["exterior"], r["viga"]
             d = peraltes(e["h"], e["barras"], e["barras_transv"])[2]
+            M_S, M_T = 14.0 * Pu / 90, 5.0 * Pu / 90
             V, fiVc = zapatas._punz_lindero(
-                Pu + 1.2 * 2.4 * v["b"] * v["h"] * (0.3 + d / 2), e["RNU"] / e["S1"] / e["T1"], 0.3, d * 100,
-                e["S1"], e["T1"], 210.0, M_S=14.0 * Pu / 90, M_T=5.0 * Pu / 90)
+                Pu + 1.2 * 2.4 * v["b"] * v["h"] * (0.3 + d / 2), self._plano(e["RNU"], M_S, M_T, e["S1"], e["T1"]),
+                0.3, d * 100, e["S1"], e["T1"], 210.0, M_S=M_S, M_T=M_T)
             self.assertAlmostEqual(self._impreso(r, "borde"), V, delta=0.15, msg=eje)
             self.assertLessEqual(V, fiVc * 1.001)
         k = dict(PD=63.0, PL=27.0, PDx=90.0, PLx=40.0, Lx=6.0, t_x=0.4, PDy=90.0, PLy=40.0, Ly=6.0, t_y=0.4,
@@ -1552,11 +1635,13 @@ class TestPunzonamientoDeBordeConMomento(unittest.TestCase):
         e = r["esquinera"]
         d = peraltes(e["h"], e["barras_x"], e["barras_y"])[2]
         w = sum(1.2 * 2.4 * r[v]["b"] * r[v]["h"] for v in ("viga_x", "viga_y"))
-        V, fiVc = zapatas._punz_lindero(Pu + w * (0.4 + d / 2), e["RNU"] / e["Lx"] / e["Ly"], 0.4, d * 100,
-                                        e["Lx"], e["Ly"], 210.0, esquina=True, M_S=9.0 * Pu / 90, M_T=2.0 * Pu / 90)
+        M_S, M_T = 9.0 * Pu / 90, 2.0 * Pu / 90
+        plano = self._plano(e["RNU"], M_S, M_T, e["Lx"], e["Ly"])
+        V, fiVc = zapatas._punz_lindero(Pu + w * (0.4 + d / 2), plano, 0.4, d * 100, e["Lx"], e["Ly"], 210.0,
+                                        esquina=True, M_S=M_S, M_T=M_T)
         self.assertAlmostEqual(self._impreso(r, "esquina"), V, delta=0.15)
-        self.assertGreater(V, 1.02 * zapatas._punz_lindero(
-            Pu + w * (0.4 + d / 2), e["RNU"] / e["Lx"] / e["Ly"], 0.4, d * 100, e["Lx"], e["Ly"], 210.0, esquina=True)[0])
+        self.assertGreater(V, 1.02 * zapatas._punz_lindero(Pu + w * (0.4 + d / 2), plano, 0.4, d * 100, e["Lx"],
+                                                           e["Ly"], 210.0, esquina=True)[0])
 
     def test_la_exterior_y_la_esquinera_engrosan(self):
         ext = dict(PD1=42.0, PL1=18.0, PD2=42.0, PL2=18.0, L=5.0, t1=0.3, t2=0.3, sigma_t=1.5, hf=1.5, gamma_m=1.8)
@@ -1963,7 +2048,8 @@ class TestColumnasRectangulares(unittest.TestCase):
         self.assertLess(vy["b"], vx["b"])                       # arranca de 0.35
         d = peraltes(e["h"], e["barras_x"], e["barras_y"])[2]
         Pu = 1.2 * 110 + 1.6 * 40 + 1.2 * 2.4 * (vx["b"] * vx["h"] * (0.35 + d / 2) + vy["b"] * vy["h"] * (1.10 + d / 2))
-        V = zapatas._punz_lindero(Pu, e["RNU"] / e["Lx"] / e["Ly"], (0.35, 1.10), d * 100, e["Lx"], e["Ly"], 210.0,
+        media = (e["RNU"] / e["Lx"] / e["Ly"], 0.0, 0.0)
+        V = zapatas._punz_lindero(Pu, media, (0.35, 1.10), d * 100, e["Lx"], e["Ly"], 210.0,
                                   esquina=True)[0]
         renglon = [m for m in r["memoria"] if "punz. de esquina" in m][0]
         self.assertAlmostEqual(float(re.search(r"punz\. de esquina: Vu (\d+\.\d)", renglon).group(1)), V, delta=0.15)
@@ -1971,7 +2057,7 @@ class TestColumnasRectangulares(unittest.TestCase):
     def test_punzonamiento_de_borde_con_dos_lados(self):
         """Caras de 0.30 + d/2 hacia adentro y 0.90 + d a lo largo, y βc = 3 (C.11.11.2.1(a)):
         0.17·(1 + 2/3) = 0.283 en vez de 0.33."""
-        V, fiVc = zapatas._punz_lindero(100.0, 10.0, (0.30, 0.90), 50.0, 3.0, 4.0, 210.0)
+        V, fiVc = zapatas._punz_lindero(100.0, (10.0, 0.0, 0.0), (0.30, 0.90), 50.0, 3.0, 4.0, 210.0)
         self.assertAlmostEqual(V, 100.0 - 10.0 * 0.55 * 1.40, places=9)
         self.assertAlmostEqual(fiVc, 0.75 * 0.2833333 * 3.193299 * math.sqrt(210) * 250 * 50 / 1000, places=2)
 

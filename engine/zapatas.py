@@ -22,6 +22,8 @@ from __future__ import annotations
 import math
 import re
 
+import numpy as np
+
 from engine import flexion, secciones
 from engine.despiece import (BARRAS, DB_CM, ESTRIBO_DE, NUM_BARRA, _n_barras, barras_viga,
                              cumple_cuantia_viga, ramas_viga)
@@ -364,71 +366,77 @@ def _solve3(M, r):
     return dx / det, dy / det, dz / det
 
 
+def _plano_presion(P: float, Mx: float, My: float, Bx: float, By: float, n: int = 20
+                   ) -> tuple[float, float, float, float] | None:
+    """(a, b, c, contacto): la presión a + b·x + c·y [Tn/m²] desde el centro de la zapata, con el
+    pico en la esquina (+x, +y), y la parte que queda apoyada. El suelo no toma tracción: si la
+    resultante cae fuera del núcleo resuelve el plano con σ ≥ 0 en una malla de n×n, iterando
+    las celdas apoyadas. None si no hay carga o si la resultante cae fuera de la zapata."""
+    if P <= 0 or Bx * By <= 0:
+        return None
+    ex, ey = abs(My) / P, abs(Mx) / P
+    if ex / Bx + ey / By <= 1.0 / 6.0 + 1e-9:          # en el núcleo: la fórmula lineal
+        return P / (Bx * By), 12 * P * ex / (By * Bx ** 3), 12 * P * ey / (Bx * By ** 3), 1.0
+    if ex >= Bx / 2 - 1e-9 or ey >= By / 2 - 1e-9:     # volcaría
+        return None
+    celda = (np.arange(n) + 0.5) / n - 0.5
+    x, y = np.repeat(celda * Bx, n), np.tile(celda * By, n)
+    base, dA = np.stack([np.ones(n * n), x, y]), Bx * By / (n * n)
+    apoya = np.ones(n * n, dtype=bool)
+    abc, contacto = None, 1.0
+    for _ in range(60):
+        celdas = base[:, apoya]
+        abc = _solve3((celdas @ celdas.T * dA).tolist(), [P, P * ex, P * ey])
+        if abc is None:                                # el contacto colapsó
+            return None
+        nuevo = abc[0] + abc[1] * x + abc[2] * y > 1e-9
+        contacto = float(nuevo.mean())
+        if (nuevo == apoya).all():
+            break
+        apoya = nuevo
+    return (*abc, contacto)
+
+
+def _empuja(plano, x0: float, x1: float, y0: float, y1: float, n: int = 60
+            ) -> tuple[float, float, float]:
+    """(F, ∫σ·x, ∫σ·y) de lo que empuja el suelo en el rectángulo [x0, x1]×[y0, y1], medido desde
+    el centro de la zapata, con el `plano` de `_plano_presion`. Exacto si todo el rectángulo
+    apoya; si no, en una malla de n×n. Sin plano no empuja nada."""
+    if plano is None or x1 <= x0 or y1 <= y0:
+        return 0.0, 0.0, 0.0
+    a, b, c = plano[:3]
+    esquinas = [a + b * x + c * y for x in (x0, x1) for y in (y0, y1)]
+    if min(esquinas) >= 0:
+        A, X, Y = (x1 - x0) * (y1 - y0), (x0 + x1) / 2, (y0 + y1) / 2
+        Ix, Iy = (x1 - x0) ** 2 / 12, (y1 - y0) ** 2 / 12
+        q = a + b * X + c * Y
+        return q * A, (q * X + b * Ix) * A, (q * Y + c * Iy) * A
+    m = (np.arange(n) + 0.5) / n
+    x, y = np.meshgrid(x0 + m * (x1 - x0), y0 + m * (y1 - y0))
+    f = np.maximum(a + b * x + c * y, 0.0) * (x1 - x0) * (y1 - y0) / (n * n)
+    return float(f.sum()), float((f * x).sum()), float((f * y).sum())
+
+
 def presion_biaxial_efectiva(P: float, Mx: float, My: float,
                              Bx: float, By: float, n: int = 20) -> dict:
     """σmax REAL bajo zapata Bx×By con P, Mx, My (Tn, Tn·m), permitiendo
-    DESPEGUE PARCIAL: el suelo NO toma tracción. Si la resultante cae en el
-    núcleo (sin despegue) → idéntico a presion_biaxial (contacto total, fórmula
-    lineal). Si no, resuelve el plano de presión σ=a+b·x+c·y con la condición
-    σ≥0 iterando el área de contacto (método del set activo, no-tracción).
+    DESPEGUE PARCIAL: el suelo NO toma tracción (`_plano_presion`). Si la
+    resultante cae en el núcleo es idéntico a presion_biaxial.
 
     Devuelve {smax, contacto, ex, ey}. `contacto` = fracción del área en
     compresión (NSR-10 H / práctica: bajo sismo se admite despegue con contacto
     ≥ 50%). PURO."""
-    A = Bx * By
-    if P <= 0 or A <= 0:
+    if P <= 0 or Bx * By <= 0:
         return {"smax": 0.0, "contacto": 0.0 if Mx or My else 1.0, "ex": 0.0, "ey": 0.0}
-    ex, ey = abs(My) / P, abs(Mx) / P
-    # camino rápido: resultante en el núcleo → contacto total, idéntico al lineal
-    if ex / Bx + ey / By <= 1.0 / 6.0 + 1e-9:
-        base = P / A
-        return {"smax": round(base * (1 + 6 * ex / Bx + 6 * ey / By), 3),
-                "contacto": 1.0, "ex": round(ex, 4), "ey": round(ey, 4)}
-    # resultante FUERA de la zapata (e ≥ lado/2) → no hay equilibrio con σ≥0: la
-    # zapata volcaría. Inválida → señala contacto 0 / σmax enorme para que el
-    # dimensionador la AGRANDE (no la acepte).
-    if ex >= Bx / 2 - 1e-9 or ey >= By / 2 - 1e-9:
-        return {"smax": 1e9, "contacto": 0.0,
-                "ex": round(ex, 4), "ey": round(ey, 4)}
-    # malla de celdas (centros) — momentos objetivo respecto a los ejes centroidales
-    dx, dy = Bx / n, By / n
-    dA = dx * dy
-    cells = [(-Bx / 2 + (i + 0.5) * dx, -By / 2 + (j + 0.5) * dy)
-             for i in range(n) for j in range(n)]
-    Mtx, Mty = P * ex, P * ey            # ex→eje Y (x), ey→eje X (y)
-    active = [True] * len(cells)
-    abc, contacto = None, 1.0
-    for _ in range(60):
-        S0 = Sx = Sy = Sxx = Syy = Sxy = 0.0
-        for k, (x, y) in enumerate(cells):
-            if not active[k]:
-                continue
-            S0 += dA; Sx += x * dA; Sy += y * dA
-            Sxx += x * x * dA; Syy += y * y * dA; Sxy += x * y * dA
-        abc = _solve3([[S0, Sx, Sy], [Sx, Sxx, Sxy], [Sy, Sxy, Syy]],
-                      [P, Mtx, Mty])
-        if abc is None:
-            break
-        a, b, c = abc
-        nuevo, n_act = [], 0
-        for (x, y) in cells:
-            on = (a + b * x + c * y) > 1e-9
-            nuevo.append(on)
-            n_act += on
-        contacto = n_act / len(cells)
-        if nuevo == active:
-            break
-        active = nuevo
-    # σmax en la ESQUINA real de la zapata (el plano σ=a+b·x+c·y es lineal → su
-    # máximo sobre el rectángulo está en una esquina, no en el centro de celda)
-    if abc is None:                          # contacto colapsó (singular) → inválida
-        return {"smax": 1e9, "contacto": 0.0,
-                "ex": round(ex, 4), "ey": round(ey, 4)}
-    a, b, c = abc
-    smax = max(a + b * sx * Bx / 2 + c * sy * By / 2
-               for sx in (-1, 1) for sy in (-1, 1))
-    return {"smax": round(smax, 3), "contacto": round(contacto, 3),
-            "ex": round(ex, 4), "ey": round(ey, 4)}
+    e = {"ex": round(abs(My) / P, 4), "ey": round(abs(Mx) / P, 4)}
+    plano = _plano_presion(P, Mx, My, Bx, By, n)
+    if plano is None:
+        # volcaría: contacto 0 y σmax enorme, para que el dimensionador la AGRANDE
+        return {"smax": 1e9, "contacto": 0.0, **e}
+    # el máximo de un plano está en una esquina de la zapata, no en el centro de una celda
+    a, b, c, contacto = plano
+    smax = max(a + b * sx * Bx / 2 + c * sy * By / 2 for sx in (-1, 1) for sy in (-1, 1))
+    return {"smax": round(smax, 3), "contacto": round(contacto, 3), **e}
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -913,7 +921,8 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     De la zapata exterior, S1 va a lo largo de la viga, desde el lindero, y T1 a lo largo
     del lindero. `eje_t1` = eje global de la viga, 'x' o 'y': dice cuál de los dos lados
     toma cada momento. La viga va fundida con la zapata en todo S1: la columna punzona con
-    su propia carga, y lo que la reacción tiene de más se lo lleva la viga. Si la viga llega
+    su propia carga, menos el suelo que tiene debajo, y lo que la reacción tiene de más se
+    lo lleva la viga. Si la viga llega
     al pedestal, por encima de la zapata, todo RNU baja por la columna y hace falta más h.
     Los momentos de la columna entran en ese punzonamiento (C.11.11.7): la viga ayudaría a
     repartirlos, pero su torsión no se revisa.
@@ -1028,13 +1037,14 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
 
     Mu1 = w_T1 * lv1 ** 2 / 2
     union = _union(arranques1, P1c, (a1, l1), fc, fy)
+    suelo1 = _plano_presion(RNU, _m1x * f_u, _m1y * f_u, S1, T1)
 
     def _con(h_v: float) -> dict:
         # a lo largo de T1, contra el suelo; a lo largo de S1, encima y con el mínimo
         en_T1, en_S1 = _parrilla((Mu1, S1, lv1), (0.0, T1, 0.0), h_v, fc, fy)
         d = (en_T1["d"] + en_S1["d"]) / 2             # el punzonamiento corta las dos capas
         x = a1 + en_S1["d"] / 100                     # a d de la columna, sobre la viga
-        Vup, phiVcp = _punz_lindero(P1u + wvu * (a1 + d / 200), RNU / (S1 * T1), (a1, l1), d,
+        Vup, phiVcp = _punz_lindero(P1u + wvu * (a1 + d / 200), suelo1, (a1, l1), d,
                                     S1, T1, fc, M_S=_m1y * f_u, M_T=_m1x * f_u)
         c = {"Vut": w_T1 * max(lv1 - en_T1["d"] / 100, 0),
              "phiVct": PHI_CORTE * _vc_uni(S1 * 100, en_T1["d"], fc),
@@ -1134,13 +1144,17 @@ def _equilibrio_esquina(P: float, A: float, B: float, Lx: float, Ly: float,
             (R * ey + M[1] - Wy * (Ly / 2 - ty / 4)) / Ly)
 
 
-def _punz_lindero(Pu: float, q: float, t, d: float, S: float, T: float, fc: float,
+def _punz_lindero(Pu: float, suelo, t, d: float, S: float, T: float, fc: float,
                   esquina: bool = False, M_S: float = 0.0, M_T: float = 0.0
                   ) -> tuple[float, float]:
     """(Vu, φVc) [Tn] de punzonamiento de una columna pegada al lindero, a d/2 de sus caras
     (C.11.11.1.2): tres caras y αs = 30, o dos y αs = 20 si está en la esquina. La zapata mide
-    S desde el lindero y T a lo largo, y la columna, `t` = (en S, en T) o un número; `q` es la
-    presión última y `d` va en cm. No cuenta la viga.
+    S desde el lindero y T a lo largo, y la columna, `t` = (en S, en T) o un número; `d` va en
+    cm. No cuenta la viga.
+
+    `suelo` = la presión última, el plano de `_plano_presion`. La columna está en el borde que el
+    momento puede descargar (−S/2, y −T/2 en la esquina): se descuenta lo que empuja el suelo
+    ahí, que es menos que la media.
 
     `M_S` y `M_T` [Tn·m] son los momentos últimos de la columna que flexionan a lo largo de S
     y de T. Su parte γv se suma como cortante que crece hacia las puntas de la sección
@@ -1159,7 +1173,8 @@ def _punz_lindero(Pu: float, q: float, t, d: float, S: float, T: float, fc: floa
         return 0.0, 0.0
     phiVc = PHI_CORTE * flexion.vc_punzonamiento(
         bo * 100, d, fc, tS * 100, tT * 100, flexion.ALFA_S["esquina" if esquina else "borde"])
-    Vu = Pu - q * min(a, S) * min(b, T)
+    y0 = -T / 2 if esquina else -min(b, T) / 2
+    Vu = Pu - _empuja(suelo, -S / 2, min(a, S) - S / 2, y0, y0 + min(b, T))[0]
     if Vu <= (0.5 if esquina else 0.75) * phiVc:
         M_S, M_T = 0.0, 0.0 if esquina else M_T
 
@@ -1298,12 +1313,13 @@ def zapata_esquinera(PD: float, PL: float,
     f_u = Pu / P if P > 0 else 0.0
     Mu_x, Mu_y = qu_losa * B * vx ** 2 / 2, qu_losa * A * vy ** 2 / 2
     union = _union(arranques_esq, Pc, t, fc, fy)
+    suelo = _plano_presion(Ru, Mex * f_u, Mey * f_u, A, B)
 
     def _losa(h_: float) -> dict:
         x, y = _parrilla((Mu_x, B, vx), (Mu_y, A, vy), h_, fc, fy)
         d = (x["d"] + y["d"]) / 2                     # el punzonamiento corta las dos capas
         encima = sum(wi * (ti + d / 200) for wi, ti in zip(wu, t, strict=True))
-        Vup, phiVcp = _punz_lindero(Pu + encima, qu, t, d, A, B, fc,
+        Vup, phiVcp = _punz_lindero(Pu + encima, suelo, t, d, A, B, fc,
                                     esquina=True, M_S=Mey * f_u, M_T=Mex * f_u)
         c = {"Vux": qu_losa * B * max(vx - x["d"] / 100, 0),
              "phiVcx": PHI_CORTE * _vc_uni(B * 100, x["d"], fc),
