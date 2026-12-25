@@ -871,13 +871,15 @@ class TestLasZapatasCabenEntreLasColumnas(unittest.TestCase):
         self.assertEqual(zapata_aislada(0.0, 0.0, sigma_t=2.0, **self.SUELO)["B"], 0.80)
 
     def test_ninguna_zapata_es_menor_que_su_columna(self):
+        """Y a los dos lados le quedan los 22.5 cm del gancho. Hacia adentro del lote, a lo largo de
+        la viga, la que trabaja es la viga."""
         c = zapata_conectada(1.4, 0.6, 1.7, 0.7, L=6.0, t1=0.62, t2=1.22, sigma_t=3.0,
                              **self.SUELO)
         self.assertEqual((c["exterior"]["S1"], c["exterior"]["T1"], c["interior"]["B"]),
-                         (0.65, 0.65, 1.25))
+                         (0.65, 1.10, 1.70))
         for t1, t2 in ((1.0, 0.4), (0.4, 1.0)):
             a = zapata_aislada(5.0, 2.0, sigma_t=3.0, t1=t1, t2=t2, **self.SUELO)
-            self.assertGreaterEqual((a["Bx"], a["By"]), (1.0, 1.0))
+            self.assertEqual((a["Bx"], a["By"]), (1.45, 1.45))
 
 
 class TestCumpleTodo(unittest.TestCase):
@@ -1933,16 +1935,20 @@ class TestAnclajeDeLaParrilla(unittest.TestCase):
         As = flexion.as_flexion(20.0, 100.0, c["d"], 210.0, 4200.0)
         self.assertAlmostEqual(c["uso"], 1.3 * As / c["As_prop"], places=3)
 
-    def test_vuelo_muy_corto(self):
-        """Ni con gancho entran los 15 cm. Si el concreto solo aguanta el momento
-        (C.22.5.1: 0.60·0.42·√f'c·S = 1.749 Tn·m en 1.00×0.30), sirve; si no, no."""
-        c = dict(n=4, db=1.27, d=21.9, uso=0.1)
-        for Mu, forma in ((0.0, "rectas"), (1.74, "concreto simple"), (1.76, "no alcanza")):
-            self.assertEqual(zapatas._anclaje(c, Mu, 1.0, 0.15, 0.30, 210.0, 4200.0)["forma"], forma, msg=Mu)
+    def test_vuela_lo_que_pide_el_gancho_mas_corto(self):
+        """15 cm (C.12.5.1) y 7.5 de recubrimiento. Con una columna de 0.50 y buen suelo la zapata
+        salía de 0.85, y a la barra le quedaban 10 cm."""
         r = zapatas.zapata_aislada(10.5, 4.5, 4.0, 1.5, 1.8, 0.5, 0.5)
-        self.assertEqual(self._formas(r, "anclaje_x"), ["concreto simple"])
-        self.assertTrue(r["cumple_todo"])
-        self.assertIn("lo aguanta el concreto solo (C.22.5.1)", " ".join(r["memoria"]))
+        self.assertEqual((r["B"], r["cumple_todo"]), (0.95, True))
+        self.assertEqual(self._formas(r, "anclaje_x", "anclaje_y"), ["con gancho", "con gancho"])
+        r = zapatas.zapata_aislada(10.5, 4.5, 4.0, 1.5, 1.8, 1.0, 0.4)
+        self.assertEqual(r["B"], 1.45)
+        c = zapatas.zapata_conectada(7.0, 3.0, 14.0, 6.0, L=5.0, t1=(0.4, 0.9), t2=(0.4, 0.9), sigma_t=4.0,
+                                     hf=1.0, gamma_m=1.8)
+        self.assertEqual((c["exterior"]["T1"], c["interior"]["B"]), (1.35, 1.35))
+        e = zapatas.zapata_esquinera(7.0, 3.0, 14.0, 6.0, 5.0, 0.9, 14.0, 6.0, 5.0, 0.9, (0.7, 0.9), 4.0, 1.0, 1.8)
+        self.assertEqual((e["esquinera"]["Lx"], e["esquinera"]["Ly"]), (0.95, 1.15))
+        self.assertEqual(e["interior_x"]["B"], 1.35)
 
     def test_si_no_se_puede_anclar_crece(self):
         """Una capa que no se desarrolla cuenta como flexión que no cumple."""
@@ -1950,7 +1956,10 @@ class TestAnclajeDeLaParrilla(unittest.TestCase):
         x, _ = zapatas._parrilla(corta, corta, 0.30, 210.0, 4200.0)
         self.assertEqual((x["anclaje"]["forma"], x["permitida"]), ("no alcanza", False))
         x, _ = zapatas._parrilla(corta, corta, 0.45, 210.0, 4200.0)
-        self.assertEqual((x["anclaje"]["forma"], x["permitida"]), ("concreto simple", True))
+        self.assertEqual((x["anclaje"]["forma"], x["permitida"]), ("no alcanza", False))
+        larga = (3.0, 1.0, 0.24)
+        x, _ = zapatas._parrilla(larga, larga, 0.30, 210.0, 4200.0)
+        self.assertEqual((x["anclaje"]["forma"], x["permitida"]), ("con gancho", True))
 
     def test_todas_las_zapatas_lo_dicen(self):
         con = zapatas.zapata_conectada(**TestColumnasRectangulares.CON, t1=0.4, t2=0.5)

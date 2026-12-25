@@ -43,6 +43,10 @@ H_MIN_CONECTADA, H_MAX_CONECTADA = 0.40, 1.20
 
 _NO_FLEXION = "⚠ NO CUMPLE flexión (εt ≥ 0.004, C.10.3.5) con"
 
+# Lo menos que vuela una zapata desde la cara de su columna [m]: el recubrimiento y los 15 cm
+# del gancho más corto (C.12.5.1). Con menos, la barra no tiene dónde desarrollarse (C.15.6).
+VUELO_MIN = 0.225
+
 # Lado hasta el que el tanteo agranda una zapata con momento. Tampoco es de la norma.
 LADO_MAX = 6.0
 _NO_PRESION = (f"NO CUMPLE presión: con un lado de {LADO_MAX:g} m todavía pasa de la admisible "
@@ -183,16 +187,14 @@ def _capa(Mu: float, ancho: float, h: float, fc: float, fy: float,
 def _anclaje(c: dict, Mu: float, ancho: float, lv: float, h: float, fc: float,
              fy: float) -> dict:
     """Cómo se desarrolla la capa `c` desde la cara de la columna hasta el borde (C.15.6), con
-    `lv` [m] de voladizo y 7.5 cm de recubrimiento. `forma`: «rectas»; «con gancho»; si el
-    vuelo es tan corto que ni así entran, «concreto simple» cuando el concreto solo aguanta Mu
-    (0.60·0.42·√f'c·S, C.22.5.1) y, si tampoco, «no alcanza». Largos en cm."""
+    `lv` [m] de voladizo y 7.5 cm de recubrimiento. `forma`: «rectas», «con gancho» o, si ni
+    así entran, «no alcanza». Largos en cm."""
     hay = round(lv * 100 - 7.5, 6)                # 0.375 m daba 29.999999
     cb = min(h * 100 - c["d"], (ancho * 100 - 15) / max(c["n"] - 1, 1) / 2)
     recta = flexion.desarrollo_recto(c["db"], fc, fy, cb, c["uso"])
     gancho = flexion.desarrollo_con_gancho(c["db"], fc, fy, c["uso"])
-    simple = 0.60 * 0.42 * flexion.raiz_fc(fc) * flexion._K * ancho * h ** 2 / 6 * 10     # Tn·m
     forma = ("rectas" if recta <= hay or Mu <= 0 else "con gancho" if gancho <= hay
-             else "concreto simple" if Mu <= simple else "no alcanza")
+             else "no alcanza")
     return {"forma": forma, "hay": hay, "recta": recta, "gancho": gancho}
 
 
@@ -204,8 +206,6 @@ def _dice_anclaje(*capas: tuple[str, dict]) -> str:
         pide = f"rectas piden {a['recta']:.0f} cm y hay {max(a['hay'], 0):.0f}"
         partes.append(nombre + {
             "rectas": "rectas", "con gancho": f"con gancho de 90° ({pide})",
-            "concreto simple": f"el vuelo es corto para anclar ({pide}); lo aguanta el concreto "
-                               "solo (C.22.5.1)",
             "no alcanza": f"⚠ NO alcanzan a anclar ni con gancho ({pide})"}[a["forma"]])
     return "Anclaje desde la cara de la columna (C.15.6): " + " · ".join(partes)
 
@@ -470,7 +470,7 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
                f" = {Pu:.1f} Tn")
 
     Az = P / sn
-    B0 = _ceil5(max(math.sqrt(Az), t1, t2), 0.80)
+    B0 = _ceil5(max(math.sqrt(Az), max(t1, t2) + 2 * VUELO_MIN), 0.80)
     if B_min and B_min > B0:                    # piso pedido (p. ej. por asentamiento)
         B0 = _ceil5(B_min, B_min)
         mem.append(f"Lado mínimo pedido B ≥ {B_min:g} m (asentamiento/criterio) → "
@@ -749,7 +749,7 @@ def _zapata_interior(nombre: str, formula: str, P2ef: float, P2uef: float, M2x: 
     levanta = min(P2ef - dP, P2uef - dPu) <= 0
     menor, P2ef, P2uef = P2ef - dP, P2ef + dP, P2uef + dPu
     Az2 = P2ef / sn
-    B2 = _ceil5(max(math.sqrt(max(Az2, 0.0)), *t2), 1.00)
+    B2 = _ceil5(max(math.sqrt(max(Az2, 0.0)), max(t2) + 2 * VUELO_MIN), 1.00)
     pb2 = presion_biaxial(P2ef, M2x, M2y, B2, B2)
 
     def _ok2(b2v):                          # ¿cumple la zapata interior, con la mayor y la menor?
@@ -909,7 +909,7 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
             return (P1 * L + wv * Lv ** 2 / 2) / (L - (s / 2 - a1 / 2))
 
         s, rn = S1, _RN(S1)
-        t = _ceil5(max(rn / sn / s, l1))
+        t = _ceil5(max(rn / sn / s, l1 + 2 * VUELO_MIN))
         if M1x or M1y:     # el momento puede despegar: agranda el lado que GOBIERNA
             while not _ok1(rn, s, t) and max(s, t) < LADO_MAX:
                 if s + 0.05 <= s1_max and abs(_m1y) / s >= abs(_m1x) / t:
@@ -1187,7 +1187,7 @@ def zapata_esquinera(PD: float, PL: float,
     libres = (Lx - (t[0] + t_x[0]) / 2, Ly - (t[1] + t_y[1]) / 2)
     vigas = [_seccion_viga(P, L, ln, b_max=ancho)
              for L, ln, ancho in zip(luces, libres, t[::-1], strict=True)]
-    A, B = _ceil5(t[0], 0.80), _ceil5(t[1], 0.80)
+    A, B = (_ceil5(ti + VUELO_MIN, 0.80) for ti in t)
     if _equilibrio_esquina(P, A, B, Lx, Ly, t, 0, 0)[0] == math.inf:
         raise ValueError(_MUY_JUNTAS)
     while True:
