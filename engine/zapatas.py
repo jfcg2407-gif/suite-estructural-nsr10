@@ -739,19 +739,25 @@ def _viga_conexion(Pu: float, RNU: float, S1: float, wvu: float, t1: float, b_v:
             "Vs": est_v["Vs"]}, memo
 
 
-def _zapata_interior(nombre: str, formula: str, P2ef: float, P2uef: float, M2x: float,
+def _zapata_interior(nombre: str, PD2: float, PL2: float, combo: tuple,
+                     H: tuple[float, float], Hu: tuple[float, float], M2x: float,
                      M2y: float, t2: tuple[float, float], sn: float, sn_chk: float,
                      permite_despegue: bool, contacto_min: float, fc: float, fy: float,
-                     union: dict | None, dP: float = 0.0, dPu: float = 0.0
+                     union: dict | None, dH: float = 0.0, dHu: float = 0.0
                      ) -> tuple[dict, list[str]]:
-    """Zapata cuadrada de la columna que sujeta la viga, de `t2` = (en X, en Y): le queda P2ef,
-    lo que pesa menos lo que la viga la levanta. La parrilla es igual en los dos sentidos, con
-    el voladizo del lado corto. Devuelve la zapata y sus renglones de la memoria."""
+    """Zapata cuadrada de la columna que sujeta la viga, de `t2` = (en X, en Y). La parrilla es
+    igual en los dos sentidos, con el voladizo del lado corto.
+
+    `H` y `Hu` = lo que la viga la levanta, en servicio y mayorado: (sin la viva de la columna
+    del lindero, con ella). Cualquiera de las vivas puede no estar (B.2.3.1): a la zapata le
+    llega P2ef = P2 − H sin la viva del lindero, y tiene que sujetar la viga con su carga
+    muerta sola. `dH` y `dHu` = lo que mueve el momento del lindero, para los dos lados.
+    Devuelve la zapata y sus renglones de la memoria."""
     tx, ty = t2
-    # P2ef ≤ 0: la viga levanta la columna. El área sale negativa y B2 queda en el mínimo
-    # para poder terminar la cuenta, pero no cumple.
-    levanta = min(P2ef - dP, P2uef - dPu) <= 0
-    menor, P2ef, P2uef = P2ef - dP, P2ef + dP, P2uef + dPu
+    P2, P2u = PD2 + PL2, combo[0] * PD2 + combo[1] * PL2
+    P2ef, P2uef, menor = P2 - H[0] + dH, P2u - Hu[0] + dHu, P2 - H[1] - dH
+    # la viga levanta la columna: B2 queda en el mínimo para terminar la cuenta, pero no cumple
+    levanta = min(PD2 - H[1] - dH, combo[0] * PD2 - Hu[1] - dHu) <= 0
     Az2 = P2ef / sn
     B2 = _ceil5(max(math.sqrt(max(Az2, 0.0)), max(t2) + 2 * VUELO_MIN), 1.00)
     pb2 = presion_biaxial(P2ef, M2x, M2y, B2, B2)
@@ -794,8 +800,9 @@ def _zapata_interior(nombre: str, formula: str, P2ef: float, P2uef: float, M2x: 
     h2, chk2 = _peralte(H_MIN_CONECTADA, H_MAX_CONECTADA, _con)
     cumple_h2, flexion_2, prop2 = chk2["corte"], chk2["flexion"], chk2["capa"]
     As2 = prop2["As"]
-    memo = [f"{nombre}: P2ef = {formula} = {P2ef:.1f} Tn (servicio) / "
-            f"{P2uef:.1f} Tn (última) → Az = {Az2:.3f} m² → "
+    memo = [f"{nombre}: P2ef = P2−H{'+ΔH por el momento' if dH else ''} = {P2ef:.1f} Tn (servicio) / "
+            f"{P2uef:.1f} Tn (última), con H = {H[0]:.1f} Tn que le quita la viga sin la viva del "
+            f"lindero (B.2.3.1) → Az = {Az2:.3f} m² → "
             f"B×B = {B2:.2f}×{B2:.2f} · h = {h2*100:.0f} cm "
             f"(punz.: Vu {chk2['Vup']:.1f} "
             f"{_CON_MOMENTO if M2x or M2y else ''}"
@@ -804,8 +811,8 @@ def _zapata_interior(nombre: str, formula: str, P2ef: float, P2uef: float, M2x: 
             f"As = {As2:.1f} → {prop2['texto']} (ambos sentidos)"]
     presion_2 = _ok2(B2) and not levanta
     if levanta:
-        memo.append(f"⚠ {nombre} NO CUMPLE: la viga levanta esa columna, que no pesa lo que "
-                    f"hace falta para sujetarla. Revisar tipología (combinada, losa o pilotes).")
+        memo.append(f"⚠ {nombre} NO CUMPLE: la viga levanta esa columna, que sin su viva no pesa lo "
+                    f"que hace falta para sujetarla. Revisar tipología (combinada, losa o pilotes).")
     elif not presion_2:
         memo.append(f"⚠ {nombre} {_NO_PRESION}")
     if not cumple_h2:
@@ -1018,12 +1025,15 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
         mem.append(f"Z.ext: {_NO_FLEXION} h = {h1*100:.0f} cm.")
     mem.append("Z.ext: " + _dice_anclaje(("", prop1)))
 
-    # ── 4. Zapata interior: P2 efectivo (la viga le descarga RN−P1) ─────────
-    P2ef = P1 + P2 + wv * Lv - RN
-    P2uef = P1u + P2u + wvu * Lv - RNU
+    # ── 4. Zapata interior: lo que pesa menos lo que la viga la levanta ─────
+    def _levanta(p: float, peso: float) -> float:
+        """RN − p − lo que pesa la viga, con `p` en la columna del lindero [Tn]."""
+        return (p * L + peso * Lv ** 2 / 2) / brazo - p - peso * Lv
+
     interior, memo = _zapata_interior(
-        "Z.int", "P1+P2+wv·Lv−RN" + ("+M1/brazo" if M1 else ""), P2ef, P2uef, M2x, M2y, t2, sn,
-        sn_chk, permite_despegue, contacto_min, fc, fy, _union(arranques2, P2u, t2, fc, fy),
+        "Z.int", PD2, PL2, combo, (_levanta(PD1, wv), _levanta(P1, wv)),
+        (_levanta(cd * PD1, wvu), _levanta(P1u, wvu)), M2x, M2y, t2, sn, sn_chk,
+        permite_despegue, contacto_min, fc, fy, _union(arranques2, P2u, t2, fc, fy),
         M1 / brazo, M1u / brazo)
     cumple_arranques, pasos = _dice_union(arranques1=chk1["union"], arranques2=interior["arranques"])
     mem += memo + pasos
@@ -1224,6 +1234,8 @@ def zapata_esquinera(PD: float, PL: float,
         R, *H = _equilibrio_esquina(P, A, B, Lx, Ly, t, *w)
         wu = [cd * wi for wi in w]
         Ru, *Hu = _equilibrio_esquina(Pu, A, B, Lx, Ly, t, *wu)
+        _, *H_D = _equilibrio_esquina(PD, A, B, Lx, Ly, t, *w)         # sin la viva de la esquina
+        _, *Hu_D = _equilibrio_esquina(cd * PD, A, B, Lx, Ly, t, *wu)
         _, *H_M = _equilibrio_esquina(P, A, B, Lx, Ly, t, *w, M)       # si las vigas toman el momento
         Ru_M, *Hu_M = _equilibrio_esquina(Pu, A, B, Lx, Ly, t, *wu, Mu)
         # en el eje de la columna baja también lo que trae la otra viga: su peso y su H
@@ -1305,11 +1317,10 @@ def zapata_esquinera(PD: float, PL: float,
     vecinas, solape = [], 0.0
     for i, (eje, Pd2, Pl2, M2x, M2y, t2, barras) in enumerate((
             ("X", PDx, PLx, Mxx, Mxy, t_x, arranques_x), ("Y", PDy, PLy, Myx, Myy, t_y, arranques_y))):
-        Pu2 = cd * Pd2 + cl * Pl2
-        z, memo = _zapata_interior(f"Vecina {eje}", "P2−H" + ("+ΔH por el momento" if any(M) else ""),
-                                   Pd2 + Pl2 - H[i], Pu2 - Hu[i], M2x, M2y, t2, sn, sn_chk,
-                                   permite_despegue, contacto_min, fc, fy,
-                                   _union(barras, Pu2, t2, fc, fy), H_M[i] - H[i], Hu_M[i] - Hu[i])
+        z, memo = _zapata_interior(f"Vecina {eje}", Pd2, Pl2, combo, (H_D[i], H[i]), (Hu_D[i], Hu[i]),
+                                   M2x, M2y, t2, sn, sn_chk, permite_despegue, contacto_min, fc, fy,
+                                   _union(barras, cd * Pd2 + cl * Pl2, t2, fc, fy),
+                                   H_M[i] - H[i], Hu_M[i] - Hu[i])
         vecinas.append(z)
         mem += memo
         monta = (A, B)[i] - t[i] / 2 + z["B"] / 2 - luces[i]
