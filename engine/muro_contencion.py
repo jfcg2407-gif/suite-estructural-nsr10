@@ -12,13 +12,16 @@ FLUJO
     4. Chequeos: volcamiento, deslizamiento, y presiones en la base
 
 CRITERIOS Y DE DÓNDE SALEN
-    FS volcamiento    ≥ 2.0   práctica corriente (H.4.6 exige ≥ 1.5 en sismo)
-    FS deslizamiento  ≥ 1.5   ídem
-    σmáx ≤ σadm              capacidad admisible del estudio de suelos
+    FS volcamiento    ≥ 3.0   tabla H.6.9-1
+    FS deslizamiento  ≥ 1.6   tabla H.6.9-1
+    e/B               ≤ 1/6   tabla H.6.9-1
+    desplante         ≥ 1 m   bajo el terreno del frente, H.6.7(a)
+    σmáx ≤ σadm               capacidad admisible del estudio de suelos
 
-    El empuje pasivo de la punta se puede despreciar (`usar_pasivo=False`, por
-    defecto) porque ese suelo se puede excavar después y nadie se entera. Es la
-    hipótesis conservadora y es la que se recomienda.
+    El empuje pasivo de la punta no cuenta para el deslizamiento (H.6.7(b)): ese
+    suelo se puede excavar después y nadie se entera. `usar_pasivo=True` lo suma
+    en los factores que se informan, para comparar con hojas de terceros; el
+    veredicto del deslizamiento sale siempre sin él.
 
 VALIDACIÓN
     Contra un banco de calibración armado sobre hojas de cálculo profesionales
@@ -44,8 +47,12 @@ from engine import estabilidad_global, flexion
 from engine.despiece import BARRAS, NUM_BARRA
 
 GAMMA_CONCRETO = 2.4        # Tn/m³
-FS_VOLCAMIENTO_MIN = 2.0
-FS_DESLIZAMIENTO_MIN = 1.5
+
+# Estabilidad en condición estática (tabla H.6.9-1 y H.6.7)
+FS_VOLCAMIENTO_MIN = 3.0
+FS_DESLIZAMIENTO_MIN = 1.6
+E_B_MAX = 1.0 / 6.0          # excentricidad sobre el ancho de la base
+DESPLANTE_MIN = 1.0          # m bajo el terreno del frente
 
 # Mayoración del empuje de tierras (B.2.4.2). Se deja parametrizado porque
 # algunas hojas de referencia trabajan con otros combos.
@@ -210,6 +217,17 @@ def presiones_base(W: float, M_neto: float, L_base: float) -> dict:
             "sigma_max": sigma_max, "sigma_min": sigma_min}
 
 
+def _excentricidad(presiones: dict, L_base: float, maximo: float) -> dict:
+    e_B = abs(presiones["excentricidad"]) / L_base
+    return {"e_B": e_B, "maximo": maximo, "cumple": e_B <= maximo + 1e-9}
+
+
+def _desplante(D: float) -> dict:
+    """H.6.7(a). Con D = 0 no se dio el dato: no se revisa y `cumple` es None."""
+    return {"D": D, "minimo": DESPLANTE_MIN,
+            "cumple": D >= DESPLANTE_MIN if D > 0 else None}
+
+
 def verificar(H: float, t_zapata: float, L_base: float, a_punta: float,
               t_pantalla: float, gamma_relleno: float, phi_grados: float,
               sigma_adm: float, mu_friccion: float,
@@ -219,13 +237,15 @@ def verificar(H: float, t_zapata: float, L_base: float, a_punta: float,
               ka: float | None = None) -> dict:
     """Estabilidad externa completa del muro en voladizo.
 
-    Devuelve los tres chequeos con su factor y su veredicto, más el detalle de
+    Devuelve cada chequeo con su valor, su mínimo y su veredicto, más el detalle de
     empujes y pesos para poder rastrear de dónde salió cada número.
 
     Args:
         mu_friccion:      coeficiente de fricción base-suelo (típico tan(φ) o 0.5)
-        D_empotramiento:  profundidad de la punta bajo el terreno [m]
-        usar_pasivo:      si False (recomendado) el empuje pasivo NO estabiliza
+        D_empotramiento:  profundidad de la base bajo el terreno del frente [m]. Con
+                          0 el desplante no se revisa: `desplante.cumple` es None
+        usar_pasivo:      suma el pasivo a los factores que se informan; el veredicto
+                          del deslizamiento sale sin él (H.6.7(b))
         ka:               Ka explícito, para reproducir hojas que no usan Rankine
     """
     act = empuje_activo(H, gamma_relleno, phi_grados, q=q, ka=ka)
@@ -243,30 +263,32 @@ def verificar(H: float, t_zapata: float, L_base: float, a_punta: float,
     fs_vol = M_est / act["M_volcador"] if act["M_volcador"] else float("inf")
 
     # Deslizamiento: fricción en la base (+ pasivo si se decide usarlo)
-    F_resistente = pes["W"] * mu_friccion + Ep_util
-    fs_desl = F_resistente / act["E"] if act["E"] else float("inf")
+    F_friccion = pes["W"] * mu_friccion
+    F_resistente = F_friccion + Ep_util
+    fs_desl, fs_sin_pasivo = (F / act["E"] if act["E"] else float("inf")
+                              for F in (F_resistente, F_friccion))
 
     # Presiones: la resultante se corre por el momento del empuje
     M_neto = M_est - act["M_volcador"]
     pres = presiones_base(pes["W"], M_neto, L_base)
 
-    return {
-        "empuje": act, "pasivo": pas, "pesos": pes, "presiones": pres,
+    chequeos = {
         "volcamiento": {"FS": fs_vol, "minimo": FS_VOLCAMIENTO_MIN,
                         "cumple": fs_vol >= FS_VOLCAMIENTO_MIN,
                         "M_estabilizador": M_est,
                         "M_volcador": act["M_volcador"]},
-        "deslizamiento": {"FS": fs_desl, "minimo": FS_DESLIZAMIENTO_MIN,
-                          "cumple": fs_desl >= FS_DESLIZAMIENTO_MIN,
+        "deslizamiento": {"FS": fs_desl, "FS_sin_pasivo": fs_sin_pasivo,
+                          "minimo": FS_DESLIZAMIENTO_MIN,
+                          "cumple": fs_sin_pasivo >= FS_DESLIZAMIENTO_MIN,
                           "F_resistente": F_resistente, "F_actuante": act["E"]},
+        "excentricidad": _excentricidad(pres, L_base, E_B_MAX),
         "capacidad_portante": {"sigma_max": pres["sigma_max"],
                                "sigma_adm": sigma_adm,
                                "cumple": pres["sigma_max"] <= sigma_adm},
-        "cumple_todo": (fs_vol >= FS_VOLCAMIENTO_MIN
-                        and fs_desl >= FS_DESLIZAMIENTO_MIN
-                        and pres["sigma_max"] <= sigma_adm
-                        and pres["dentro_tercio_central"]),
+        "desplante": _desplante(D_empotramiento),
     }
+    return {"empuje": act, "pasivo": pas, "pesos": pes, "presiones": pres, **chequeos,
+            "cumple_todo": all(c["cumple"] is not False for c in chequeos.values())}
 
 
 # ══════════════════════════════════════════════════════════════════════════════

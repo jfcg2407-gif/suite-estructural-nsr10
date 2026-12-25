@@ -192,6 +192,65 @@ class TestVerificacionCompleta(unittest.TestCase):
                            angosta["volcamiento"]["FS"])
 
 
+class TestMinimosDeEstabilidad(unittest.TestCase):
+    """Tabla H.6.9-1 y H.6.7. El módulo pedía 1.5 y 2.0 «por práctica corriente»."""
+
+    def _muro(self, L_base, a_punta, phi, mu, sigma_adm=20.0, **otros):
+        return verificar(H=4.0, t_zapata=0.4, L_base=L_base, a_punta=a_punta,
+                         t_pantalla=0.3, gamma_relleno=1.8, phi_grados=phi,
+                         sigma_adm=sigma_adm, mu_friccion=mu, **otros)
+
+    def test_deslizamiento_de_160(self):
+        """Base de 2.6 m: W = 2.50 + 2.59 + 9.07 = 14.16 Tn/m contra 4.80 de empuje. Con
+        μ = 0.53 el factor es 1.56 y con 0.55, 1.62."""
+        for mu, fs, cumple in ((0.53, 1.5635, False), (0.55, 1.6225, True)):
+            r = self._muro(2.6, 0.9, 30.0, mu)
+            self.assertAlmostEqual(r["deslizamiento"]["FS"], fs, places=4)
+            self.assertEqual((r["deslizamiento"]["cumple"], r["cumple_todo"]),
+                             (cumple, cumple), msg=mu)
+
+    def test_volcamiento_de_300(self):
+        """Base de 2.0 m y φ = 34°: 14.49 Tn·m/m contra 5.43 son 2.67. Lo demás cumple:
+        deslizamiento 1.66 y e/B = 0.13."""
+        r = self._muro(2.0, 0.5, 34.0, 0.55)
+        self.assertAlmostEqual(r["volcamiento"]["FS"], 2.67, places=2)
+        self.assertEqual((r["volcamiento"]["cumple"], r["deslizamiento"]["cumple"],
+                          r["excentricidad"]["cumple"], r["cumple_todo"]),
+                         (False, True, True, False))
+
+    def test_excentricidad_de_un_sexto(self):
+        """Con casi todo el ancho en la punta, W = 7.10 Tn/m y la resultante queda a
+        (10.34 − 6.40)/7.10 = 0.555 m de la punta: e/B = 0.22."""
+        r = self._muro(2.6, 0.9, 30.0, 0.55)
+        self.assertAlmostEqual(r["excentricidad"]["e_B"], 0.1133 / 2.6, places=4)
+        self.assertAlmostEqual(r["excentricidad"]["maximo"], 1 / 6, places=12)
+        r = self._muro(2.0, 1.3, 30.0, 0.55)
+        self.assertAlmostEqual(r["excentricidad"]["e_B"], 0.2224, places=4)
+        self.assertEqual((r["excentricidad"]["cumple"], r["cumple_todo"]), (False, False))
+
+    def test_la_presion_cuenta_en_el_veredicto(self):
+        """14.16/2.6·(1 + 6·0.1133/2.6) = 6.87 Tn/m²."""
+        for sigma_adm, cumple in ((6.8, False), (6.9, True)):
+            r = self._muro(2.6, 0.9, 30.0, 0.55, sigma_adm=sigma_adm)
+            self.assertEqual((r["capacidad_portante"]["cumple"], r["cumple_todo"]),
+                             (cumple, cumple), msg=sigma_adm)
+
+    def test_el_pasivo_no_cuenta_para_el_deslizamiento(self):
+        """H.6.7(b): se garantiza sin el empuje pasivo del frente. Se informa el factor con
+        él, y el veredicto sale sin él."""
+        r = self._muro(2.6, 0.9, 30.0, 0.53, D_empotramiento=1.0, usar_pasivo=True)
+        self.assertGreater(r["deslizamiento"]["FS"], 1.6)
+        self.assertAlmostEqual(r["deslizamiento"]["FS_sin_pasivo"], 1.5635, places=4)
+        self.assertEqual((r["deslizamiento"]["cumple"], r["cumple_todo"]), (False, False))
+
+    def test_desplante_de_un_metro(self):
+        """H.6.7(a). Sin el dato no se revisa, y se dice."""
+        for D, cumple, todo in ((0.0, None, True), (0.8, False, False), (1.0, True, True)):
+            r = self._muro(2.6, 0.9, 30.0, 0.55, D_empotramiento=D)
+            self.assertEqual((r["desplante"]["cumple"], r["cumple_todo"]), (cumple, todo),
+                             msg=D)
+
+
 # Geometría de MUROS EN VOLADIZO.xlsx, con la que se valida el módulo.
 GEOM_DELGADA = dict(H=5.0, t_zapata=0.4, L_base=4.1, a_punta=0.4,
                     t_pantalla=0.3)

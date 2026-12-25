@@ -62,8 +62,9 @@ class TestMemoriaMuro(unittest.TestCase):
         txt = _muro()
         self.assertIn("FS volcamiento", txt)
         self.assertIn("FS deslizamiento", txt)
-        self.assertRegex(txt, r"≥\s+2\.00")
-        self.assertRegex(txt, r"≥\s+1\.50")
+        for fila in (r"FS volcamiento .*≥\s+3\.00", r"FS deslizamiento .*≥\s+1\.60",
+                     r"e/B .*≤\s+0\.167", r"desplante .*≥\s+1\.00"):
+            self.assertRegex(txt, fila)
 
     def test_tabla_de_pesos_con_totales(self):
         txt = _muro()
@@ -75,6 +76,14 @@ class TestMemoriaMuro(unittest.TestCase):
     def test_declara_que_el_pasivo_no_estabiliza(self):
         txt = _muro()
         self.assertIn("pasivo NO se considera estabilizante", txt)
+
+    def test_el_deslizamiento_se_compara_sin_el_pasivo(self):
+        """H.6.7(b). El factor con el pasivo sale aparte y sin veredicto."""
+        r = verificar(**GEOM, **SUELO, D_empotramiento=1.5, usar_pasivo=True)
+        txt = memoria_muro(r, GEOM, SUELO)
+        des = r["deslizamiento"]
+        self.assertRegex(txt, rf"FS deslizamiento .*{des['FS_sin_pasivo']:.3f} .*≥\s+1\.60")
+        self.assertRegex(txt, rf"con el empuje pasivo .*{des['FS']:.3f}")
 
 
 class TestAlcanceDeclarado(unittest.TestCase):
@@ -88,8 +97,13 @@ class TestAlcanceDeclarado(unittest.TestCase):
     def test_con_sismo_deja_de_estar_en_faltantes(self):
         txt = _muro(con_sismo=True)
         i = txt.index("NO CUBRE")
-        self.assertNotIn("verificación sísmica (H.4.6)", txt[i:])
+        self.assertNotIn("verificación sísmica", txt[i:])
         self.assertIn("MONONOBE-OKABE", txt)
+
+    def test_sin_profundidad_declara_que_falta_el_desplante(self):
+        txt = memoria_muro(verificar(**GEOM, **SUELO), GEOM, SUELO)
+        self.assertIn("desplante de 1 m (H.6.7(a))", txt[txt.index("NO CUBRE"):])
+        self.assertNotIn("desplante de 1 m", _muro())
 
     def test_sin_global_lo_declara_faltante(self):
         txt = _muro(con_global=False)

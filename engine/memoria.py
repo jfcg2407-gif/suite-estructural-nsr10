@@ -128,17 +128,25 @@ def memoria_muro(resultado: dict, geometria: dict, suelo: dict,
                      resultado["capacidad_portante"])
     L.append(_veredicto("FS volcamiento", vol["FS"], vol["minimo"],
                         vol["cumple"]))
-    L.append(_veredicto("FS deslizamiento", des["FS"], des["minimo"],
+    L.append(_veredicto("FS deslizamiento", des["FS_sin_pasivo"], des["minimo"],
                         des["cumple"]))
-    pre = resultado["presiones"]
+    if des["FS"] != des["FS_sin_pasivo"]:
+        L.append(_dato("  con el empuje pasivo", des["FS"], "",
+                       "no cuenta para el veredicto (H.6.7(b))"))
+    pre, exc = resultado["presiones"], resultado["excentricidad"]
     L.append(f"  {'σ máxima':<34}{pre['sigma_max']:>12,.3f} Tn/m²"
              f"  ≤ {cap['sigma_adm']:>6,.2f}   "
              f"{'CUMPLE' if cap['cumple'] else 'NO CUMPLE'}")
     L.append(_dato("σ mínima", pre["sigma_min"], "Tn/m²"))
     L.append(_dato("excentricidad", pre["excentricidad"], "m",
                    "= L/2 − x_resultante"))
-    L.append(_dato("resultante en tercio central",
-                   pre["dentro_tercio_central"]))
+    L.append(f"  {'e/B':<34}{exc['e_B']:>12,.3f} {'':<6}"
+             f" ≤ {exc['maximo']:>6,.3f}   "
+             f"{'CUMPLE' if exc['cumple'] else 'NO CUMPLE'}")
+    desplante = resultado["desplante"]
+    if desplante["cumple"] is not None:
+        L.append(_veredicto("desplante", desplante["D"], desplante["minimo"],
+                            desplante["cumple"], "m"))
 
     if global_ and global_.get("valido"):
         L += _seccion("6. estabilidad global")
@@ -215,11 +223,13 @@ def memoria_muro(resultado: dict, geometria: dict, suelo: dict,
     L += _seccion("alcance — lo que esta memoria NO cubre")
     faltantes = []
     if not sismo:
-        faltantes.append("verificación sísmica (H.4.6)")
+        faltantes.append("verificación sísmica (H.6.8)")
     if not global_:
         faltantes.append("estabilidad global / falla profunda")
     if not diseno:
         faltantes.append("diseño del refuerzo")
+    if desplante["cumple"] is None:
+        faltantes.append("desplante de 1 m (H.6.7(a)): falta la profundidad de la base")
     faltantes += ["asentamientos", "drenaje del trasdós",
                   "juntas de dilatación y construcción"]
     for f in faltantes:
