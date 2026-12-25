@@ -772,6 +772,74 @@ class TestLaLosaDeLaExterior(unittest.TestCase):
             self.assertEqual(signo, "≤" if float(Vu) <= float(phiVc) else ">")
 
 
+class TestSeparacionDeLaParrilla(unittest.TestCase):
+    """Las barras de una dirección se reparten en el lado de la otra. Entre ellas, a lo sumo
+    45 cm (C.7.6.5 y C.10.5.4) y, para poder vaciar, al menos 10 cm."""
+
+    AREA = {3: 0.71, 4: 1.29, 5: 1.99, 6: 2.84, 7: 3.87, 8: 5.10}
+
+    def _parrilla(self, texto, reparto, As):
+        n, num = map(int, re.match(r"(\d+)Ø.*#(\d+)", texto).groups())
+        s = (reparto - 0.15) / (n - 1)
+        self.assertLessEqual(s, 0.4501, msg=(texto, reparto))
+        self.assertGreaterEqual(s, 0.0999, msg=(texto, reparto))
+        self.assertGreaterEqual(n * self.AREA[num], As * 0.995, msg=(texto, As))
+
+    def test_la_exterior_reparte_cada_barra_en_su_lado(self):
+        """El reparto estaba cambiado: 4 #8 en 2.80 m (una cada 88 cm) y 52 #4 en 2.10 m."""
+        for P1, L, t1, st, fc in ((60.0, 3.0, 0.6, 2.0, 280.0), (200.0, 3.0, 0.4, 3.0, 280.0),
+                                  (15.0, 6.0, 0.3, 1.0, 210.0), (90.0, 7.5, 0.5, 1.5, 210.0)):
+            with self.subTest(P1=P1, sigma_t=st):
+                e = zapata_conectada(0.6 * P1, 0.4 * P1, 0.9 * P1, 0.4 * P1, L=L, t1=t1, t2=0.4,
+                                     sigma_t=st, hf=1.0, gamma_m=1.8, fc=fc)["exterior"]
+                self._parrilla(e["barras"], e["S1"], e["As"])
+                self._parrilla(e["barras_transv"], e["T1"], 18 * e["T1"] * e["h"])
+
+    def test_las_demas_zapatas(self):
+        a = zapata_aislada(75.0, 50.0, sigma_t=1.0, hf=1.0, gamma_m=1.8, t1=0.4, t2=0.4, Mx=12.0)
+        self.assertGreater(a["By"], a["Bx"])
+        self._parrilla(a["barras_x"], a["By"], a["As_x"])
+        self._parrilla(a["barras_y"], a["Bx"], a["As_y"])
+        i = zapata_conectada(30.0, 10.0, 200.0, 90.0, L=6.0, t1=0.4, t2=0.5, sigma_t=2.5, hf=1.0,
+                             gamma_m=1.8)["interior"]
+        self._parrilla(i["barras"], i["B"], i["As"])
+        e = zapata_esquinera(**dict(TestEsquinera.KW, Lx=7.0))["esquinera"]
+        self.assertNotEqual(e["Lx"], e["Ly"])
+        for k, reparto in (("x", e["Ly"]), ("y", e["Lx"])):
+            self._parrilla(e["barras_" + k], reparto, e["As_" + k])
+            self._parrilla(e["barras_sup_" + k], reparto, 18 * reparto * e["h"])
+
+    def test_cada_acero_se_reparte_en_el_lado_de_la_otra_direccion(self):
+        """Lo que cada zapata le pide a `_barras_texto`: (área, lado del reparto)."""
+        def pide(funcion, **k):
+            with patch.object(zapatas, "_barras_texto", wraps=zapatas._barras_texto) as b:
+                r = funcion(**k)
+            return r, sorted((round(c.args[0], 1), c.kwargs["ancho"]) for c in b.call_args_list)
+
+        def igual(pedido, *esperado):
+            self.assertEqual(pedido, sorted((round(As, 1), lado) for As, lado in esperado))
+
+        a, pedido = pide(zapata_aislada, PD=40.0, PL=20.0, sigma_t=0.8, hf=1.0, gamma_m=1.8,
+                         Mx=12.0, My=20.0)
+        igual(pedido, (a["As_x"], a["By"]), (a["As_y"], a["Bx"]))
+        c, pedido = pide(zapata_conectada, **HOJA)
+        e, i = c["exterior"], c["interior"]
+        igual(pedido, (e["As"], e["S1"]), (18 * e["T1"] * e["h"], e["T1"]), (i["As"], i["B"]))
+        r, pedido = pide(zapata_esquinera, **dict(TestEsquinera.KW, Lx=7.0))
+        z, A, B = r["esquinera"], r["esquinera"]["Lx"], r["esquinera"]["Ly"]
+        self.assertNotEqual(A, B)
+        igual(pedido, (z["As_x"], B), (z["As_y"], A), (18 * B * z["h"], B), (18 * A * z["h"], A),
+              *((r[k]["As"], r[k]["B"]) for k in ("interior_x", "interior_y")))
+
+    def test_poco_acero_en_un_lado_largo(self):
+        """1 cm² en 2.00 m: seis barras, cada 37 cm. Con cinco quedarían a 46."""
+        self.assertEqual(zapatas._barras_texto(1.0, 2, 2.00)["n"], 6)
+
+    def test_si_ni_las_8_caben_a_10_cm_van_mas_juntas(self):
+        """70 cm² en 1.00 m: 14 #8 cada 6.5 cm. Es lo que hace falta; no se recorta."""
+        self.assertEqual(zapatas._barras_texto(70.0, 4, 1.00)["texto"], '14Ø1" (#8)')
+
+
 class TestEsquineraMomento(unittest.TestCase):
     KW = dict(PD=40, PL=12, PDx=50, PLx=18, Lx=5.0, t_x=0.40,
               PDy=55, PLy=20, Ly=4.5, t_y=0.40, t_esq=0.40,

@@ -153,17 +153,16 @@ def _estribos_desde_viga(v: dict) -> str:
                               max(map(_n_barras, caras)))["texto"]
 
 
-def _barras_texto(As_cm2: float, n_min: int = 2, ancho: float | None = None,
-                  s_max: float = 0.45, rec: float = 0.075) -> dict:
-    """Propone barras para As. Si se pasa `ancho` (m) es una PARRILLA de zapata: además
-    de As, fuerza un mínimo de barras para que la separación NO exceda s_max (NSR-10
-    C.7.6.5 / C.10.5.4: s ≤ min(3h, 450 mm)). Sin `ancho` solo mira As."""
-    n = n_min
-    nmax = 24
-    if ancho:
-        n = max(n, math.ceil((ancho - 2 * rec) / s_max) + 1)   # nº mínimo por separación
-        nmax = 60                                              # zapatas anchas → permitir más barras
-    return proponer_barras(max(As_cm2, 0.0), n_min=n, n_max=nmax)
+def _barras_texto(As_cm2: float, n_min: int, ancho: float, s_max: float = 0.45,
+                  s_min: float = 0.10, rec: float = 0.075) -> dict:
+    """Barras de una PARRILLA de zapata para As. `ancho` (m) es el lado en que se REPARTEN, no
+    el que recorren. Entre barras quedan a lo sumo s_max (NSR-10 C.7.6.5 / C.10.5.4:
+    s ≤ min(3h, 450 mm)) y al menos s_min, que no es de la norma: es para poder vaciar. Si ni
+    las #8 alcanzan a esa separación, van las que hagan falta."""
+    util = ancho - 2 * rec
+    n = max(n_min, math.ceil(util / s_max) + 1)
+    return proponer_barras(max(As_cm2, 0.0), n_min=n,
+                           n_max=max(n, math.floor(util / s_min + 1e-6) + 1))
 
 
 def presion_biaxial(P: float, Mx: float, My: float, Bx: float, By: float) -> dict:
@@ -709,16 +708,16 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     As1 = max(_as_flexion(Mu1, S1 * 100, d1, fc, fy),
               RHO_TEMP * S1 * 100 * h1 * 100)
     As1t = RHO_TEMP * T1 * 100 * h1 * 100             # transversal (retracción)
-    prop1 = _barras_texto(As1, n_min=4, ancho=max(T1, S1))   # se usa en ambos sentidos → la dim mayor manda
-    prop1t = _barras_texto(As1t, n_min=4, ancho=min(T1, S1))
+    prop1 = _barras_texto(As1, n_min=4, ancho=S1)     # a lo largo de T1, repartidas en S1
+    prop1t = _barras_texto(As1t, n_min=4, ancho=T1)
     mem.append(f"Z.ext: volado {lv1:.2f} m → Mu = {Mu1:.1f} Tn·m → h = {h1*100:.0f} cm ("
                + " · ".join(f"{n}: Vu {chk1['Vu' + k]:.1f} "
                             f"{'≤' if chk1['Vu' + k] <= chk1['phiVc' + k] else '>'} "
                             f"φVc {chk1['phiVc' + k]:.1f}"
                             for n, k in (("corte en T1", "t"), ("en S1", "l"),
                                          ("punz. de borde", "p")))
-               + f" Tn) · As = {As1:.1f} → {prop1['texto']} "
-               f"(long.) + {prop1t['texto']} (transv.)")
+               + f" Tn) · As = {As1:.1f} → {prop1['texto']} a lo largo de T1 + "
+               f"{prop1t['texto']} a lo largo de S1")
     if not cumple_h1:
         mem.append(f"⚠ Z.ext NO CUMPLE cortante con h = {H_MAX_CONECTADA*100:.0f} cm "
                    f"(tope del dimensionador) — revisar tipología.")
