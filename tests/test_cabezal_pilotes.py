@@ -485,6 +485,15 @@ class TestEsfuerzoEfectivo(unittest.TestCase):
         self.assertAlmostEqual(c["sigma_v_base"], 7.0, places=9)
         self.assertAlmostEqual(c["sumergido_m"], 2.0, places=9)
 
+    def test_nf_dentro_del_estrato(self):
+        """El promedio de verdad, no el de las dos puntas: 4 m de 1.8 con el agua a 2 m.
+        De 0 a 2 m, 1.8 de promedio; de 2 a 4, (3.6 + 5.2)/2 = 4.4. Daba 2.6 y es 3.1."""
+        c = esfuerzo_efectivo([{"espesor": 4.0, "gamma": 1.8}], 2.0)[0]
+        self.assertAlmostEqual(c["sigma_v_medio"], 3.1, places=9)
+        # partir el estrato en el nivel del agua da lo mismo
+        dos = esfuerzo_efectivo([{"espesor": 2.0, "gamma": 1.8}] * 2, 2.0)
+        self.assertAlmostEqual(sum(x["sigma_v_medio"] for x in dos) / 2, 3.1, places=9)
+
     def test_nf_bajo_el_estrato_no_afecta(self):
         seco = esfuerzo_efectivo([{"espesor": 5.0, "gamma": 1.8}])[0]
         con = esfuerzo_efectivo([{"espesor": 5.0, "gamma": 1.8}], 20.0)[0]

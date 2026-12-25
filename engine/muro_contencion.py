@@ -258,6 +258,15 @@ def _desplante(D: float) -> dict:
             "cumple": D >= DESPLANTE_MIN if D > 0 else None}
 
 
+def _veredicto(chequeos: dict) -> dict:
+    """`no_cumple` y `falta`, los nombres de lo que falla y de lo que no se pudo revisar.
+    `cumple_todo` es True, False o, si nada falla pero falta un dato, None."""
+    no_cumple, falta = ([k.replace("_", " ") for k, c in chequeos.items() if c["cumple"] is x]
+                        for x in (False, None))
+    return {"no_cumple": no_cumple, "falta": falta,
+            "cumple_todo": False if no_cumple else None if falta else True}
+
+
 def verificar(H: float, t_zapata: float, L_base: float, a_punta: float,
               t_pantalla: float, gamma_relleno: float, phi_grados: float,
               sigma_adm: float, mu_friccion: float,
@@ -328,7 +337,7 @@ def verificar(H: float, t_zapata: float, L_base: float, a_punta: float,
     }
     return {"empuje": act, "pasivo": pas, "pesos": pes, "presiones": pres,
             "casos": casos, **chequeos,
-            "cumple_todo": all(c["cumple"] is not False for c in chequeos.values())}
+            **_veredicto(chequeos)}
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -441,10 +450,13 @@ def _acero_de_franja(Mu: float, cortante, espesor: float, recubrimiento_cm: floa
 
 
 def _incremento_sismico(H: float, gamma: float, phi_grados: float, kh: float,
-                        kv: float, q: float) -> tuple[float, float]:
-    """Lo que Mononobe-Okabe suma al empuje activo, y su momento a 0.6·H."""
+                        kv: float, q: float, ka: float | None) -> tuple[float, float]:
+    """Lo que Mononobe-Okabe suma al empuje activo, y su momento a 0.6·H. Sale de φ, así
+    que no se puede sumar a un `ka` dado aparte."""
     if not kh:
         return 0.0, 0.0
+    if ka is not None:
+        raise ValueError("con sismo el empuje sale de φ (Mononobe-Okabe): no va con un ka dado")
     sis = empuje_sismico(H, gamma, phi_grados, kh, kv, q=q)
     if not sis["valido"]:
         raise ValueError(sis["motivo"])
@@ -467,7 +479,7 @@ def acero_pantalla(h_pantalla: float, t_pantalla: float, gamma_relleno: float,
     """
     h = h_pantalla
     est = empuje_activo(h, gamma_relleno, phi_grados, q=q, ka=ka)
-    dP, M_dP = _incremento_sismico(h, gamma_relleno, phi_grados, kh, kv, q)
+    dP, M_dP = _incremento_sismico(h, gamma_relleno, phi_grados, kh, kv, q, ka)
     F_i = kh * gamma_concreto * t_pantalla * h
     acciones = {}
     for nombre, _, L, E in COMBINACIONES:
@@ -539,7 +551,7 @@ def reacciones_mayoradas(pesos: dict, t_zapata: float, L_base: float,
             M_volc = FACTOR_H * est["Ea"] * H / 3.0 + L * est["Eq"] * H / 2.0
             if E:
                 M_volc += E * _incremento_sismico(H, gamma_relleno, phi_grados, kh, kv,
-                                                  q_empuja)[1]
+                                                  q_empuja, ka)[1]
                 M_volc += E * kh * (q_pesa * L_talon * H + sum(
                     piezas[p]["W"] * piezas[p]["altura"]
                     for p in ("zapata", "pantalla", "relleno")))
@@ -918,10 +930,13 @@ def verificar_sismo(H: float, t_zapata: float, L_base: float, a_punta: float,
         if phi_cimentacion is None or gamma_cimentacion is None:
             raise ValueError("la llave empuja contra el suelo de cimentación: faltan "
                              "phi_cimentacion y gamma_cimentacion")
-        kpe = kpe_mononobe_okabe(phi_cimentacion, kh, kv)["kpe"]
+        pasivo = kpe_mononobe_okabe(phi_cimentacion, kh, kv)
+        kpe = pasivo["kpe"]
     llave = llave_cortante(d_llave if kpe else 0.0, 0.0,
                            (gamma_cimentacion or 0.0) * (1.0 - kv),
                            phi_cimentacion, cohesion, kp=kpe)
+    if d_llave > 0 and not kpe:
+        llave["motivo"] = pasivo["motivo"]
 
     posiciones = {"sin sobrecarga": 0.0}
     if q > 0:
@@ -967,7 +982,7 @@ def verificar_sismo(H: float, t_zapata: float, L_base: float, a_punta: float,
     }
     return {"valido": True, "sismo": casos[vol]["sismo"], "llave": llave,
             "pesos": casos[vol]["pesos"], "presiones": pres, "casos": casos, **chequeos,
-            "cumple_todo": all(c["cumple"] is not False for c in chequeos.values())}
+            **_veredicto(chequeos)}
 
 
 # ══════════════════════════════════════════════════════════════════════════════

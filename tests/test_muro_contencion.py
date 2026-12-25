@@ -183,7 +183,8 @@ class TestVerificacionCompleta(unittest.TestCase):
         for k in ("empuje", "pasivo", "pesos", "presiones", "volcamiento",
                   "deslizamiento", "capacidad_portante", "cumple_todo"):
             self.assertIn(k, self.r)
-        self.assertIsInstance(self.r["cumple_todo"], bool)
+        self.assertIs(self.r["cumple_todo"], True)
+        self.assertEqual((self.r["no_cumple"], self.r["falta"]), ([], []))
 
     def test_sobrecarga_empeora_el_volcamiento(self):
         con_q = verificar(H=5.0, t_zapata=0.4, L_base=4.1, a_punta=0.4,
@@ -211,7 +212,7 @@ class TestMinimosDeEstabilidad(unittest.TestCase):
     def _muro(self, L_base, a_punta, phi, mu, sigma_adm=20.0, **otros):
         return verificar(H=4.0, t_zapata=0.4, L_base=L_base, a_punta=a_punta,
                          t_pantalla=0.3, gamma_relleno=1.8, phi_grados=phi,
-                         sigma_adm=sigma_adm, mu_friccion=mu, **otros)
+                         sigma_adm=sigma_adm, mu_friccion=mu, **{"D_empotramiento": 1.0, **otros})
 
     def test_deslizamiento_de_160(self):
         """Base de 2.6 m: W = 2.50 + 2.59 + 9.07 = 14.16 Tn/m contra 4.80 de empuje. Con
@@ -257,11 +258,16 @@ class TestMinimosDeEstabilidad(unittest.TestCase):
         self.assertEqual((r["deslizamiento"]["cumple"], r["cumple_todo"]), (False, False))
 
     def test_desplante_de_un_metro(self):
-        """H.6.7(a). Sin el dato no se revisa, y se dice."""
-        for D, cumple, todo in ((0.0, None, True), (0.8, False, False), (1.0, True, True)):
+        """H.6.7(a). Sin el dato no hay veredicto: decía «cumple»."""
+        for D, cumple, no_cumple, falta in ((0.0, None, [], ["desplante"]), (0.8, False, ["desplante"], []),
+                                            (1.0, True, [], [])):
             r = self._muro(2.6, 0.9, 30.0, 0.55, D_empotramiento=D)
-            self.assertEqual((r["desplante"]["cumple"], r["cumple_todo"]), (cumple, todo),
-                             msg=D)
+            self.assertEqual((r["desplante"]["cumple"], r["cumple_todo"]), (cumple, cumple), msg=D)
+            self.assertEqual((r["no_cumple"], r["falta"]), (no_cumple, falta), msg=D)
+        # si algo de lo que sí se miró falla, no cumple aunque falte el dato
+        r = self._muro(2.6, 0.9, 30.0, 0.55, sigma_adm=1.0, D_empotramiento=0.0)
+        self.assertIs(r["cumple_todo"], False)
+        self.assertEqual((r["no_cumple"], r["falta"]), (["capacidad portante"], ["desplante"]))
 
 
 class TestSobrecargaSobreElRelleno(unittest.TestCase):
@@ -600,6 +606,17 @@ class TestSeccionInsuficiente(unittest.TestCase):
             self.assertIn("rho_max", c)
             self.assertGreater(c["rho_max"], 0.0)
 
+    def test_un_ka_dado_no_se_mezcla_con_el_sismo(self):
+        """El incremento de Mononobe-Okabe sale de φ: sumado a otro Ka no es de ningún
+        suelo."""
+        r, _ = _disenar(GEOM_ROBUSTA)
+        geom = {k: v for k, v in GEOM_ROBUSTA.items() if k != "H"}
+        disenar(r, **geom, **SUELO, **MAT, ka=0.51)
+        disenar(r, **geom, **SUELO, **MAT, kh=0.1)
+        with self.assertRaises(ValueError) as e:
+            disenar(r, **geom, **SUELO, **MAT, ka=0.51, kh=0.1)
+        self.assertIn("ka", str(e.exception))
+
     def test_el_veredicto_de_estabilidad_viaja_en_el_diseno(self):
         r, d = _disenar(GEOM_ROBUSTA)
         self.assertEqual(d["estabilidad_cumple"], r["cumple_todo"])
@@ -795,7 +812,7 @@ class TestSismoContraLaCuentaAparte(unittest.TestCase):
     def test_sin_sobrecarga(self):
         """Volcamiento: 44.112/(6.40 + 2.015·2.4 + 0.2·40.589) = 2.279. Deslizamiento:
         0.6·21.504/(6.815 + 4.301) = 1.161."""
-        r = verificar_sismo(**self.MURO, mu_friccion=0.6, kh=0.2)
+        r = verificar_sismo(**self.MURO, mu_friccion=0.6, kh=0.2, D_empotramiento=1.0)
         self._ver(r, 2.27924, 1.16073, 0.17105, 12.4517)
         self.assertTrue(r["cumple_todo"])
 
@@ -839,9 +856,18 @@ class TestSismoContraLaCuentaAparte(unittest.TestCase):
                           r["cumple_todo"]), (True, True, True, False, False))
 
     def test_desplante_de_un_metro(self):
-        for D, todo in ((0.0, True), (0.8, False), (1.0, True)):
+        for D, todo in ((0.0, None), (0.8, False), (1.0, True)):
             r = verificar_sismo(**self.MURO, mu_friccion=0.6, kh=0.2, D_empotramiento=D)
-            self.assertEqual(r["cumple_todo"], todo, msg=D)
+            self.assertIs(r["cumple_todo"], todo, msg=D)
+
+    def test_la_llave_que_el_sismo_anula_dice_por_que(self):
+        """Con φ < θ el suelo no da empuje pasivo. Se la descartaba callada."""
+        dato = dict(mu_friccion=0.6, d_llave=0.8, gamma_cimentacion=1.7)
+        r = verificar_sismo(**self.MURO, **dato, kh=0.3, phi_cimentacion=10.0)
+        self.assertFalse(r["llave"]["aplica"])
+        self.assertIn("φ < θ", r["llave"]["motivo"])
+        self.assertNotIn("motivo", verificar_sismo(**self.MURO, **dato, kh=0.1, phi_cimentacion=20.0)["llave"])
+        self.assertNotIn("motivo", verificar_sismo(**self.MURO, mu_friccion=0.6, kh=0.3)["llave"])
 
 
 GEOM_GLOBAL = dict(H=5.0, t_zapata=0.6, L_base=4.1, a_punta=0.9,

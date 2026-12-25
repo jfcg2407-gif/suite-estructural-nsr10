@@ -223,6 +223,32 @@ class TestAlcanceDeclarado(unittest.TestCase):
         self.assertIn("≥   1.05", txt)
         self.assertIn("kh = 0.1", txt)
 
+    def test_el_veredicto_dice_por_que(self):
+        """Sin la profundidad de la base (H.6.7(a)) decía «CUMPLE»."""
+        sin = verificar(**GEOM, **SUELO)
+        txt = memoria_muro(sin, GEOM, SUELO)
+        self.assertIn("Estabilidad estática: SIN VEREDICTO, falta: desplante", txt)
+        flojo = {**SUELO, "sigma_adm": 1.0}
+        r = verificar(**GEOM, **flojo, D_empotramiento=0.5)
+        s = verificar_sismo(**GEOM, **flojo, kh=0.15, D_empotramiento=0.5)
+        txt = memoria_muro(r, GEOM, flojo, sismo=s)
+        for r_, nombre in ((r, "Estabilidad estática: NO CUMPLE: "), (s, "Estabilidad sísmica:  NO CUMPLE: ")):
+            self.assertIn("capacidad portante", r_["no_cumple"])
+            self.assertIn("desplante", r_["no_cumple"])
+            self.assertIn(nombre + ", ".join(r_["no_cumple"]), txt)
+
+    def test_un_ka_dado_no_se_firma_como_rankine(self):
+        dado = verificar(**GEOM, **SUELO, ka=0.51, D_empotramiento=1.0)
+        self.assertIn("dado; el de Rankine con φ es 0.450", memoria_muro(dado, GEOM, SUELO))
+        self.assertNotIn("[Rankine]", memoria_muro(dado, GEOM, SUELO))
+        self.assertIn("[Rankine]", _muro())
+
+    def test_la_llave_que_no_cuenta_se_dice(self):
+        r = verificar(**GEOM, **SUELO, D_empotramiento=1.0)
+        s = verificar_sismo(**GEOM, **SUELO, kh=0.3, D_empotramiento=1.0, d_llave=0.5,
+                            phi_cimentacion=10.0, gamma_cimentacion=1.8)
+        self.assertIn("La llave no cuenta: φ < θ", memoria_muro(r, GEOM, SUELO, sismo=s))
+
     def test_con_global_aparece_la_seccion(self):
         txt = _muro(con_global=True)
         self.assertIn("ESTABILIDAD GLOBAL", txt)

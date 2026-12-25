@@ -19,6 +19,7 @@ Módulo PURO.
 """
 from __future__ import annotations
 
+import math
 import textwrap
 
 ANCHO = 78
@@ -114,7 +115,10 @@ def memoria_muro(resultado: dict, geometria: dict, suelo: dict,
 
     emp = resultado["empuje"]
     L += _seccion("3. empujes")
-    L.append(_dato("Ka", emp["ka"], "—", "= tan²(45 − φ/2)  [Rankine]"))
+    rankine = math.tan(math.radians(45.0 - suelo["phi_grados"] / 2.0)) ** 2
+    L.append(_dato("Ka", emp["ka"], "—", "= tan²(45 − φ/2)  [Rankine]"
+                   if abs(emp["ka"] - rankine) < 5e-4 else
+                   f"dado; el de Rankine con φ es {rankine:.3f}"))
     L.append(_dato("Kp", resultado["pasivo"]["kp"], "—", "= tan²(45 + φ/2)"))
     L.append(_dato("Ea (relleno)", emp["Ea"], "Tn/m", "= ½·Ka·γ·H²"))
     if emp["Eq"]:
@@ -220,6 +224,8 @@ def memoria_muro(resultado: dict, geometria: dict, suelo: dict,
         if sismo["llave"]["aplica"]:
             L.append(_dato("ΔEp de la llave", sismo["llave"]["delta_Ep"], "Tn/m",
                            "suelo de cimentación, con Kpe"))
+        elif "motivo" in sismo["llave"]:
+            L.append(f"  La llave no cuenta: {sismo['llave']['motivo']}")
         L.append(_veredicto("FS volcamiento sismo", vol["FS"], vol["minimo"],
                             vol["cumple"]) + en["vol"])
         L.append(_veredicto("FS deslizamiento sismo", des["FS"], des["minimo"],
@@ -271,13 +277,17 @@ def memoria_muro(resultado: dict, geometria: dict, suelo: dict,
             L.append("")
 
     L += _seccion("veredicto")
-    L.append(f"  Estabilidad estática: "
-             f"{'CUMPLE' if resultado['cumple_todo'] else 'NO CUMPLE'}")
-    for nombre, analisis, clave in (("Estabilidad sísmica:  ", sismo, "cumple_todo"),
-                                    ("Estabilidad global:   ", global_, "cumple")):
+    for nombre, analisis in (("Estabilidad estática:", {"valido": True, **resultado}),
+                             ("Estabilidad sísmica: ", sismo)):
         if analisis:
-            L.append(f"  {nombre}" + ("SIN SOLUCIÓN" if not analisis.get("valido")
-                                      else "CUMPLE" if analisis[clave] else "NO CUMPLE"))
+            L.append(f"  {nombre} " + (
+                "SIN SOLUCIÓN" if not analisis["valido"]
+                else "NO CUMPLE: " + ", ".join(analisis["no_cumple"]) if analisis["no_cumple"]
+                else "SIN VEREDICTO, falta: " + ", ".join(analisis["falta"]) if analisis["falta"]
+                else "CUMPLE"))
+    if global_:
+        L.append("  Estabilidad global:   " + ("SIN SOLUCIÓN" if not global_.get("valido")
+                                               else "CUMPLE" if global_["cumple"] else "NO CUMPLE"))
     if diseno:
         L.append("  Secciones de concreto: " + (
             "SIN SOLUCIÓN" if not diseno["valido"] else "CUMPLEN"

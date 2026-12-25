@@ -363,7 +363,8 @@ def verificar_cabezal(P: float, Mx: float, My: float, m: int, n: int,
                    muerta y viva; con las de verdad el cabezal suele salir más bajo.
         c_columna: lado de la columna [m]. Sin él no hay sección crítica.
         fc_pilote: f'c del pilote [kg/cm²]; None = el del cabezal.
-        con_sismo: si las de servicio incluyen el sismo (0.33·f'c·Ag en C.15.11.3).
+        con_sismo: si las de servicio incluyen el sismo, D + L + 0.7E (0.33·f'c·Ag en la
+                   ecuación C.15-4).
         db_cm:     la barra más gruesa de la parrilla [cm].
 
     `no_cumple` es la lista de lo que falla y `falta`, la de lo que no se pudo revisar.
@@ -562,7 +563,7 @@ GAMMA_AGUA = 1.0        # Tn/m³
 
 def esfuerzo_efectivo(estratos: list[dict], profundidad_nf: float | None = None
                       ) -> list[dict]:
-    """σ'v en el punto MEDIO de cada estrato, descontando el agua.
+    """σ'v promedio de cada estrato, descontando el agua.
 
     Es el paso que más se equivoca a mano: abajo del nivel freático el suelo
     pesa γ − γw, no γ. Con 10 m de arena saturada la diferencia es del orden
@@ -594,8 +595,10 @@ def esfuerzo_efectivo(estratos: list[dict], profundidad_nf: float | None = None
         sumergido = max(0.0, z_base - max(z_techo, nf))
         gamma_ef = gamma - GAMMA_AGUA
 
-        sigma_base = sigma_techo + gamma * seco + gamma_ef * sumergido
-        sigma_medio = (sigma_techo + sigma_base) / 2.0
+        sigma_nf = sigma_techo + gamma * seco
+        sigma_base = sigma_nf + gamma_ef * sumergido
+        sigma_medio = ((sigma_techo + sigma_nf) / 2.0 * seco
+                       + (sigma_nf + sigma_base) / 2.0 * sumergido) / dl
 
         salida.append({**e, "z_techo": z_techo, "z_base": z_base,
                        "z_medio": (z_techo + z_base) / 2.0,
