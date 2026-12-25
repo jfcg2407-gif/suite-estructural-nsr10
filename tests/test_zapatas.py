@@ -126,6 +126,29 @@ class TestSoloMuerta(unittest.TestCase):
         self.assertAlmostEqual(z["arranques"]["Pu"], 56.0, places=6)
 
 
+class TestMinimosDeLaViga(unittest.TestCase):
+
+    def test_estribo_minimo(self):
+        """C.11.4.6.3 en N y mm, dos ramas de 71 mm²: con f'c 20.6 manda 0.35·b y con 45, 0.062·√f'c·b.
+        Iba 3.5 kg/cm² por 0.35 MPa, que son 3.57: con b = 85 salía cada 20 y van 19.7."""
+        for fc, cada in ((210.0, 142 * 411.88 / (0.35 * 850)), (459.0, 142 * 411.88 / (0.062 * math.sqrt(45.01) * 850))):
+            Vc = zapatas._vc_uni(85.0, 90.0, fc)
+            s = zapatas._estribos_cortante(0.6 * 0.75 * Vc, 85.0, 90.0, fc, 4200.0, 1.91, 5)["s_resto"]
+            self.assertLessEqual(s * 10, cada)
+            self.assertGreater(s * 10 + 25, cada)
+
+    def test_acero_minimo_con_barras_delgadas(self):
+        """C.10.5.1 con el d de las barras que se ponen: el de unas #4 es 6 mm mayor que el de unas
+        #8. A 40×75 le tocaban 7 #4, 9.03 cm², y pide 9.09."""
+        for b, h in ((0.4, 0.75), (0.55, 0.5), (0.3, 1.2), (0.45, 1.2), (0.55, 1.15)):
+            v, _ = zapatas._viga_conexion(30.0, 36.0, 2.0, 0.6, 0.4, b, h, 210.0, 4200.0)
+            for barras in (v["barras_sup"], v["barras_inf"]):
+                n, num = map(int, re.match(r"(\d+)Ø.*#(\d)", barras).groups())
+                d = v["h"] * 1000 - 75 - {4: 12.7, 5: 15.9, 6: 19.1, 7: 22.2, 8: 25.4}[num] / 2
+                pide = max(0.25 * math.sqrt(20.594), 1.4) / 411.88 * v["b"] * 1000 * d
+                self.assertGreaterEqual(n * {4: 129, 5: 199, 6: 284, 7: 387, 8: 510}[num], pide, msg=(b, h))
+
+
 class TestMateriales(unittest.TestCase):
 
     def test_fy_imposible(self):

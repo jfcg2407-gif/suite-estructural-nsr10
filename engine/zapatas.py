@@ -136,7 +136,8 @@ def _estribos_cortante(Vu: float, b_cm: float, d_cm: float, fc: float, fy: float
         s_max = min(d_cm / 4.0, 30.0)
     # C.15.13.4 (y C.21.12.3.2): la mitad del lado menor o 30 cm. h/2 no manda: d/2 es menor
     s_max = min(s_max, b_cm / 2.0, 30.0)
-    s_avmin = Av * fyt / max(0.2 * raiz * b_cm, 3.5 * b_cm)   # área mínima C.11.4.6.3
+    s_avmin = Av * fyt / b_cm / max(0.062 * math.sqrt(flexion.KGCM2_POR_MPA) * raiz,
+                                    0.35 * flexion.KGCM2_POR_MPA)     # área mínima C.11.4.6.3
     if Vs > 1e-6:                                         # gobierna la resistencia
         s_resto = min(Av * fyt * d_cm / (Vs * 1000.0), s_max, s_avmin)
     elif Vu > 0.5 * phiVc:                                # estribos mínimos
@@ -712,7 +713,7 @@ def _viga_conexion(Pu: float, RNU: float, S1: float, wvu: float, t1: float, b_v:
     d_v = _d_util(h_v, 2.54)
     As_T = (T or 0.0) * 1000 / (PHI_FLEX * fy) / 2
     As_sup = _as_flexion(Mu_v, b_v * 100, d_v, fc, fy)
-    As_min_v = flexion.as_minimo(b_v * 100, d_v, fc, fy)
+    As_min_v = flexion.as_minimo(b_v * 100, _d_util(h_v, 1.27), fc, fy)    # el mayor d: con #4
     # abajo, la mitad (C.21.5.2.2; la hoja: un tercio)
     As_inf = max(As_min_v, max(As_sup / 2, _as_flexion(M_abajo, b_v * 100, d_v, fc, fy)) + As_T)
     As_sup += As_T
