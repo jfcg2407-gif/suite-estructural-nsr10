@@ -112,6 +112,11 @@ def memoria_muro(resultado: dict, geometria: dict, suelo: dict,
                  ("sigma_adm", "Tn/m²"), ("mu_friccion", "—")):
         if k in suelo:
             L.append(_dato(k.replace("_", " "), float(suelo[k]), u))
+    agua, llave = resultado["agua"], resultado["llave"]
+    hay_agua = agua["altura_m"] > 0
+    if hay_agua:
+        L.append(_dato("gamma sat", agua["gamma_sat"], "Tn/m³", "relleno saturado"))
+        L.append(_dato("altura del agua", agua["altura_m"], "m", "hw, desde el fondo de la zapata"))
 
     emp = resultado["empuje"]
     L += _seccion("3. empujes")
@@ -120,12 +125,22 @@ def memoria_muro(resultado: dict, geometria: dict, suelo: dict,
                    if abs(emp["ka"] - rankine) < 5e-4 else
                    f"dado; el de Rankine con φ es {rankine:.3f}"))
     L.append(_dato("Kp", resultado["pasivo"]["kp"], "—", "= tan²(45 + φ/2)"))
-    L.append(_dato("Ea (relleno)", emp["Ea"], "Tn/m", "= ½·Ka·γ·H²"))
+    L.append(_dato("Ea (relleno)", emp["Ea"], "Tn/m",
+                   "con γ, y γsat − γw bajo el agua" if hay_agua else "= ½·Ka·γ·H²"))
+    if hay_agua:
+        L.append(_dato("E del agua", emp["Eagua"], "Tn/m", "= ½·γw·hw²"))
     if emp["Eq"]:
         L.append(_dato("Eq (sobrecarga)", emp["Eq"], "Tn/m", "= Ka·q·H"))
     L.append(_dato("E total", emp["E"], "Tn/m"))
     L.append(_dato("brazo", emp["brazo"], "m", "media ponderada"))
     L.append(_dato("M volcador", emp["M_volcador"], "Tn·m/m", "= E · brazo"))
+    if hay_agua:
+        L.append(_dato("U (subpresión)", agua["U_Tn_m"], "Tn/m", "= ½·γw·hw·L_base"))
+        L.append(_dato("M de la subpresión", agua["M_U_Tn_m"], "Tn·m/m",
+                       "= U·⅔·L_base, también vuelca"))
+        L.append("")
+        L += textwrap.wrap(resultado["drenaje"], ANCHO - 4, initial_indent="  ",
+                           subsequent_indent="  ")
     if not resultado["pasivo"]["Ep"] or resultado["deslizamiento"][
             "F_resistente"] == pes["W"] * suelo.get("mu_friccion", 0):
         L.append("")
@@ -154,6 +169,13 @@ def memoria_muro(resultado: dict, geometria: dict, suelo: dict,
                      resultado["capacidad_portante"])
     L.append(_veredicto("FS volcamiento", vol["FS"], vol["minimo"],
                         vol["cumple"]))
+    if llave["aplica"]:
+        L.append(_dato("ΔEp de la llave", llave["delta_Ep"], "Tn/m",
+                       "suelo de cimentación, con Kp"))
+    if hay_agua or llave["aplica"]:
+        L.append(_dato("fuerza que resiste", des["FS_sin_pasivo"] * emp["E"], "Tn/m",
+                       "= μ·" + ("(W − U)" if hay_agua else "W")
+                       + (" + ΔEp" if llave["aplica"] else "")))
     L.append(_veredicto("FS deslizamiento", des["FS_sin_pasivo"], des["minimo"],
                         des["cumple"]))
     if des["FS"] != des["FS_sin_pasivo"]:
@@ -243,11 +265,12 @@ def memoria_muro(resultado: dict, geometria: dict, suelo: dict,
         L += _sin_solucion(diseno)
     elif diseno:
         L += _seccion("8. refuerzo")
-        for pieza in ("pantalla", "punta", "talon"):
-            p = diseno.get(pieza)
-            if not p or not p.get("As_req_cm2_m"):
+        for pieza, p in (("PANTALLA", diseno["pantalla"]), ("PUNTA", diseno["punta"]),
+                         ("TALON", diseno["talon"]),
+                         ("TALÓN, CARA DE ABAJO", diseno["talon"]["inferior"])):
+            if not p.get("As_req_cm2_m"):
                 continue
-            L.append(f"  {pieza.upper()}")
+            L.append(f"  {pieza}")
             L.append(_dato("Mu", p["Mu"], "Tn·m/m", p["combinacion"] + (
                 f", {en}" if (en := p.get("sobrecarga", "")).startswith("sobrecarga")
                 else f", sobrecarga {en}" if en and en != "sin sobrecarga" else "")))
@@ -298,6 +321,8 @@ def memoria_muro(resultado: dict, geometria: dict, suelo: dict,
     faltantes = []
     if not sismo:
         faltantes.append("verificación sísmica (H.6.8)")
+    elif hay_agua:
+        faltantes.append("sismo con el agua detrás del muro: la sección 7 va sin ella")
     if not global_:
         faltantes.append("estabilidad global / falla profunda")
     if not diseno:

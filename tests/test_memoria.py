@@ -6,6 +6,7 @@ cada resultado hasta su fórmula, y tiene que decir lo que NO verificó. Eso
 último es lo que más se prueba acá, porque una memoria que calla sus huecos da
 confianza falsa — es peor que no tenerla.
 """
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -84,6 +85,64 @@ class TestMemoriaMuro(unittest.TestCase):
         des = r["deslizamiento"]
         self.assertRegex(txt, rf"FS deslizamiento .*{des['FS_sin_pasivo']:.3f} .*≥\s+1\.60")
         self.assertRegex(txt, rf"con el empuje pasivo .*{des['FS']:.3f}")
+
+
+class TestMemoriaConAguaYLlave(unittest.TestCase):
+    """Con agua escribía «Ea = ½·Ka·γ·H²» y no nombraba el empuje del agua ni la subpresión: con
+    los números impresos no salía el factor de seguridad."""
+
+    AGUA = dict(altura_agua=3.0, gamma_sat=2.2)
+    LLAVE = dict(d_llave=0.6, phi_cimentacion=30.0, gamma_cimentacion=1.9)
+
+    def _memoria(self, sismo=None, **extra):
+        r = verificar(**GEOM, **SUELO, D_empotramiento=1.0, q=1.0, **extra)
+        d = disenar(r, 0.5, 0.9, 0.6, 4.1, 2.03, 22.27, **MAT, q=1.0)
+        return memoria_muro(r, GEOM, SUELO, diseno=d, sismo=sismo)
+
+    def _n(self, txt, renglon):
+        return float(re.search(rf"^\s*{renglon}\s+(-?[\d.,]+)", txt, re.M)[1].replace(",", ""))
+
+    def test_la_cuenta_se_puede_rehacer(self):
+        txt = self._memoria(**self.AGUA, **self.LLAVE)
+        n = lambda renglon: self._n(txt, renglon)
+        E = n("E total")
+        self.assertAlmostEqual(n(r"Ea \(relleno\)") + n("E del agua") + n(r"Eq \(sobrecarga\)"), E, delta=0.002)
+        self.assertAlmostEqual(n("E del agua"), 0.5 * 3.0 ** 2, places=3)
+        self.assertAlmostEqual(n(r"U \(subpresión\)"), 0.5 * 3.0 * 4.1, places=3)
+        self.assertAlmostEqual(n("M de la subpresión"), n(r"U \(subpresión\)") * 4.1 * 2 / 3, delta=0.002)
+        W, _, M = re.search(r"TOTAL\s+([\d.,]+)(\s+)([\d.,]+)", txt).groups()
+        W, M = float(W), float(M)
+        self.assertAlmostEqual(M / (n("M volcador") + n("M de la subpresión")), n("FS volcamiento"), delta=0.006)
+        self.assertAlmostEqual(n("fuerza que resiste"), 0.65 * (W - n(r"U \(subpresión\)")) + n("ΔEp de la llave"),
+                               delta=0.002)
+        self.assertAlmostEqual(n("fuerza que resiste") / E, n("FS deslizamiento"), delta=0.006)
+        self.assertEqual((n("altura del agua"), n("gamma sat")), (3.0, 2.2))
+        self.assertNotIn("½·Ka·γ·H²", txt)
+        self.assertIn("H.6.5", txt)
+
+    def test_sin_agua_ni_llave_no_las_nombra(self):
+        txt = self._memoria()
+        self.assertIn("½·Ka·γ·H²", txt)
+        for palabra in ("agua", "subpresión", "llave", "fuerza que resiste", "H.6.5"):
+            self.assertNotIn(palabra, txt)
+        self.assertIn("ΔEp de la llave", self._memoria(**self.LLAVE))
+        self.assertNotIn("subpresión", self._memoria(**self.LLAVE))
+
+    def test_el_sismo_sin_el_agua_se_declara(self):
+        sismo = verificar_sismo(**GEOM, **SUELO, kh=0.15, D_empotramiento=1.0)
+        self.assertIn("sismo con el agua detrás", self._memoria(sismo, **self.AGUA))
+        self.assertNotIn("sismo con el agua detrás", self._memoria(sismo))
+
+    def test_el_talon_que_se_dobla_al_reves(self):
+        muro = dict(H=2.817, t_zapata=0.345, L_base=4.177, a_punta=1.618, t_pantalla=0.443)
+        suelo = dict(gamma_relleno=1.463, phi_grados=43.86, sigma_adm=11.68, mu_friccion=0.537)
+        r = verificar(**muro, **suelo, q=0.519)
+        d = disenar(r, 0.443, 1.618, 0.345, 4.177, 1.463, 43.86, **MAT, q=0.519)
+        txt = memoria_muro(r, muro, suelo, diseno=d)
+        abajo = txt[txt.index("TALÓN, CARA DE ABAJO"):]
+        self.assertAlmostEqual(self._n(abajo, "Mu"), d["talon"]["inferior"]["Mu"], places=3)
+        self.assertIn(d["talon"]["inferior"]["refuerzo"]["texto"], abajo[:900])
+        self.assertNotIn("CARA DE ABAJO", self._memoria())
 
 
 class TestMemoriaConSobrecarga(unittest.TestCase):
