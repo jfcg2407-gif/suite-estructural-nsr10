@@ -74,8 +74,25 @@ class TestGanchosVigaConexion(unittest.TestCase):
         self.assertEqual((v["barras_sup"], v["barras_inf"]),
                          ('4Ø1/2" (#4)', '4Ø1/2" (#4)'))
         self.assertEqual(v["barras_transv"],
-                         'Ø3/8" (#3): @7.5 en 2h, resto @20 cm'
+                         'Ø3/8" (#3): @7.5 en 2h, resto @15 cm'
                          ' + 1 gancho(s) suplem. en 2h (3 ramas)')
+
+    def test_en_toda_la_viga_la_mitad_del_lado_menor(self):
+        """C.15.13.4 (C.21.12.3.2 dice lo mismo): la separación no pasa de la mitad del
+        lado menor ni de 30 cm. Fuera de 2h solo se miraba el cortante: a una V30x60 le
+        salían cada 25 cm y van cada 15."""
+        def estribos(**kw):
+            v = zapata_conectada(**{**self.V30, **kw})["viga"]
+            en_2h, resto = re.search(r"@([\d.]+) en 2h, resto @([\d.]+)",
+                                     v["barras_transv"]).groups()
+            return 100 * v["b"], 100 * v["h"], float(en_2h), float(resto)
+        self.assertEqual(estribos(h_viga=0.60)[3], 15)
+        self.assertEqual(estribos(h_viga=0.60, b_viga=0.25)[3], 12.5)
+        for P1, L, b, h in itertools.product((10, 35, 70), (3.5, 6.5), (0.25, 0.35, 0.50, 0.70),
+                                             (0.40, 0.60, 0.90)):
+            b, h, en_2h, resto = estribos(PD1=0.7 * P1, PL1=0.3 * P1, L=L, b_viga=b, h_viga=h)
+            self.assertLessEqual(resto, min(b / 2, h / 2, 30), msg=(P1, L, b, h))
+            self.assertLessEqual(en_2h, resto, msg=(P1, L, b, h))
 
     def test_las_barras_entran_en_una_capa(self):
         """C.7.6.1. Con el doble de carga y 40 cm de ancho salían 9 #4: piden 31.4 cm

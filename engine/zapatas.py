@@ -86,8 +86,9 @@ def _db_min(*textos) -> float:
 
 def _estribos_cortante(Vu: float, b_cm: float, d_cm: float, fc: float, fy: float,
                        db_long_cm: float, n_cara: int) -> dict:
-    """Diseña los estribos por CORTANTE de una viga (NSR-10 C.11 + confinamiento C.21.5.3.2),
-    en unidades de obra (Vu en Tn, fc/fy en kg/cm², dims en cm). Estribo Ø3/8\" (#3) de 2
+    """Diseña los estribos de la viga de conexión: cortante (NSR-10 C.11), confinamiento en 2h
+    (C.21.5.3.2) y, en toda la viga, la separación de las vigas de amarre (C.15.13.4). En
+    unidades de obra (Vu en Tn, fc/fy en kg/cm², dims en cm). Estribo Ø3/8\" (#3) de 2
     ramas y, en 2h, los ganchos suplementarios que apoyan las barras (C.21.5.3.3), que no
     se cuentan para el cortante. `n_cara` = barras de la cara que más tiene.
     Devuelve {texto, s_conf, s_resto, Vs, Vc, seccion_ok}; el texto trae las DOS
@@ -101,13 +102,15 @@ def _estribos_cortante(Vu: float, b_cm: float, d_cm: float, fc: float, fy: float
     s_max = min(d_cm / 2.0, 60.0)                         # C.11.4.5.1
     if Vs > flexion.K_VC_PUN * raiz * b_cm * d_cm / 1000.0:   # C.11.4.5.3
         s_max = min(d_cm / 4.0, 30.0)
+    # C.15.13.4 (y C.21.12.3.2): la mitad del lado menor o 30 cm. h/2 no manda: d/2 es menor
+    s_max = min(s_max, b_cm / 2.0, 30.0)
     s_avmin = Av * fyt / max(0.2 * raiz * b_cm, 3.5 * b_cm)   # área mínima C.11.4.6.3
     if Vs > 1e-6:                                         # gobierna la resistencia
         s_resto = min(Av * fyt * d_cm / (Vs * 1000.0), s_max, s_avmin)
     elif Vu > 0.5 * phiVc:                                # estribos mínimos
         s_resto = min(s_max, s_avmin)
     else:                                                 # Vu ≤ ½φVc → solo montaje
-        s_resto = min(s_max, 30.0)
+        s_resto = s_max
     s_conf = min(d_cm / 4.0, 6.0 * db_long_cm, 15.0, s_resto)   # en 2h: C.21.5.3.2 (Decreto 092)
     _r = lambda s: max(5.0, math.floor(s / 2.5) * 2.5)   # múltiplo práctico de 2.5 cm, mín 5
     s_resto, s_conf = _r(s_resto), _r(s_conf)
