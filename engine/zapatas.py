@@ -147,10 +147,11 @@ def _estribos_cortante(Vu: float, b_cm: float, d_cm: float, fc: float, fy: float
 
 
 def _capa(Mu: float, ancho: float, h: float, fc: float, fy: float,
-          debajo: float | None = 0.0) -> dict:
+          debajo: float | None = 0.0, veces: float = 1.0) -> dict:
     """Una capa de la PARRILLA de una zapata: las barras que toman Mu [Tn·m], repartidas en
     `ancho` [m], que es el lado que cruzan y no el que recorren. `debajo` es el diámetro [cm]
-    de la capa en que se apoya: 0 si va contra el suelo, None si es de la misma barra.
+    de la capa en que se apoya: 0 si va contra el suelo, None si es de la misma barra. `veces`
+    multiplica el acero que hace falta (C.15.4.4.2).
 
     Cada diámetro se prueba con su propio d y queda el que menos acero gasta. Entre barras hay
     a lo sumo 45 cm (C.7.6.5 y C.10.5.4: s ≤ mín(3h; 450 mm)) y al menos 10, que no es de la
@@ -162,7 +163,8 @@ def _capa(Mu: float, ancho: float, h: float, fc: float, fy: float,
     for nombre, area in BARRAS:
         db = DB_CM[nombre]
         d = _d_util(h, db) - (db if debajo is None else debajo)
-        As = max(_as_flexion(Mu, ancho * 100, d, fc, fy), RHO_TEMP * ancho * 100 * h * 100)
+        As = veces * max(_as_flexion(Mu, ancho * 100, d, fc, fy),
+                         RHO_TEMP * ancho * 100 * h * 100)
         n = max(n_min, math.ceil(As / area)) if As < math.inf else 0
         cuantia = flexion.chequeo_cuantia(n * area, ancho * 100, d, fc, fy)
         capas.append({
@@ -174,16 +176,16 @@ def _capa(Mu: float, ancho: float, h: float, fc: float, fy: float,
 
 
 def _parrilla(x: tuple, y: tuple, h: float, fc: float, fy: float) -> tuple[dict, dict]:
-    """Las dos capas de la parrilla, (x, y). Cada una se pide con (Mu, ancho, voladizo): contra
-    el suelo va la del voladizo mayor. Si piden lo mismo llevan la misma barra, la que hace
-    falta arriba."""
+    """Las dos capas de la parrilla, (x, y). Cada una se pide con (Mu, ancho, voladizo[, veces]):
+    contra el suelo va la del voladizo mayor. Si piden lo mismo llevan la misma barra, la que
+    hace falta arriba."""
     if x == y:
-        arriba = _capa(*x[:2], h, fc, fy, None)
+        arriba = _capa(*x[:2], h, fc, fy, None, *x[3:])
         return {**arriba, "d": arriba["d"] + arriba["db"]}, arriba
     if x[2] < y[2]:
         return _parrilla(y, x, h, fc, fy)[::-1]
-    abajo = _capa(*x[:2], h, fc, fy)
-    return abajo, _capa(*y[:2], h, fc, fy, abajo["db"])
+    abajo = _capa(*x[:2], h, fc, fy, 0.0, *x[3:])
+    return abajo, _capa(*y[:2], h, fc, fy, abajo["db"], *y[3:])
 
 
 def _peralte(h_min: float, h_max: float, con) -> tuple[float, dict]:
@@ -424,8 +426,13 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
     q_media = Pu / Az_prov if contacto == 1 else 0.0
     f_u = Pu / P if P > 0 else 0.0
 
+    # En la dirección corta, 2/(β + 1) del acero va en una franja del ancho del lado corto
+    # (C.15.4.4.2). Como se reparte parejo, en todo el largo queda β veces eso
+    beta = max(Bx, By) / min(Bx, By)
+    veces_x, veces_y = (2 * beta / (beta + 1) if corta else 1.0 for corta in (Bx < By, By < Bx))
+
     def _con(h_v: float) -> dict:
-        x, y = _parrilla((Mu_x, By, lv_x), (Mu_y, Bx, lv_y), h_v, fc, fy)
+        x, y = _parrilla((Mu_x, By, lv_x, veces_x), (Mu_y, Bx, lv_y, veces_y), h_v, fc, fy)
         d = (x["d"] + y["d"]) / 200                  # m: el punzonamiento corta las dos capas
         Vup = _vp_con_momento(Pu - q_media * (t1 + d) * (t2 + d), Mx * f_u, My * f_u, t1, t2,
                               d * 100)
@@ -463,6 +470,12 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
     else:
         mem.append(f"Volado lv = {lv_x:.2f} m → As = {As_x:.1f} → "
                    f"{prop_x['texto']} (ambos sentidos)")
+    if rect:
+        parejo = As_x if Bx < By else As_y
+        pide = parejo * (beta + 1) / (2 * beta)
+        mem.append(f"Franja central (C.15.4.4.2): en la dirección {'X' if Bx < By else 'Y'}, "
+                   f"{parejo / beta:.1f} de {pide:.1f} cm² en los {min(Bx, By):.2f} m centrados "
+                   f"en la columna y el resto a los lados; repartido parejo son {parejo:.1f} cm²")
 
     return {"tipo": "aislada", "B": Bx, "Bx": Bx, "By": By, "h": h,
             "sigma_n": round(sn, 2), "Az_req": round(Az, 3), "Wnu": round(wnu, 2),

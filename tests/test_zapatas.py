@@ -1008,6 +1008,8 @@ class TestCadaCapaConSuPeralte(unittest.TestCase):
                 Mu = a["Wnu"] * ancho * voladizo ** 2 / 2
                 pide = max(flexion.as_flexion(Mu, ancho * 100, d * 100, 210.0, 4200.0),
                            0.0018 * ancho * a["h"] * 1e4)
+                if eje == corto:                                   # C.15.4.4.2
+                    pide *= 2 * a["B" + largo] / (a["Bx"] + a["By"])
                 self.assertAlmostEqual(a["As_" + eje], pide, delta=0.02 + pide * 3e-4)
 
     def test_la_memoria_dice_cual_va_contra_el_suelo(self):
@@ -1059,6 +1061,67 @@ class TestCadaCapaConSuPeralte(unittest.TestCase):
         """400 Tn·m en 1.00×0.30: ningún acero los toma."""
         c = zapatas._capa(400.0, 1.00, 0.30, 210.0, 4200.0)
         self.assertEqual((c["texto"], c["permitida"]), ("sección insuficiente", False))
+
+
+class TestFranjaCentral(unittest.TestCase):
+    """C.15.4.4.2: de las barras que van en la dirección corta, 2/(β + 1) del acero va en una
+    franja del ancho del lado corto, centrada en la columna. Repartidas parejo no llegaban."""
+
+    SUELO = dict(hf=1.0, gamma_m=1.8)
+
+    def _pide(self, a, corto, t1, t2):
+        """(As que pide la dirección corta, el que queda en la franja) [cm²], con el d de sus
+        barras."""
+        lado, otro = a["B" + corto], a["B" + "yx"["xy".index(corto)]]
+        lv = {"x": (a["Bx"] - t1) / 2, "y": (a["By"] - t2) / 2}
+        largo = "yx"["xy".index(corto)]
+        abajo, arriba = (corto, largo) if lv[corto] >= lv[largo] else (largo, corto)
+        d = peraltes(a["h"], a["barras_" + abajo], a["barras_" + arriba])[abajo != corto]
+        As = max(flexion.as_flexion(a["Wnu"] * otro * lv[corto] ** 2 / 2, otro * 100, d * 100,
+                                    210.0, 4200.0), 0.0018 * otro * a["h"] * 1e4)
+        n, num = map(int, re.match(r"(\d+)Ø.*#(\d+)", a["barras_" + corto]).groups())
+        return As, n * TestSeparacionDeLaParrilla.AREA[num] * lado / otro
+
+    def test_la_direccion_corta_lleva_mas(self):
+        """En la última, con una columna de 0.25×1.00, la corta es la que más vuela: va abajo."""
+        for k, corto, t1, t2 in ((dict(Mx=25.0), "x", 0.4, 0.4), (dict(My=25.0), "y", 0.4, 0.4),
+                                 (dict(Mx=9.0, My=3.0), "x", 0.4, 0.4),
+                                 (dict(Mx=2.0, My=12.0), "y", 0.4, 0.4),
+                                 (dict(Mx=6.0), "x", 0.25, 1.0)):
+            with self.subTest(t1=t1, **k):
+                a = zapata_aislada(35.0, 15.0, sigma_t=1.0, t1=t1, t2=t2, **k, **self.SUELO)
+                largo = "yx"["xy".index(corto)]
+                beta = a["B" + largo] / a["B" + corto]
+                self.assertGreater(beta, 1.1)
+                self.assertTrue(a["cumple_todo"])
+                self.assertIn(f"contra el suelo las de {'X' if t1 < t2 else largo.upper()}",
+                              " ".join(a["memoria"]))
+                As, franja = self._pide(a, corto, t1, t2)
+                self.assertGreaterEqual(franja, 2 / (beta + 1) * As)
+                self.assertAlmostEqual(a["As_" + corto], 2 * beta / (beta + 1) * As, delta=0.03)
+
+    def test_la_larga_y_las_cuadradas_no_cambian(self):
+        a = zapata_aislada(35.0, 15.0, sigma_t=1.0, t1=0.4, t2=0.4, Mx=25.0, **self.SUELO)
+        d = peraltes(a["h"], a["barras_y"], a["barras_x"])[0] * 100
+        Mu = a["Wnu"] * a["Bx"] * ((a["By"] - 0.4) / 2) ** 2 / 2
+        self.assertAlmostEqual(a["As_y"], flexion.as_flexion(Mu, a["Bx"] * 100, d, 210.0, 4200.0),
+                               delta=0.02)
+        self.assertIn("C.15.4.4.2", " ".join(a["memoria"]))
+        a = zapata_aislada(35.0, 15.0, sigma_t=1.0, t1=0.3, t2=0.5, **self.SUELO)
+        self.assertEqual(a["Bx"], a["By"])
+        for corto in "xy":
+            self.assertAlmostEqual(a["As_" + corto], self._pide(a, corto, 0.3, 0.5)[0],
+                                   delta=0.02)
+        self.assertNotIn("C.15.4.4.2", " ".join(a["memoria"]))
+
+    def test_la_memoria_da_las_dos_formas(self):
+        """Repartido parejo, o concentrado en la franja y el resto a los lados."""
+        a = zapata_aislada(35.0, 15.0, sigma_t=1.0, t1=0.4, t2=0.4, Mx=25.0, **self.SUELO)
+        beta, As = a["By"] / a["Bx"], self._pide(a, "x", 0.4, 0.4)[0]
+        texto = [m for m in a["memoria"] if "C.15.4.4.2" in m][0]
+        self.assertIn("en la dirección X", texto)
+        self.assertIn(f"{2 / (beta + 1) * As:.1f} de {As:.1f} cm² en los {a['Bx']:.2f} m", texto)
+        self.assertIn(f"parejo son {a['As_x']:.1f} cm²", texto)
 
 
 class TestPunzonamientoConMomento(unittest.TestCase):
