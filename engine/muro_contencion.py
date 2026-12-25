@@ -201,7 +201,10 @@ def presiones_base(W: float, M_neto: float, L_base: float) -> dict:
 
         e = L/2 − x                        excentricidad respecto del centro
         e ≤ L/6  →  σ = W/L · (1 ± 6e/L)   toda la base comprimida
-        e > L/6  →  σmáx = 2W/(3·x)        se despega: distribución triangular
+        e > L/6  →  σmáx = 2W/(3·a)        se despega: distribución triangular
+
+    `a` es la distancia de la resultante al borde que tiene más cerca: la punta si e es
+    positiva, el talón si es negativa.
 
     Que se despegue no es automáticamente un error, pero es una bandera: la
     práctica corriente pide la resultante dentro del tercio central.
@@ -216,7 +219,8 @@ def presiones_base(W: float, M_neto: float, L_base: float) -> dict:
         sigma_max = W / L_base * (1.0 + 6.0 * abs(e) / L_base)
         sigma_min = W / L_base * (1.0 - 6.0 * abs(e) / L_base)
     else:
-        sigma_max = 2.0 * W / (3.0 * x) if x > 0 else float("inf")
+        borde = min(x, L_base - x)
+        sigma_max = 2.0 * W / (3.0 * borde) if borde > 0 else float("inf")
         sigma_min = 0.0
 
     return {"x_resultante": x, "excentricidad": e,
@@ -328,7 +332,8 @@ def barras_por_metro(As_cm2_m: float, s_max_cm: float = 30.0,
     entre s_min y s_max, redondeando el paso hacia abajo a múltiplos de 2.5 cm
     (que es como se replantea en obra).
 
-    Con As infinito (`flexion.as_flexion`: el momento no cabe) no propone ninguna.
+    Con As infinito (`flexion.as_flexion`: el momento no cabe) no propone ninguna, y si
+    la barra mayor al paso mínimo no alcanza, tampoco: `barra` queda vacía.
     """
     if As_cm2_m <= 0 or math.isinf(As_cm2_m):
         return {"texto": "—" if As_cm2_m <= 0 else "sección insuficiente",
@@ -337,25 +342,23 @@ def barras_por_metro(As_cm2_m: float, s_max_cm: float = 30.0,
     mejor = None
     for nombre, area in BARRAS:
         s = 100.0 * area / As_cm2_m               # separación teórica
-        s = math.floor(s / 2.5) * 2.5             # a paso de obra
+        s = math.floor(s / 2.5 + 1e-9) * 2.5      # a paso de obra
         if s < s_min_cm:
             continue                              # barra muy chica, se apiña
         s = min(s, s_max_cm)
         As_prov = 100.0 * area / s
         exceso = As_prov - As_cm2_m
-        if exceso < 0:
-            continue
         if mejor is None or exceso < mejor[0]:
             mejor = (exceso, nombre, s, As_prov)
 
     if mejor is None:                             # ni la mayor alcanza al paso mínimo
-        nombre, area = BARRAS[-1]
-        s = max(s_min_cm, math.floor(100.0 * area / As_cm2_m / 2.5) * 2.5)
-        mejor = (0.0, nombre, s, 100.0 * area / s)
+        return {"texto": "no cabe en una capa", "barra": "", "s_cm": 0.0,
+                "As_prov_cm2_m": 0.0}
 
     _, nombre, s, As_prov = mejor
     num = NUM_BARRA.get(nombre)
-    return {"texto": f"{nombre}" + (f" (#{num})" if num else "") + f" @ {s/100:.2f} m",
+    paso = f"{s/100:.3f}".removesuffix("0")       # 0.30, pero 0.225
+    return {"texto": f"{nombre}" + (f" (#{num})" if num else "") + f" @ {paso} m",
             "barra": nombre, "s_cm": round(s, 1),
             "As_prov_cm2_m": round(As_prov, 2)}
 

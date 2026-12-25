@@ -136,6 +136,15 @@ class TestPresiones(unittest.TestCase):
         self.assertEqual(r["sigma_min"], 0.0)
         self.assertAlmostEqual(r["sigma_max"], 2 * 100.0 / (3 * 0.5), places=9)
 
+    def test_hacia_el_talon_es_el_espejo(self):
+        """Con la resultante a 0.5 m del talón la presión es la misma que a 0.5 m de la
+        punta. Se dividía por la distancia a la punta: 19 en vez de 133 Tn/m²."""
+        r = presiones_base(W=100.0, M_neto=350.0, L_base=4.0)
+        self.assertAlmostEqual(r["sigma_max"], 400.0 / 3.0, places=9)
+        self.assertAlmostEqual(r["excentricidad"], -1.5, places=9)
+        for M_neto in (-10.0, 0.0, 400.0, 410.0):               # se sale por un lado o por el otro
+            self.assertEqual(presiones_base(100.0, M_neto, 4.0)["sigma_max"], math.inf)
+
 
 class TestVerificacionCompleta(unittest.TestCase):
     """Geometría de MUROS EN VOLADIZO.xlsx. La hoja no detalla el desglose de
@@ -341,6 +350,20 @@ class TestBarrasPorMetro(unittest.TestCase):
     def test_respeta_separacion_maxima(self):
         # Un As chico no debe dar barras a 80 cm: hay tope de 30 cm
         self.assertLessEqual(barras_por_metro(1.0)["s_cm"], 30.0)
+
+    def test_la_separacion_se_escribe_entera(self):
+        """Salía «0.23 m» para 22.5 cm y «0.12 m» para 12.5: el paso del plano no era el
+        de la cuenta, y con 0.23 el acero no alcanza."""
+        for As, texto in ((12.0, 'Ø3/4" (#6) @ 0.225 m'), (30.0, 'Ø7/8" (#7) @ 0.125 m'),
+                          (67.0, 'Ø1" (#8) @ 0.075 m'), (16.5, 'Ø1" (#8) @ 0.30 m')):
+            self.assertEqual(barras_por_metro(As)["texto"], texto)
+
+    def test_si_ninguna_barra_alcanza_lo_dice(self):
+        """Con 80 cm²/m proponía Ø1" cada 7.5 cm, que son 68, sin avisar."""
+        r = barras_por_metro(80.0)
+        self.assertEqual(r["texto"], "no cabe en una capa")
+        self.assertEqual((r["barra"], r["s_cm"], r["As_prov_cm2_m"]), ("", 0.0, 0.0))
+        self.assertEqual(barras_por_metro(68.0)["As_prov_cm2_m"], 68.0)
 
     def test_as_cero(self):
         self.assertEqual(barras_por_metro(math.inf)["texto"], "sección insuficiente")
