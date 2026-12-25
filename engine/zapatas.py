@@ -190,6 +190,17 @@ def presion_biaxial(P: float, Mx: float, My: float, Bx: float, By: float) -> dic
             "sin_despegue": (ex / Bx + ey / By) <= 1.0 / 6.0 + 1e-9}
 
 
+def _presion_ok(P: float, Mx: float, My: float, Bx: float, By: float, sn_chk: float,
+                permite_despegue: bool, contacto_min: float) -> tuple[bool, dict]:
+    """¿Pasa la presión de una zapata Bx×By? σmax ≤ σn y toda la zapata comprimida; con
+    `permite_despegue` (sismo) alcanza con el contacto mínimo. Devuelve también el estado."""
+    if permite_despegue:
+        p = presion_biaxial_efectiva(P, Mx, My, Bx, By)
+        return p["smax"] <= sn_chk and p["contacto"] >= contacto_min, p
+    p = presion_biaxial(P, Mx, My, Bx, By)
+    return p["smax"] <= sn_chk and p["sin_despegue"], p
+
+
 def _solve3(M, r):
     """Resuelve un sistema 3×3 M·x = r por Cramer. None si es singular."""
     a, b, c = M[0]; d, e, f = M[1]; g, h, i = M[2]
@@ -312,11 +323,7 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
     pb = presion_biaxial(P, Mx, My, Bx, By)
 
     def _acepta(bx, by):                         # ¿cumple la zapata bx×by?
-        if permite_despegue:                     # sismo: admite despegue parcial (contacto≥mín)
-            pe = presion_biaxial_efectiva(P, Mx, My, bx, by)
-            return (pe["smax"] <= sn_chk and pe["contacto"] >= contacto_min), pe
-        p = presion_biaxial(P, Mx, My, bx, by)   # gravedad: σmax≤σn y SIN despegue (kern)
-        return (p["smax"] <= sn_chk and p["sin_despegue"]), p
+        return _presion_ok(P, Mx, My, bx, by, sn_chk, permite_despegue, contacto_min)
 
     if Mx or My:                                # crecer RECTANGULAR por presión biaxial:
         guard = 0                               # alarga la dirección con peor excentricidad
@@ -442,6 +449,134 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
 _NO_CABE = " ⚠ no cabe en una capa (C.7.6.1): agrandar sección o usar 2 capas"
 
 
+def _seccion_viga(P1: float, L: float) -> tuple[float, float]:
+    """(b, h) [m] de arranque de la viga de conexión: P1/(31·L) × L/7, los de la hoja."""
+    return _ceil5(P1 / (31 * L), 0.30), _ceil5(L / 7, 0.40)
+
+
+def _viga_conexion(Pu: float, RNU: float, S1: float, wvu: float, t1: float, b_v: float,
+                   h_v: float, fc: float, fy: float, lado: str = "S1") -> tuple[dict, list[str]]:
+    """Viga de conexión con últimas: `Pu` baja en el eje de la columna del lindero, a t1/2 del
+    borde, y la reacción RNU sube repartida en S1. Devuelve la viga y sus renglones; `lado` es
+    el nombre de S1 en la memoria."""
+    WNU = RNU / S1                                    # Tn/m bajo la zapata ext
+    Xo = Pu / (WNU - wvu)                             # V=0 (desde el lindero)
+    Mu_v = (WNU - wvu) * Xo ** 2 / 2 - Pu * (Xo - t1 / 2)   # < 0: tracción ARRIBA
+    d_v = _d_util(h_v, 2.54)
+    As_sup = _as_flexion(Mu_v, b_v * 100, d_v, fc, fy)
+    As_min_v = (14 / fy) * b_v * 100 * d_v            # C.10.5 (14/fy)
+    As_inf = max(As_min_v, As_sup / 2)                # C.21.5.2.2 (la hoja: un tercio)
+    prop_sup, prop_inf = barras_viga(max(As_sup, As_min_v), As_inf, b_v * 100, n_max=24)
+    cabe_v = prop_sup["cabe"] and prop_inf["cabe"]
+    flexion_v = math.isfinite(As_sup) and cumple_cuantia_viga(
+        prop_sup, prop_inf, b_v * 100, h_v * 100, d_v, fc, fy)
+    memo = [f"RNU = {RNU:.2f} Tn → WNU = {WNU:.1f} Tn/m · Xo = {Xo:.2f} m "
+            f"{'≤' if Xo <= S1 else '> ⚠'} {lado}",
+            f"Mu viga = {Mu_v:.1f} Tn·m (negativo → refuerzo principal "
+            f"ARRIBA): As sup = {As_sup:.1f} cm² → {prop_sup['texto']} · "
+            f"inf {prop_inf['texto']}"
+            f"{'' if cabe_v else _NO_CABE}"]
+    if not flexion_v:
+        memo.append(f"{_NO_FLEXION} esa viga: agrandar la sección.")
+
+    # cortante en la cara interior de la zapata exterior → DISEÑO de estribos
+    V2u = (WNU - wvu) * S1 - Pu
+    Vc_v = _vc_uni(b_v * 100, d_v, fc)
+    est_v = _estribos_cortante(abs(V2u), b_v * 100, d_v, fc, fy,
+                               _db_min(prop_sup["texto"], prop_inf["texto"]),
+                               max(prop_sup["n"], prop_inf["n"]))
+    memo.append(f"Vu viga = {abs(V2u):.1f} Tn vs φVc = {PHI_CORTE*Vc_v:.1f} Tn · "
+                f"Vs = {est_v['Vs']:.1f} Tn → estribos {est_v['texto']}"
+                f"{'' if est_v['seccion_ok'] else ' ⚠ Vs alto: agrandar sección'}")
+    return {"b": b_v, "h": h_v, "Mu": round(Mu_v, 2), "Xo": round(Xo, 3),
+            "As_sup": As_sup, "barras_sup": prop_sup["texto"],
+            "As_inf": round(As_inf, 2), "barras_inf": prop_inf["texto"],
+            "cabe": cabe_v, "cumple_flexion": flexion_v,
+            "cumple_cortante": est_v["seccion_ok"],
+            "Vu": round(abs(V2u), 2), "phiVc": round(PHI_CORTE * Vc_v, 2),
+            "corte_ok": abs(V2u) <= PHI_CORTE * Vc_v, "barras_transv": est_v["texto"],
+            "Vs": est_v["Vs"]}, memo
+
+
+def _zapata_interior(nombre: str, formula: str, P2ef: float, P2uef: float, M2x: float,
+                     M2y: float, t2: float, sn: float, sn_chk: float, permite_despegue: bool,
+                     contacto_min: float, fc: float, fy: float) -> tuple[dict, list[str]]:
+    """Zapata cuadrada de la columna que sujeta la viga: le queda P2ef, lo que pesa menos lo
+    que la viga la levanta. Devuelve la zapata y sus renglones de la memoria."""
+    Az2 = P2ef / sn
+    # P2ef ≤ 0: la viga levanta la columna. El área sale negativa y B2 queda en el mínimo
+    # para poder terminar la cuenta, pero no cumple.
+    levanta = min(P2ef, P2uef) <= 0
+    B2 = _ceil5(math.sqrt(max(Az2, 0.0)), 1.00)
+    pb2 = presion_biaxial(P2ef, M2x, M2y, B2, B2)
+
+    def _ok2(b2v):                          # ¿cumple la zapata interior?
+        return _presion_ok(P2ef, M2x, M2y, b2v, b2v, sn_chk, permite_despegue, contacto_min)[0]
+
+    if M2x or M2y:                          # agranda B2 si el momento de columna despega
+        _g2 = 0
+        while not _ok2(B2) and B2 < LADO_MAX and _g2 < 200:
+            B2 = round(B2 + 0.05, 2)
+            pb2 = presion_biaxial(P2ef, M2x, M2y, B2, B2)
+            _g2 += 1
+    pe2 = (presion_biaxial_efectiva(P2ef, M2x, M2y, B2, B2)
+           if (permite_despegue and (M2x or M2y) and P2ef > 0) else None)
+    smax2 = pe2["smax"] if pe2 else pb2["smax"]
+    sin_despegue = pb2["sin_despegue"] and not levanta
+    contacto2 = 0.0 if levanta else pe2["contacto"] if pe2 else float(sin_despegue)
+    wnu2 = P2uef / (B2 * B2)
+    if (M2x or M2y) and P2ef > 0:
+        wnu2 *= smax2 / (P2ef / (B2 * B2))   # el momento amplifica la presión
+    lv2 = (B2 - t2) / 2
+    def _corte2(h_v: float) -> dict:
+        d_ = _d_util(h_v)
+        bo_ = 4 * (t2 + d_ / 100) * 100
+        return {"d": d_,
+                "Vup": P2uef - wnu2 * (t2 + d_ / 100) ** 2,
+                "phiVcp": PHI_CORTE * flexion.vc_punzonamiento(
+                    bo_, d_, fc, t2 * 100, t2 * 100),
+                "Vu1": wnu2 * B2 * max(lv2 - d_ / 100, 0),
+                "phiVc1": PHI_CORTE * _vc_uni(B2 * 100, d_, fc)}
+
+    def _pasa2(c: dict) -> bool:
+        return c["Vup"] <= c["phiVcp"] and c["Vu1"] <= c["phiVc1"]
+
+    Mu2 = wnu2 * B2 * lv2 ** 2 / 2
+    h2 = H_MIN_CONECTADA
+    while h2 < H_MAX_CONECTADA and not _pasa2(_corte2(h2)):
+        h2 = round(h2 + 0.05, 2)
+    chk2 = _corte2(h2)                   # reevaluado en la h que se devuelve
+    cumple_h2 = _pasa2(chk2)
+    flexion_2 = _cabe_flexion(Mu2, B2, h2, fc, fy)
+    As2 = max(_as_flexion(Mu2, B2 * 100, chk2["d"], fc, fy),
+              RHO_TEMP * B2 * 100 * h2 * 100)
+    prop2 = _barras_texto(As2, n_min=4, ancho=B2)     # zapata interior cuadrada B2×B2
+    memo = [f"{nombre}: P2ef = {formula} = {P2ef:.1f} Tn (servicio) / "
+            f"{P2uef:.1f} Tn (última) → Az = {Az2:.3f} m² → "
+            f"B×B = {B2:.2f}×{B2:.2f} · h = {h2*100:.0f} cm "
+            f"(punz.: Vu {chk2['Vup']:.1f} "
+            f"{'≤' if chk2['Vup'] <= chk2['phiVcp'] else '>'} "
+            f"φVc {chk2['phiVcp']:.1f} Tn) · "
+            f"As = {As2:.1f} → {prop2['texto']} (ambos sentidos)"]
+    presion_2 = _ok2(B2) and not levanta
+    if levanta:
+        memo.append(f"⚠ {nombre} NO CUMPLE: la viga levanta esa columna, que no pesa lo que "
+                    f"hace falta para sujetarla. Revisar tipología (combinada, losa o pilotes).")
+    elif not presion_2:
+        memo.append(f"⚠ {nombre} {_NO_PRESION}")
+    if not cumple_h2:
+        memo.append(f"⚠ {nombre} NO CUMPLE cortante con h = {H_MAX_CONECTADA*100:.0f} cm "
+                    f"(tope del dimensionador) — revisar tipología.")
+    if not flexion_2:
+        memo.append(f"{nombre}: {_NO_FLEXION} h = {h2*100:.0f} cm.")
+    return {"B": B2, "h": h2, "P2ef": round(P2ef, 2),
+            "P2uef": round(P2uef, 2), "Az_req": round(Az2, 3),
+            "Mu": round(Mu2, 2), "As": As2, "barras": prop2["texto"],
+            "sin_despegue": sin_despegue, "cumple_presion": presion_2,
+            "cumple_cortante": cumple_h2, "cumple_flexion": flexion_2,
+            "contacto": round(contacto2, 3)}, memo
+
+
 def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
                      L: float, t1: float, t2: float,
                      sigma_t: float, hf: float, gamma_m: float,
@@ -480,8 +615,8 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
                f"P2 = {P2:.1f} / P2u = {P2u:.1f} Tn · combo {cd}D+{cl}L")
 
     # ── 1. Viga de conexión (predimensionado empírico de la hoja) ────────────
-    h_v = h_viga or _ceil5(L / 7, 0.40)
-    b_v = b_viga or _ceil5(P1 / (31 * L), 0.30)
+    b_v, h_v = _seccion_viga(P1, L)
+    b_v, h_v = b_viga or b_v, h_viga or h_v
     wv = b_v * h_v * GAMMA_CONCRETO              # Tn/m
     wvu = cd * wv
     mem.append(f"Viga de conexión: h = L/7 = {L:g}/7 → {h_v:.2f} m · "
@@ -504,11 +639,7 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     pb1 = presion_biaxial(RN, _m1x, _m1y, S1, T1)
 
     def _ok1(rn, t1v, s1v):                      # ¿cumple la zapata exterior?
-        if permite_despegue:                     # sismo: despegue parcial admitido
-            pe = presion_biaxial_efectiva(rn, _m1x, _m1y, s1v, t1v)
-            return pe["smax"] <= sn_chk and pe["contacto"] >= contacto_min
-        p = presion_biaxial(rn, _m1x, _m1y, s1v, t1v)
-        return p["smax"] <= sn_chk and p["sin_despegue"]
+        return _presion_ok(rn, _m1x, _m1y, s1v, t1v, sn_chk, permite_despegue, contacto_min)[0]
 
     if M1x or M1y:        # el momento de columna puede despegar: agranda la dimensión
         _g = 0           # que GOBIERNA (S1 alivia _m1y; T1 alivia _m1x).
@@ -542,36 +673,8 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
 
     # ── 3. Viga: diseño con últimas ──────────────────────────────────────────
     RNU = (P1u * L + wvu * Lv ** 2 / 2) / brazo
-    WNU = RNU / S1                                    # Tn/m bajo la zapata ext
-    Xo = P1u / (WNU - wvu)                            # V=0 (desde el lindero)
-    Mu_v = (WNU - wvu) * Xo ** 2 / 2 - P1u * (Xo - t1 / 2)   # < 0: tracción ARRIBA
-    d_v = _d_util(h_v, 2.54)
-    As_sup = _as_flexion(Mu_v, b_v * 100, d_v, fc, fy)
-    As_min_v = (14 / fy) * b_v * 100 * d_v            # C.10.5 (14/fy)
-    As_inf = max(As_min_v, As_sup / 2)                # C.21.5.2.2 (la hoja: un tercio)
-    prop_sup, prop_inf = barras_viga(max(As_sup, As_min_v), As_inf, b_v * 100, n_max=24)
-    cabe_v = prop_sup["cabe"] and prop_inf["cabe"]
-    flexion_v = math.isfinite(As_sup) and cumple_cuantia_viga(
-        prop_sup, prop_inf, b_v * 100, h_v * 100, d_v, fc, fy)
-    mem.append(f"RNU = {RNU:.2f} Tn → WNU = {WNU:.1f} Tn/m · Xo = {Xo:.2f} m "
-               f"{'≤' if Xo <= S1 else '> ⚠'} S1")
-    mem.append(f"Mu viga = {Mu_v:.1f} Tn·m (negativo → refuerzo principal "
-               f"ARRIBA): As sup = {As_sup:.1f} cm² → {prop_sup['texto']} · "
-               f"inf {prop_inf['texto']}"
-               f"{'' if cabe_v else _NO_CABE}")
-    if not flexion_v:
-        mem.append(f"{_NO_FLEXION} esa viga: agrandar la sección.")
-
-    # cortante de la viga (en la cara interior de la zapata exterior) → DISEÑO de estribos
-    V2u = (WNU - wvu) * S1 - P1u
-    Vc_v = _vc_uni(b_v * 100, d_v, fc)
-    ok_corte = abs(V2u) <= PHI_CORTE * Vc_v
-    est_v = _estribos_cortante(abs(V2u), b_v * 100, d_v, fc, fy,
-                               _db_min(prop_sup["texto"], prop_inf["texto"]),
-                               max(prop_sup["n"], prop_inf["n"]))
-    mem.append(f"Vu viga = {abs(V2u):.1f} Tn vs φVc = {PHI_CORTE*Vc_v:.1f} Tn · "
-               f"Vs = {est_v['Vs']:.1f} Tn → estribos {est_v['texto']}"
-               f"{'' if est_v['seccion_ok'] else ' ⚠ Vs alto: agrandar sección'}")
+    viga, memo = _viga_conexion(P1u, RNU, S1, wvu, t1, b_v, h_v, fc, fy)
+    mem += memo
 
     # ── 4. Zapata exterior: peralte y refuerzo (volado en dirección T1) ─────
     w_T1 = RNU / T1                                   # Tn/m en la franja T1
@@ -607,87 +710,18 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     # ── 5. Zapata interior: P2 efectivo (la viga le descarga RN−P1) ─────────
     P2ef = P1 + P2 + wv * Lv - RN
     P2uef = P1u + P2u + wvu * Lv - RNU
-    Az2 = P2ef / sn
-    # Si la viga de conexión alivia tanto el nudo interior que P2ef ≤ 0 (medianera
-    # muy pesada vs interior liviano), el área sale negativa: clamp a 0 → B2 cae al
-    # mínimo (1.00 m). Evita el math domain error; no afecta casos con P2ef>0.
-    B2 = _ceil5(math.sqrt(max(Az2, 0.0)), 1.00)
-    pb2 = presion_biaxial(P2ef, M2x, M2y, B2, B2)
-
-    def _ok2(b2v):                          # ¿cumple la zapata interior?
-        if permite_despegue:
-            pe = presion_biaxial_efectiva(P2ef, M2x, M2y, b2v, b2v)
-            return pe["smax"] <= sn_chk and pe["contacto"] >= contacto_min
-        p = presion_biaxial(P2ef, M2x, M2y, b2v, b2v)
-        return p["smax"] <= sn_chk and p["sin_despegue"]
-
-    if M2x or M2y:                          # agranda B2 si el momento de columna despega
-        _g2 = 0
-        while not _ok2(B2) and B2 < LADO_MAX and _g2 < 200:
-            B2 = round(B2 + 0.05, 2)
-            pb2 = presion_biaxial(P2ef, M2x, M2y, B2, B2)
-            _g2 += 1
-    pe2 = (presion_biaxial_efectiva(P2ef, M2x, M2y, B2, B2)
-           if (permite_despegue and (M2x or M2y) and P2ef > 0) else None)
-    smax2 = pe2["smax"] if pe2 else pb2["smax"]
-    contacto2 = pe2["contacto"] if pe2 else (1.0 if pb2["sin_despegue"] else 0.0)
-    wnu2 = P2uef / (B2 * B2)
-    if (M2x or M2y) and P2ef > 0:
-        wnu2 *= smax2 / (P2ef / (B2 * B2))   # el momento amplifica la presión
-    lv2 = (B2 - t2) / 2
-    def _corte2(h_v: float) -> dict:
-        d_ = _d_util(h_v)
-        bo_ = 4 * (t2 + d_ / 100) * 100
-        return {"d": d_,
-                "Vup": P2uef - wnu2 * (t2 + d_ / 100) ** 2,
-                "phiVcp": PHI_CORTE * flexion.vc_punzonamiento(
-                    bo_, d_, fc, t2 * 100, t2 * 100),
-                "Vu1": wnu2 * B2 * max(lv2 - d_ / 100, 0),
-                "phiVc1": PHI_CORTE * _vc_uni(B2 * 100, d_, fc)}
-
-    def _pasa2(c: dict) -> bool:
-        return c["Vup"] <= c["phiVcp"] and c["Vu1"] <= c["phiVc1"]
-
-    Mu2 = wnu2 * B2 * lv2 ** 2 / 2
-    h2 = H_MIN_CONECTADA
-    while h2 < H_MAX_CONECTADA and not _pasa2(_corte2(h2)):
-        h2 = round(h2 + 0.05, 2)
-    chk2 = _corte2(h2)                   # reevaluado en la h que se devuelve
-    cumple_h2 = _pasa2(chk2)
-    flexion_2 = _cabe_flexion(Mu2, B2, h2, fc, fy)
-    d2 = chk2["d"]
-    As2 = max(_as_flexion(Mu2, B2 * 100, d2, fc, fy),
-              RHO_TEMP * B2 * 100 * h2 * 100)
-    prop2 = _barras_texto(As2, n_min=4, ancho=B2)     # zapata interior cuadrada B2×B2
-    mem.append(f"Z.int: P2ef = P1+P2+wv·Lv−RN = {P2ef:.1f} Tn (servicio) / "
-               f"{P2uef:.1f} Tn (última) → Az = {Az2:.3f} m² → "
-               f"B×B = {B2:.2f}×{B2:.2f} · h = {h2*100:.0f} cm "
-               f"(punz.: Vu {chk2['Vup']:.1f} "
-               f"{'≤' if chk2['Vup'] <= chk2['phiVcp'] else '>'} "
-               f"φVc {chk2['phiVcp']:.1f} Tn) · "
-               f"As = {As2:.1f} → {prop2['texto']} (ambos sentidos)")
-    presion_2 = _ok2(B2)
-    if not presion_2:
-        mem.append(f"⚠ Z.int {_NO_PRESION}")
-    if not cumple_h2:
-        mem.append(f"⚠ Z.int NO CUMPLE cortante con h = {H_MAX_CONECTADA*100:.0f} cm "
-                   f"(tope del dimensionador) — revisar tipología.")
-    if not flexion_2:
-        mem.append(f"Z.int: {_NO_FLEXION} h = {h2*100:.0f} cm.")
+    interior, memo = _zapata_interior("Z.int", "P1+P2+wv·Lv−RN", P2ef, P2uef, M2x, M2y, t2,
+                                      sn, sn_chk, permite_despegue, contacto_min, fc, fy)
+    mem += memo
 
     return {
         "tipo": "conectada", "sigma_n": round(sn, 2), "combo": combo,
-        "sin_despegue": pb1["sin_despegue"] and pb2["sin_despegue"],
-        "cumple_presion": presion_1 and presion_2,
-        "cumple_cortante": cumple_h1 and cumple_h2 and est_v["seccion_ok"],
-        "cumple_flexion": flexion_v and flexion_1 and flexion_2,
-        "viga": {"b": b_v, "h": h_v, "Mu": round(Mu_v, 2), "Xo": round(Xo, 3),
-                 "As_sup": As_sup, "barras_sup": prop_sup["texto"],
-                 "As_inf": round(As_inf, 2), "barras_inf": prop_inf["texto"],
-                 "cabe": cabe_v, "cumple_flexion": flexion_v,
-                 "Vu": round(abs(V2u), 2), "phiVc": round(PHI_CORTE * Vc_v, 2),
-                 "corte_ok": ok_corte, "barras_transv": est_v["texto"],
-                 "Vs": est_v["Vs"]},
+        "sin_despegue": pb1["sin_despegue"] and interior["sin_despegue"],
+        "cumple_presion": presion_1 and interior["cumple_presion"],
+        "cumple_cortante": (cumple_h1 and interior["cumple_cortante"]
+                            and viga["cumple_cortante"]),
+        "cumple_flexion": viga["cumple_flexion"] and flexion_1 and interior["cumple_flexion"],
+        "viga": viga,
         "exterior": {"T1": T1, "S1": S1, "h": h1, "RN": round(RN, 2),
                      "RNU": round(RNU, 2), "Az_req": round(Az1, 3),
                      "Mu": round(Mu1, 2), "As": As1,
@@ -695,12 +729,7 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
                      "sin_despegue": pb1["sin_despegue"], "cumple_presion": presion_1,
                      "cumple_cortante": cumple_h1, "cumple_flexion": flexion_1,
                      "contacto": round(contacto1, 3)},
-        "interior": {"B": B2, "h": h2, "P2ef": round(P2ef, 2),
-                     "P2uef": round(P2uef, 2), "Az_req": round(Az2, 3),
-                     "Mu": round(Mu2, 2), "As": As2, "barras": prop2["texto"],
-                     "sin_despegue": pb2["sin_despegue"], "cumple_presion": presion_2,
-                     "cumple_cortante": cumple_h2, "cumple_flexion": flexion_2,
-                     "contacto": round(contacto2, 3)},
+        "interior": interior,
         "memoria": mem,
     }
 
@@ -708,6 +737,43 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
 # ══════════════════════════════════════════════════════════════════════════════
 # ZAPATA ESQUINERA (doble excéntrica) — columna en esquina, 2 vigas de conexión
 # ══════════════════════════════════════════════════════════════════════════════
+
+def _equilibrio_esquina(P: float, A: float, B: float, Lx: float, Ly: float, t: float,
+                        wx: float, wy: float) -> tuple[float, float, float]:
+    """Equilibrio de la zapata de esquina A×B con sus dos vigas, de peso wx y wy (Tn/m), y la
+    presión uniforme: la reacción R va en el centro de la zapata. Hx y Hy son la fuerza con
+    que cada vecina sujeta su viga; W, el peso de la viga hasta el lindero.
+
+        en X:      R·ex = Hx·Lx + Wx·(Lx/2 − t/4)        ex = (A − t)/2
+        en Y:      R·ey = Hy·Ly + Wy·(Ly/2 − t/4)        ey = (B − t)/2
+        vertical:  R = P + Wx + Wy + Hx + Hy
+
+    Las dos vigas cargan la misma zapata: las excentricidades van juntas en R y ninguna
+    dirección se puede resolver por su lado. Devuelve (R, Hx, Hy); infinitos si el centro de
+    la zapata queda tan lejos de la columna que ninguna fuerza la equilibra."""
+    Wx, Wy = wx * (Lx + t / 2), wy * (Ly + t / 2)
+    ex, ey = (A - t) / 2, (B - t) / 2
+    palanca = 1 - ex / Lx - ey / Ly
+    if palanca <= 1e-9:
+        return math.inf, math.inf, math.inf
+    R = (P + Wx * (0.5 + t / (4 * Lx)) + Wy * (0.5 + t / (4 * Ly))) / palanca
+    return (R, (R * ex - Wx * (Lx / 2 - t / 4)) / Lx, (R * ey - Wy * (Ly / 2 - t / 4)) / Ly)
+
+
+def _punz_lindero(Pu: float, q: float, t: float, h: float, S: float, T: float, fc: float,
+                  esquina: bool = False) -> tuple[float, float]:
+    """(Vu, φVc) [Tn] de punzonamiento de una columna t×t pegada al lindero, a d/2 de sus caras
+    (C.11.11.1.2): tres caras y αs = 30, o dos y αs = 20 si está en la esquina. La zapata mide
+    S desde el lindero y T a lo largo; `q` es la presión última. No cuenta la viga."""
+    d = _d_util(h)
+    a, b = t + d / 200, t + d / (200 if esquina else 100)
+    caras = (1 if esquina else 2) * min(a, S) * (b < T) + min(b, T) * (a < S)
+    if not caras:                                 # el perímetro cae fuera de la zapata
+        return 0.0, 0.0
+    vc = flexion.vc_punzonamiento(caras * 100, d, fc, t * 100, t * 100,
+                                  flexion.ALFA_S["esquina" if esquina else "borde"])
+    return Pu - q * min(a, S) * min(b, T), PHI_CORTE * vc
+
 
 def zapata_esquinera(PD: float, PL: float,
                      PDx: float, PLx: float, Lx: float, t_x: float,
@@ -720,80 +786,173 @@ def zapata_esquinera(PD: float, PL: float,
                      Myx: float = 0.0, Myy: float = 0.0,
                      factor_sismo: float = 1.0, permite_despegue: bool = False,
                      contacto_min: float = 0.5) -> dict:
-    """Zapata ESQUINERA (doble excéntrica): columna en la esquina del lote, que
-    no puede centrarse NI en X NI en Y. Se resuelve con DOS vigas de conexión
-    (una hacia la columna interior vecina en X, otra en Y), cada una como
-    palanca en su dirección — la extensión directa de la zapata conectada.
+    """Zapata ESQUINERA (doble excéntrica): columna en la esquina del lote, que no puede
+    centrarse NI en X NI en Y. La centran DOS vigas de conexión, una hacia la columna vecina
+    en X y otra hacia la vecina en Y.
 
-    Modelo: cada dirección es una zapata conectada con la carga COMPLETA de la
-    esquina (la columna es excéntrica en ambos ejes a la vez, así que cada viga
-    debe tomar TODO el momento de su dirección). La zapata esquinera es el
-    rectángulo ENVOLVENTE de los dos volados (conservador en área). Las dos
-    columnas interiores reciben cada una su descarga (P2ef) de su viga.
+    Modelo: presión uniforme, con la reacción en el centro de la zapata, y equilibrio de los
+    tres cuerpos juntos (`_equilibrio_esquina`). Supone vigas rígidas. Cada viga toma todo el
+    momento de su dirección, con lo que baja la otra viga sumado a la columna, y crece desde
+    el ancho de la columna y L/7 de alto hasta que alcanza. La losa se diseña en cada
+    dirección con el voladizo completo, de la columna al otro borde, sin repartir la carga
+    entre las dos (lado seguro). Como vuela hacia un solo lado de cada viga, lleva además
+    malla mínima arriba; la torsión de las vigas (C.11.5) no se revisa. Las vecinas reciben
+    P2 − H.
 
     PD,PL          carga de servicio de la columna esquinera (Tn).
     PDx,PLx,Lx,t_x  vecina interior en X: carga, distancia entre ejes (m), lado (m).
     PDy,PLy,Ly,t_y  vecina interior en Y (ídem).
     t_esq           lado de la columna esquinera (m).
-    Mex,Mey        momentos de servicio de la columna ESQUINERA (Tn·m); Mxx,Mxy
-                   los de la vecina X; Myx,Myy los de la vecina Y. Chequean
-                   biaxialmente cada zapata (la esquina es exterior de ambas).
+    Mex,Mey        momentos de servicio de la columna ESQUINERA (Tn·m); Mxx,Mxy los de la
+                   vecina X; Myx,Myy los de la vecina Y. Chequean biaxialmente cada zapata;
+                   las vigas no los toman.
     """
-    _sis = dict(factor_sismo=factor_sismo, permite_despegue=permite_despegue,
-                contacto_min=contacto_min)
-    # pata X: la viga corre en X; pata Y: en Y
-    rx = zapata_conectada(PD, PL, PDx, PLx, L=Lx, t1=t_esq, t2=t_x,
-                          sigma_t=sigma_t, hf=hf, gamma_m=gamma_m,
-                          fc=fc, fy=fy, combo=combo, s_piso=s_piso,
-                          M1x=Mex, M1y=Mey, M2x=Mxx, M2y=Mxy, eje_t1="x", **_sis)
-    ry = zapata_conectada(PD, PL, PDy, PLy, L=Ly, t1=t_esq, t2=t_y,
-                          sigma_t=sigma_t, hf=hf, gamma_m=gamma_m,
-                          fc=fc, fy=fy, combo=combo, s_piso=s_piso,
-                          M1x=Mex, M1y=Mey, M2x=Myx, M2y=Myy, eje_t1="y", **_sis)
-    ex, ey = rx["exterior"], ry["exterior"]
-    # Rectángulo envolvente. S1 va a lo largo de su viga y T1, perpendicular: la pata X
-    # pide S1 en X y T1 en Y; la pata Y, al revés.
-    Lx_z = _ceil5(max(ex["S1"], ey["T1"]), 0.80)
-    Ly_z = _ceil5(max(ex["T1"], ey["S1"]), 0.80)
-    h_z = max(ex["h"], ey["h"])
-    # El acero principal de cada pata va en la dirección de su T1. Las barras en X se
-    # reparten en todo el lado Y (y viceversa), con el mínimo de ese ancho (C.7.12.2.1).
-    barras_x = _barras_texto(max(ey["As"], RHO_TEMP * Ly_z * 100 * h_z * 100),
-                             n_min=4, ancho=Ly_z)["texto"]
-    barras_y = _barras_texto(max(ex["As"], RHO_TEMP * Lx_z * 100 * h_z * 100),
-                             n_min=4, ancho=Lx_z)["texto"]
+    cd, cl = combo
+    t = t_esq
+    sn = presion_neta(sigma_t, hf, gamma_m, s_piso)
+    sn_chk = sn * factor_sismo
+    P, Pu = PD + PL, cd * PD + cl * PL
+    luces, lados_v = (Lx, Ly), [Lx + t / 2, Ly + t / 2]
 
-    mem: list[str] = [
-        "ESQUINERA (doble excéntrica): columna en esquina → DOS vigas de "
-        "conexión (X e Y). Método tradicional (Calavera/Morales): la carga "
-        "axial COMPLETA va a la zapata de esquina y cada viga resuelve el "
-        "momento ortogonal de su dirección; la zapata es la envolvente de los "
-        "dos volados (presión uniforme por dirección, lado seguro).",
-        f"σn = {rx['sigma_n']:.1f} Tn/m² · P esquina = {PD + PL:.1f} Tn",
-        f"Dirección X (L={Lx:g} m): viga {rx['viga']['b']*100:.0f}×"
-        f"{rx['viga']['h']*100:.0f} cm sup {rx['viga']['barras_sup']}"
-        f"{'' if rx['viga']['cabe'] else _NO_CABE} · "
-        f"zapata ext {ex['S1']:.2f}×{ex['T1']:.2f} m (X×Y) · "
-        f"vecina int {rx['interior']['B']:.2f}×{rx['interior']['B']:.2f} m",
-        f"Dirección Y (L={Ly:g} m): viga {ry['viga']['b']*100:.0f}×"
-        f"{ry['viga']['h']*100:.0f} cm sup {ry['viga']['barras_sup']}"
-        f"{'' if ry['viga']['cabe'] else _NO_CABE} · "
-        f"zapata ext {ey['T1']:.2f}×{ey['S1']:.2f} m (X×Y) · "
-        f"vecina int {ry['interior']['B']:.2f}×{ry['interior']['B']:.2f} m",
-        f"ZAPATA ESQUINERA (envolvente) = {Lx_z:.2f}×{Ly_z:.2f} m · "
-        f"h = {h_z*100:.0f} cm · acero X {barras_x} · Y {barras_y}",
+    def _uso(A: float, B: float) -> float:
+        """Lo que falta para que pase la presión: ≤ 1 cumple."""
+        R = _equilibrio_esquina(P, A, B, Lx, Ly, t, *w)[0]
+        uso = R / (A * B) / sn
+        if (Mex or Mey) and uso < math.inf:
+            _, p = _presion_ok(R, Mex, Mey, A, B, sn_chk, permite_despegue, contacto_min)
+            uso = max(uso, p["smax"] / sn_chk,
+                      contacto_min / max(p["contacto"], 1e-9) if permite_despegue
+                      else 6 * (p["ex"] / A + p["ey"] / B))
+        return uso
+
+    # van sobre el lindero: arrancan del ancho de la columna, no del de la hoja
+    vigas = [(min(b, _ceil5(t, 0.30)), h) for b, h in (_seccion_viga(P, L) for L in luces)]
+    A = B = _ceil5(t, 0.80)
+    if _equilibrio_esquina(P, A, B, Lx, Ly, t, 0, 0)[0] == math.inf:
+        raise ValueError("las columnas están muy juntas para una viga de conexión: "
+                         "usar zapata combinada")
+    while True:
+        w = [b * h * GAMMA_CONCRETO for b, h in vigas]
+        uso = _uso(A, B)
+        while uso > 1:                    # agranda el lado que más alivia
+            lados = [(a, b) for a, b in ((round(A + 0.05, 2), B), (A, round(B + 0.05, 2)))
+                     if max(a, b) <= LADO_MAX]
+            mejor = min(((_uso(a, b), a, b) for a, b in lados), default=(math.inf, A, B))
+            if mejor[0] >= uso:           # más zapata es más palanca: ya no alivia
+                break
+            uso, A, B = mejor
+        R, *H = _equilibrio_esquina(P, A, B, Lx, Ly, t, *w)
+        Ru, *Hu = _equilibrio_esquina(Pu, A, B, Lx, Ly, t, *(cd * wi for wi in w))
+        # en el eje de la columna baja también lo que trae la otra viga: su peso y su H
+        disenos = [_viga_conexion(Pu + Hu[1 - i] + cd * w[1 - i] * lados_v[1 - i], Ru, (A, B)[i],
+                                  cd * w[i], t, *vigas[i], fc, fy, ("Lx", "Ly")[i])
+                   for i in (0, 1)]
+        crecio = False
+        for i, (v, _) in enumerate(disenos):
+            b, h = vigas[i]
+            if v["cumple_flexion"] and v["cumple_cortante"] and v["cabe"]:
+                continue
+            if h < 2 * b and h + 0.05 <= (luces[i] - t) / 4:       # C.21.5.1.2
+                vigas[i], crecio = (b, round(h + 0.05, 2)), True
+            elif b < h:
+                vigas[i], crecio = (round(b + 0.05, 2), h), True
+        if not crecio:
+            break
+    (viga_x, memo_x), (viga_y, memo_y) = disenos
+
+    presion = uso <= 1
+    est = _presion_ok(R, Mex, Mey, A, B, sn_chk, permite_despegue, contacto_min)[1]
+    contacto = est.get("contacto", float(est.get("sin_despegue", True)))
+    sin_despegue = presion_biaxial(R, Mex, Mey, A, B)["sin_despegue"]
+    qu = Ru / (A * B)
+    qu_losa = qu * est["smax"] * A * B / R if Mex or Mey else qu   # el momento la amplifica
+
+    # Losa: voladizo completo en cada dirección (la columna está en la esquina)
+    vx, vy = A - t, B - t
+    Mu_x, Mu_y = qu_losa * B * vx ** 2 / 2, qu_losa * A * vy ** 2 / 2
+
+    def _losa(h_: float) -> dict:
+        d_ = _d_util(h_)
+        Vup, phiVcp = _punz_lindero(Pu + cd * sum(w) * (t + d_ / 200), qu, t, h_, A, B, fc,
+                                    esquina=True)
+        return {"Vux": qu_losa * B * max(vx - d_ / 100, 0),
+                "phiVcx": PHI_CORTE * _vc_uni(B * 100, d_, fc),
+                "Vuy": qu_losa * A * max(vy - d_ / 100, 0),
+                "phiVcy": PHI_CORTE * _vc_uni(A * 100, d_, fc),
+                "Vup": Vup, "phiVcp": phiVcp,
+                "flexion": (_cabe_flexion(Mu_x, B, h_, fc, fy)
+                            and _cabe_flexion(Mu_y, A, h_, fc, fy))}
+
+    def _corte_ok(c: dict) -> bool:
+        return all(c["Vu" + k] <= c["phiVc" + k] for k in "xyp")
+
+    h_z = H_MIN_CONECTADA
+    while h_z < H_MAX_CONECTADA and not (_corte_ok(_losa(h_z)) and _losa(h_z)["flexion"]):
+        h_z = round(h_z + 0.05, 2)
+    chk = _losa(h_z)
+    corte_z, d_z = _corte_ok(chk), _d_util(h_z)
+    As_x = max(_as_flexion(Mu_x, B * 100, d_z, fc, fy), RHO_TEMP * B * 100 * h_z * 100)
+    As_y = max(_as_flexion(Mu_y, A * 100, d_z, fc, fy), RHO_TEMP * A * 100 * h_z * 100)
+    barras_x = _barras_texto(As_x, n_min=4, ancho=B)["texto"]     # en X, repartidas en B
+    barras_y = _barras_texto(As_y, n_min=4, ancho=A)["texto"]
+    sup_x, sup_y = (_barras_texto(RHO_TEMP * s * 100 * h_z * 100, n_min=4, ancho=s)["texto"]
+                    for s in (B, A))
+
+    mem = [
+        "ESQUINERA (doble excéntrica): columna en la esquina, centrada por DOS vigas de "
+        "conexión. Presión uniforme, con la reacción en el centro de la zapata (vigas rígidas).",
+        f"σn = {sn:.1f} Tn/m² · P esquina = {P:.1f} / Pu = {Pu:.1f} Tn · combo {cd}D+{cl}L",
+        f"Zapata {A:.2f}×{B:.2f} m (X×Y): ex = {vx / 2:.3f} · ey = {vy / 2:.3f} m → "
+        f"1 − ex/Lx − ey/Ly = {1 - vx / 2 / Lx - vy / 2 / Ly:.3f} → R = {R:.1f} Tn "
+        f"(P, vigas y lo que sujetan las vecinas: {H[0]:.1f} en X, {H[1]:.1f} en Y) → "
+        f"σmax = {est['smax']:.1f} {'≤' if presion else '⚠ no pasa'} "
+        f"{sn_chk if Mex or Mey else sn:.1f} Tn/m²",
     ]
+    if not presion:
+        mem.append("⚠ Zapata NO CUMPLE presión: ni agrandándola pasa, porque su centro se aleja "
+                   "de la columna. Revisar tipología (combinada, losa o pilotes).")
+    for eje, L, v, memo in (("X", Lx, viga_x, memo_x), ("Y", Ly, viga_y, memo_y)):
+        mem.append(f"Dirección {eje} (L={L:g} m): viga {v['b']*100:.0f}×{v['h']*100:.0f} cm · "
+                   + " · ".join(memo))
+    mem.append(
+        f"Losa h = {h_z*100:.0f} cm, voladizos {vx:.2f} y {vy:.2f} m · "
+        + " · ".join(f"{n}: Vu {chk['Vu' + k]:.1f} "
+                     f"{'≤' if chk['Vu' + k] <= chk['phiVc' + k] else '>'} "
+                     f"φVc {chk['phiVc' + k]:.1f} Tn"
+                     for n, k in (("corte X", "x"), ("corte Y", "y"), ("punz. de esquina", "p")))
+        + f" · acero abajo X {barras_x} · Y {barras_y} · arriba, mínimo, X {sup_x} · Y {sup_y}")
+    if not corte_z:
+        mem.append(f"⚠ Losa NO CUMPLE cortante con h = {H_MAX_CONECTADA*100:.0f} cm "
+                   f"(tope del dimensionador) — revisar tipología.")
+    if not chk["flexion"]:
+        mem.append(f"Losa: {_NO_FLEXION} h = {h_z*100:.0f} cm.")
+    vecinas = []
+    for i, (eje, Pd2, Pl2, M2x, M2y, t2) in enumerate((("X", PDx, PLx, Mxx, Mxy, t_x),
+                                                       ("Y", PDy, PLy, Myx, Myy, t_y))):
+        z, memo = _zapata_interior(f"Vecina {eje}", "P2−H", Pd2 + Pl2 - H[i],
+                                   cd * Pd2 + cl * Pl2 - Hu[i], M2x, M2y, t2, sn, sn_chk,
+                                   permite_despegue, contacto_min, fc, fy)
+        vecinas.append(z)
+        mem += memo
+    interior_x, interior_y = vecinas
+    piezas = (viga_x, viga_y, interior_x, interior_y)
     return {
-        "tipo": "esquinera", "sigma_n": rx["sigma_n"], "combo": combo,
-        "sin_despegue": rx["sin_despegue"] and ry["sin_despegue"],
-        "cumple_presion": rx["cumple_presion"] and ry["cumple_presion"],
-        "cumple_cortante": rx["cumple_cortante"] and ry["cumple_cortante"],
-        "cumple_flexion": rx["cumple_flexion"] and ry["cumple_flexion"],
-        "esquinera": {"Lx": Lx_z, "Ly": Ly_z, "h": h_z,
+        "tipo": "esquinera", "sigma_n": round(sn, 2), "combo": combo,
+        "sin_despegue": (sin_despegue and interior_x["sin_despegue"]
+                         and interior_y["sin_despegue"]),
+        "cumple_presion": (presion and interior_x["cumple_presion"]
+                           and interior_y["cumple_presion"]),
+        "cumple_cortante": corte_z and all(p["cumple_cortante"] for p in piezas),
+        "cumple_flexion": chk["flexion"] and all(p["cumple_flexion"] for p in piezas),
+        "esquinera": {"Lx": A, "Ly": B, "h": h_z, "RN": round(R, 2), "RNU": round(Ru, 2),
+                      "As_x": round(As_x, 2), "As_y": round(As_y, 2),
                       "barras_x": barras_x, "barras_y": barras_y,
-                      "RN_x": ex["RN"], "RN_y": ey["RN"]},
-        "viga_x": rx["viga"], "viga_y": ry["viga"],
-        "interior_x": rx["interior"], "interior_y": ry["interior"],
+                      "barras_sup_x": sup_x, "barras_sup_y": sup_y,
+                      "sin_despegue": sin_despegue, "cumple_presion": presion,
+                      "cumple_cortante": corte_z, "cumple_flexion": chk["flexion"],
+                      "contacto": round(contacto, 3)},
+        "viga_x": viga_x, "viga_y": viga_y,
+        "interior_x": interior_x, "interior_y": interior_y,
         "memoria": mem,
     }
 
