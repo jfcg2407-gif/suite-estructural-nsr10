@@ -4,6 +4,7 @@ momento probable (1.25·fy), Ve, Vc=0 si domina el sismo, separación de estribo
 
 Ejecutar:  python -m unittest discover -s tests
 """
+import itertools
 import sys
 import unittest
 from pathlib import Path
@@ -236,6 +237,48 @@ class TestNivelDMO(unittest.TestCase):
         self.assertFalse(dmo["vc_cero"])            # Vc=0 es regla de DES
         self.assertGreater(dmo["Vc"], 0)
         self.assertEqual(dmo["nivel"], "DMO")
+
+
+class TestLuzLibreMinima(unittest.TestCase):
+    """C.21.5.1.2 (DES): la luz libre no puede ser menor que 4·d. C.21.3.4 (DMO) no
+    trae ese límite."""
+
+    def _r(self, L, h=0.50, nivel="DES", **kw):
+        return CV.disenar_cortante(5.0, 5.0, 0.30, h, L, fc=21.0, fy=420.0,
+                                   nivel=nivel, **kw)
+
+    def test_cuatro_veces_la_altura_util_solo_en_des(self):
+        for nivel in ("DES", "des"):
+            self.assertEqual(CV.luz_libre_minima(440.0, nivel), 1760.0, msg=nivel)
+        self.assertEqual(CV.luz_libre_minima(440.0), 1760.0)       # sin nivel, DES
+        self.assertEqual(CV.luz_libre_minima(440.0, "DMO"), 0.0)
+
+    def test_avisa_si_la_luz_no_llega_a_4d(self):
+        """V30x50 con d = 45 cm: 4·d = 1.80 m. Justo ahí todavía cumple."""
+        corta, justa = self._r(1.75), self._r(1.80)
+        self.assertFalse(corta["cumple_luz"])
+        self.assertEqual(len(corta["avisos"]), 1, corta["avisos"])
+        self.assertIn("C.21.5.1.2", corta["avisos"][0])
+        self.assertTrue(justa["cumple_luz"])
+        self.assertEqual(justa["avisos"], [])
+
+    def test_en_dmo_no_se_exige(self):
+        r = self._r(1.0, nivel="DMO", V2max_kN=60.0)
+        self.assertTrue(r["cumple_luz"])
+        self.assertEqual(r["avisos"], [])
+
+    def test_revisa_la_luz_real_no_la_del_ve(self):
+        """El Ve no baja de 1 m de luz. V30x30 de 90 cm: 4·d = 1.00 m, no cumple."""
+        self.assertFalse(self._r(0.90, h=0.30)["cumple_luz"])
+
+    def test_los_dos_modulos_dicen_lo_mismo(self):
+        for h, L, nivel in itertools.product((30, 40, 50, 65, 80),
+                                             (0.9, 1.36, 1.76, 2.35, 2.36, 2.96, 6.0),
+                                             ("DES", "DMO")):
+            cv = self._r(L, h=h / 100.0, nivel=nivel, recub=0.06)["cumple_luz"]
+            de = despiece.procesar_vigas([{"seccion": f"V30x{h}", "L": L}],
+                                         nivel=nivel)[0]["cumple_luz"]
+            self.assertEqual(cv, de, msg=(h, L, nivel))
 
 
 class TestRuta2E(unittest.TestCase):

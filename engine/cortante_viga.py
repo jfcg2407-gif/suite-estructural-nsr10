@@ -14,6 +14,7 @@ la carga axial es baja, se toma Vc = 0 (C.21.5.4.2). Estribos:
             de 2011) y DMO (C.21.3.4.6);  1er estribo ≤ 50 mm.
     s_resto: `s_max_cortante`, d/2 y 600 mm, o la mitad si Vs es alto (C.11.4.5).
     En las dos zonas, el estribo mínimo si Ve > ½·φ·Vc: `s_max_av_min` (C.11.4.6).
+En DES la luz libre no baja de 4·d: `luz_libre_minima` (C.21.5.1.2).
 
 Puro. M en kN·m, longitudes en m, f'c/fy en MPa, V en kN.
 """
@@ -37,6 +38,13 @@ def momento_probable(As_cm2, b_m, d_m, fc, fy, factor_fy=1.25):
 
 def _redondea(s_mm, lo=50.0):
     return max(lo, math.floor(s_mm / 25.0) * 25.0)   # múltiplo de 25 mm, ≥ lo
+
+
+def luz_libre_minima(d_mm, nivel="DES"):
+    """Luz libre mínima (mm) de una viga de pórtico: 4·d en DES (C.21.5.1.2). En DMO,
+    C.21.3.4 no pone ese límite y da 0. Fuente única: la usan `disenar_cortante` y
+    `despiece.procesar_vigas`. Las vigas de acople entre muros van por C.21.9.7."""
+    return 4.0 * d_mm if str(nivel).upper() == "DES" else 0.0
 
 
 def s_max_zona_confinada(d_mm, db_long_mm, db_estribo_mm, nivel="DES"):
@@ -86,6 +94,8 @@ def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
         donde (a) explota al dividir por ln (bug real 2026-07-12: 245 vigas
         condenadas por capacidad cuando ETABS, que aplica el mín, las pasa).
         Vc normal (la regla Vc=0 es de DES).
+    L_m = luz libre, de cara a cara de los apoyos (m). En DES, con menos de 4·d sale
+    `cumple_luz` en False y un aviso (C.21.5.1.2).
     As_sup / As_inf en la cara del apoyo (cm²); Vg_kN = cortante de gravedad que
     COEXISTE con el sismo = 1.2(D+SDL) + f_live·L (B.2.4: 0.5/1.0L, NO 1.6L — el
     sismo no coexiste con la viva plena; ACI 318-19 18.6.5 / NSR-10 C.21.5.4.1).
@@ -100,7 +110,8 @@ def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
     factor_fy = 1.25 if es_des else 1.0
     d_m = max(h_m - recub, 0.1)
     d, b = d_m * 1000.0, b_m * 1000.0          # mm
-    ln = max(float(L_m or 4.0), 1.0)
+    luz = float(L_m or 4.0)
+    ln = max(luz, 1.0)                         # la del Ve, con un piso de 1 m
 
     Mpr_neg = momento_probable(As_sup, b_m, d_m, fc, fy, factor_fy)
     Mpr_pos = momento_probable(As_inf, b_m, d_m, fc, fy, factor_fy)
@@ -136,6 +147,11 @@ def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
     s_resto = _redondea(min(s_req, s_max))
 
     avisos = []
+    luz_min = luz_libre_minima(d, nivel) / 1000.0                    # m
+    cumple_luz = luz >= luz_min - 1e-9
+    if not cumple_luz:
+        avisos.append(f"La luz libre es {luz:g} m y en DES no puede bajar de 4·d = "
+                      f"{luz_min:g} m (C.21.5.1.2) — bajar la altura o alargar la luz.")
     # Tope C.11.4.7.9: Vs ≤ 0.66·√f'c·b·d (fc en MPa — 2.2 es el coef. de kg/cm²)
     Vn_max = (Vc + 0.66 * math.sqrt(fc) * b * d / 1000.0)
     if Ve / PHI_V > Vn_max:
@@ -176,6 +192,7 @@ def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
         "vc_cero": vc_cero, "s_conf_m": round(s_conf / 1000.0, 3),
         "s_resto_m": round(s_resto / 1000.0, 3), "zona_conf_m": round(2 * h_m, 2),
         "s_req_mm": round(s_req, 1), "cumple_cortante": cumple_cortante,
+        "cumple_luz": cumple_luz,
         "estribos": (f'Ø3/8" (#3): 1@5, @{s_conf/10:.1f} en 2h={2*h_m*100:.0f} cm, '
                      f'resto @{s_resto/10:.1f} cm'),
         "avisos": avisos,

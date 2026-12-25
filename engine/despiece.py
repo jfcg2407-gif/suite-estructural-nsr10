@@ -19,7 +19,8 @@ from __future__ import annotations
 import math
 import re
 from engine import secciones as SEC
-from engine.cortante_viga import s_max_av_min, s_max_cortante, s_max_zona_confinada
+from engine.cortante_viga import (luz_libre_minima, s_max_av_min, s_max_cortante,
+                                  s_max_zona_confinada)
 
 # (nombre, área cm²) — orden preferido para proponer
 BARRAS = [
@@ -437,7 +438,9 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
                    nivel: str = "DES") -> list[dict]:
     """Diseño de vigas: As top/bot vs mínimo C.10.5 + propuesta de barras.
     `nivel` ("DES" o "DMO") fija la separación en la zona confinada: hay que
-    pasar el del proyecto. Sin él se usa DES, el más estricto."""
+    pasar el del proyecto. Sin él se usa DES, el más estricto.
+    `L` = luz libre de la viga entera, de cara a cara de las columnas (m). En DES, con
+    menos de 4·d sale `cumple_luz` en False y estado «error» (C.21.5.1.2)."""
     out = []
     for v in vigas:
         b, h = _dims_cm(v.get("seccion", ""))
@@ -451,10 +454,11 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
         # C.21.5.3.2(b) / C.21.3.4.6(b): el db de la barra MÁS PEQUEÑA de las dos
         # caras. La superior sola suele ser la mayor y deja los estribos flojos.
         db_min = min(DB_CM.get(cara["barra"], 1.59) for cara in (sup, inf))
-        est = estribos_viga(float(v.get("Av_m2m", 0)), b, h, db_min,
-                            float(v.get("L", 5.0)), nivel=nivel, fc=fc, fyt=fy,
-                            n_cara=max(sup["n"], inf["n"]))
-        if not est["cumple_cortante"]:
+        luz = float(v.get("L", 5.0))
+        cumple_luz = luz >= luz_libre_minima(d * 10.0, nivel) / 1000.0 - 1e-9
+        est = estribos_viga(float(v.get("Av_m2m", 0)), b, h, db_min, luz,
+                            nivel=nivel, fc=fc, fyt=fy, n_cara=max(sup["n"], inf["n"]))
+        if not est["cumple_cortante"] or not cumple_luz:
             estado = "error"     # ver nota en procesar_columnas
         out.append({
             **v,
@@ -470,6 +474,7 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
             "n_ramas": est["n_ramas"],
             "n_ramas_conf": est["n_ramas_conf"],
             "cumple_cortante": est["cumple_cortante"],
+            "cumple_luz": cumple_luz,
             "estado": estado,
         })
     return out

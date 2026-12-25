@@ -769,6 +769,19 @@ class TestProcesarVigas(unittest.TestCase):
         self.assertEqual(resto(12e-4, fy=280.0), "@10 cm")
         self.assertEqual(resto(10.5e-4, fy=500.0), "@12.5 cm")
 
+    def test_en_des_la_luz_libre_no_baja_de_4d(self):
+        """C.21.5.1.2: una V30x65 de 1.05 m no llega a 4·59 = 2.36 m y salía «ok».
+        En DMO no hay ese límite."""
+        def una(L, nivel):
+            viga = {"seccion": "V30x65", "L": L, "As_top_m2": 8e-4,
+                    "As_bot_m2": 6e-4, "Av_m2m": 0.0}
+            f = despiece.procesar_vigas([viga], nivel=nivel)[0]
+            return f["cumple_luz"], f["cumple_cortante"], f["estado"]
+        self.assertEqual(una(1.05, "DES"), (False, True, "error"))
+        self.assertEqual(una(2.35, "DES"), (False, True, "error"))
+        self.assertEqual(una(2.36, "DES"), (True, True, "ok"))
+        self.assertEqual(una(1.05, "DMO"), (True, True, "ok"))
+
     def test_seccion_desconocida_usa_el_default(self):
         self.assertEqual(despiece._dims_cm("PLACA"), (30.0, 30.0))
 
