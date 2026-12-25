@@ -821,6 +821,36 @@ class TestProcesarColumnas(unittest.TestCase):
         self.assertFalse(f["cumple_confinamiento"])
         self.assertEqual(f["estado"], "error")
 
+    def test_si_las_barras_no_entran_sale_en_error(self):
+        """C.7.6.3. En una C60x90 entran 36#8: con 38 la cuantía es de 3.6 %, menos
+        del 4 %, y aun así no se puede armar."""
+        f = self._una(seccion="C60x90", As_pmm_m2=181e-4, Av_m2m=0.0)
+        self.assertEqual(f["propuesta"], '36Ø1" (#8)')
+        self.assertTrue(f["cabe"])
+        self.assertEqual(f["estado"], "warn")
+        f = self._una(seccion="C60x90", As_pmm_m2=188e-4, Av_m2m=0.0)
+        self.assertEqual(f["propuesta"], '38Ø1" (#8)')
+        self.assertLess(f["cuantia_pct"], 4.0)
+        self.assertFalse(f["cabe"])
+        self.assertEqual(f["estado"], "error")
+
+
+class TestCabenEnColumna(unittest.TestCase):
+    """C.7.6.3: entre barras de columna quedan libres 1.5·db o 4 cm, lo que sea mayor."""
+
+    def test_cuenta_a_mano(self):
+        # C30x30, #5: entre las de esquina hay 30 − 8 − 1.9 − 1.59 = 18.51 cm, y cada
+        # barra con su espacio ocupa 1.59 + 4 = 5.59. Son 3 espacios: 4 por cara.
+        self.assertEqual(despiece.caben_en_columna(30.0, 30.0, 1.59), 4 * 4 - 4)
+        # C60x90, #8: 47.56/6.54 = 7.3 y 77.56/6.54 = 11.9. Son 8 y 12 por cara.
+        self.assertEqual(despiece.caben_en_columna(60.0, 90.0, 2.54), 2 * (8 + 12) - 4)
+        self.assertEqual(despiece.caben_en_columna(90.0, 60.0, 2.54), 2 * (8 + 12) - 4)
+
+    def test_en_las_gruesas_manda_el_diametro(self):
+        # C60x60, #10: 1.5·3.2 = 4.8 cm libres. 46.9/8 = 5.9: 6 por cara. Con 4 cm
+        # serían 7.
+        self.assertEqual(despiece.caben_en_columna(60.0, 60.0, 3.2), 4 * 6 - 4)
+
 
 class TestProcesarVigas(unittest.TestCase):
 

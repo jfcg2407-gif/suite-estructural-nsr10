@@ -181,6 +181,19 @@ def estribos_viga(Av_m2m: float, b_cm: float, h_cm: float,
     }
 
 
+def _caben_por_cara(lado_cm: float, db_cm: float) -> int:
+    """Barras que caben en una cara de columna, contando las dos de esquina. C.7.6.3:
+    separación libre ≥ 1.5·db y ≥ 4 cm."""
+    util = lado_cm - 2 * 4.0 - 2 * ESTRIBO_DE - db_cm       # entre ejes de las de esquina
+    return int(util / (db_cm + max(1.5 * db_cm, 4.0))) + 1
+
+
+def caben_en_columna(b_cm: float, h_cm: float, db_cm: float) -> int:
+    """Barras que caben en el perímetro de una columna, en una fila (C.7.6.3). Las 4 de
+    esquina están en dos caras a la vez."""
+    return 2 * (_caben_por_cara(b_cm, db_cm) + _caben_por_cara(h_cm, db_cm)) - 4
+
+
 def ramas_columna(b_cm: float, h_cm: float, n_long: int | None = None,
                   db_long_cm: float = 0.0) -> tuple[int, int]:
     """Ramas del estribo de columna en cada dirección, (n_x, n_y): las n_x corren
@@ -194,17 +207,13 @@ def ramas_columna(b_cm: float, h_cm: float, n_long: int | None = None,
     apoyadas quede a lo sumo una sin apoyo (C.7.10.5.3, Decreto 092 de 2011).
     Supone las barras intermedias colocadas donde van las ramas y las que no llevan
     gancho, de a una entre rama y rama: en una columna alargada, en las caras largas.
-    Con `db_long_cm`, en ninguna cara cuenta más barras de las que entran a 1.5·db o
-    4 cm libres (C.7.6.3). Si no entran en el perímetro, un gancho no lo arregla: va
-    otra sección, y las ramas salen como sin ese dato.
+    Con `db_long_cm`, en ninguna cara cuenta más barras de las que caben. Si no caben
+    en el perímetro (`caben_en_columna`), un gancho no lo arregla: va otra sección, y
+    las ramas salen como sin ese dato.
     """
     def ramas(lado_cm):
         util = max(lado_cm - 2 * 4.0 - 2 * ESTRIBO_DE, 4.0)
         return max(2, int(math.ceil(util / 30.0)) + 1)
-
-    def entran(lado_cm):
-        util = lado_cm - 2 * 4.0 - 2 * ESTRIBO_DE - db_long_cm
-        return int(util / (db_long_cm + max(1.5 * db_long_cm, 4.0))) + 1
 
     def separacion(lado_cm, n):
         return (lado_cm - 8.0) / (n - 1) if n > 1 else math.inf
@@ -218,8 +227,9 @@ def ramas_columna(b_cm: float, h_cm: float, n_long: int | None = None,
             else:
                 n_y -= 1
         n = int(n_long)
-        en_h, en_b = entran(h_cm), entran(b_cm)
-        if not db_long_cm or 2 * (en_h + en_b) - 4 < n:
+        if db_long_cm and n <= caben_en_columna(b_cm, h_cm, db_long_cm):
+            en_h, en_b = (_caben_por_cara(lado, db_long_cm) for lado in (h_cm, b_cm))
+        else:
             en_h = en_b = math.inf
 
         def lugares(n_x, n_y):
@@ -422,7 +432,9 @@ def procesar_columnas(columnas: list[dict], fc: float = 21.0,
                       fyt: float = 420.0) -> list[dict]:
     """Diseño de columnas: As requerida vs mínimos NSR-10 + propuesta de barras.
     `fc` y `fyt` (MPa) entran en el confinamiento: hay que pasar los del proyecto.
-    Los estribos son los de DMO (ver `estribos_columna`)."""
+    Los estribos son los de DMO (ver `estribos_columna`).
+    Si las barras no entran en el perímetro (`caben_en_columna`) sale `cabe` en False
+    y estado «error», aunque la cuantía no llegue al 4 %."""
     out = []
     for c in columnas:
         b, h = _dims_cm(c.get("seccion", ""))
@@ -451,12 +463,13 @@ def procesar_columnas(columnas: list[dict], fc: float = 21.0,
             estado = "error"
         elif As_req > As_min:
             estado = "warn" if cuantia > 0.03 else "ok"
-        est = estribos_columna(float(c.get("Av_m2m", 0)), b, h,
-                               DB_CM.get(prop["barra"], 1.59),
+        db = DB_CM.get(prop["barra"], 1.59)
+        cabe = prop["n"] <= caben_en_columna(b, h, db)
+        est = estribos_columna(float(c.get("Av_m2m", 0)), b, h, db,
                                float(c.get("L", 3.0)), fc=fc, fyt=fyt,
                                n_long=prop["n"])
-        if not est["cumple_cortante"] or not est["cumple_confinamiento"]:
-            estado = "error"     # el Ø3/8" a 5 cm no da el Av o el Ash: subir sección o ramas
+        if not (cabe and est["cumple_cortante"] and est["cumple_confinamiento"]):
+            estado = "error"     # las barras no entran, o el Ø3/8" a 5 cm no da: subir sección
         out.append({
             **c,
             "Ag_cm2": round(Ag, 1),
@@ -466,6 +479,7 @@ def procesar_columnas(columnas: list[dict], fc: float = 21.0,
             "propuesta": prop["texto"],
             "As_prop_cm2": prop["As_prop_cm2"],
             "cuantia_pct": round(cuantia * 100, 2),
+            "cabe": cabe,
             "estribos": est["texto"],
             "kg_estribos": est["kg"],
             "n_ramas_x": est["n_ramas_x"], "n_ramas_y": est["n_ramas_y"],
