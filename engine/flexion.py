@@ -28,8 +28,37 @@ ES_ACERO = 2.04e6    # módulo del acero (kg/cm²) — C.8.5.2
 ECU = 0.003          # deformación última del concreto — C.10.2.3
 EPS_T_MIN = 0.004    # C.10.3.5: εt mínimo en elementos a flexión
 EPS_T_TC = 0.005     # C.9.3.2: por encima, controlada por tracción → φ = 0.90
-RHO_TEMP = 0.0018    # retracción y temperatura (C.7.12) — losas y zapatas
 RHO_MAX_VIGA = 0.025 # vigas de pórtico, cada cara: C.21.5.2.1 (DES) y C.21.3.4.3 (DMO)
+KGCM2_POR_MPA = 10.19716213
+
+
+def revisar_materiales(fc: float | None = None, fy: float | None = None,
+                       unidad: str = "kg/cm²") -> None:
+    """ValueError si f'c baja de 17 MPa (C.5.1.1) o fy pasa de 550 MPa (C.9.4). Los dos
+    tienen además un tope del otro lado, para que no pase un dato en la unidad cruzada:
+    las cimentaciones van en kg/cm², y `cortante_viga` y `despiece`, en MPa."""
+    en_mpa = 1.0 if unidad == "MPa" else 1.0 / KGCM2_POR_MPA
+    if fc is not None and not 16.6 <= fc * en_mpa <= 140.0:            # 170 kg/cm² pasa
+        raise ValueError(f"f'c = {fc:g} {unidad}: la norma pide 17 MPa o más (C.5.1.1). "
+                         f"Acá va en {unidad}.")
+    if fy is not None and not 200.0 <= fy * en_mpa <= 551.0:
+        raise ValueError(f"fy = {fy:g} {unidad}: la norma deja hasta 550 MPa (C.9.4). "
+                         f"Acá va en {unidad}.")
+
+
+def cuantia_retraccion(fy: float) -> float:
+    """Cuantía mínima de losas y zapatas, sobre el área bruta — C.7.12.2.1 (Decreto 340 de
+    2012) y C.10.5.4. `fy` en kg/cm².
+
+        grado 280 y 350   0.0020
+        grado 420         0.0018
+        más               0.0018·420/fy, sin bajar de 0.0014
+    """
+    revisar_materiales(fy=fy)
+    fy_mpa = fy / KGCM2_POR_MPA
+    if fy_mpa <= 351.0:
+        return 0.0020
+    return max(0.0014, 0.0018 * min(1.0, 420.0 / fy_mpa))
 
 
 def phi_flexion(eps_t: float, fy: float) -> float:
@@ -48,6 +77,7 @@ def phi_flexion(eps_t: float, fy: float) -> float:
 
 def as_minimo(b_cm: float, d_cm: float, fc: float, fy: float) -> float:
     """As mínimo [cm²] a flexión — C.10.5.1: (0.25·√f'c ≥ 1.4 MPa)/fy · b·d."""
+    revisar_materiales(fc, fy)
     return max(0.25 * _K * math.sqrt(fc), 1.4 * KGCM2_POR_MPA) / fy * b_cm * d_cm
 
 
@@ -68,9 +98,7 @@ def _acero_en_transicion(Mu: float, b: float, d: float, fc: float,
     grado. None si no hay raíz en ese tramo: con fy alto φ baja más rápido de lo que
     sube Mn, y más acero ya no da más momento.
     """
-    ey, medio_b1 = fy / ES_ACERO, beta1(fc) / 2.0
-    if ey >= EPS_T_TC:
-        return None
+    ey, medio_b1 = fy / ES_ACERO, beta1(fc) / 2.0          # ey < 0.003: fy ≤ 550 MPa
     k = 0.25 / (EPS_T_TC - ey)
     A, B = 0.65 - (ECU + ey) * k, ECU * k
     m = Mu * 1e5 / (0.85 * fc * beta1(fc) * b * d * d)
@@ -106,6 +134,7 @@ def as_flexion(Mu_Tnm: float, b_cm: float, d_cm: float, fc: float, fy: float,
     sin momento no necesita acero por flexión, lo cubre el mínimo.
     `detalle=True` devuelve {As_cm2, phi, eps_t, rho, avisos, permitida}.
     """
+    revisar_materiales(fc, fy)
     Mu = abs(Mu_Tnm)
     if Mu <= 0 or d_cm <= 0 or b_cm <= 0:
         return ({"As_cm2": 0.0, "phi": PHI_FLEX, "eps_t": None, "rho": 0.0,
@@ -149,17 +178,23 @@ def as_flexion(Mu_Tnm: float, b_cm: float, d_cm: float, fc: float, fy: float,
 # en unidades de obra se DERIVAN con el factor exacto √10.1972; escribirlos ya
 # redondeados —0.53 por 0.5429, 1.06 por 1.0538— hace que la misma regla dé
 # hasta 2.4 % distinto según por qué módulo se entre.
-KGCM2_POR_MPA = 10.19716213
 _K = math.sqrt(KGCM2_POR_MPA)
+RAIZ_FC_MAX = 8.3 * _K    # C.11.1.2: √f'c ≤ 8.3 MPa en cortante (f'c de 69 MPa)
 K_VC_UNI = _K * 0.17      # C.11.2.1.1 — Vc de una dirección (≈0.5429)
 K_VC_PUN = _K * 0.33      # C.11.11.2.1(c) — tercera expresión (≈1.0538)
 K_VS_MAX = _K * 0.66      # C.11.4.7.9 — tope de Vs (≈2.1076)
 ALFA_S = {"interior": 40, "borde": 30, "esquina": 20}   # C.11.11.2.1
 
 
+def raiz_fc(fc: float) -> float:
+    """√f'c [kg/cm²] para cortante, con el tope de C.11.1.2."""
+    revisar_materiales(fc)
+    return min(math.sqrt(fc), RAIZ_FC_MAX)
+
+
 def vc_unidireccional(b_cm: float, d_cm: float, fc: float) -> float:
     """Vc [Tn] en cortante de una dirección — C.11.2.1.1: 0.17·√f'c (MPa)."""
-    return K_VC_UNI * math.sqrt(fc) * b_cm * d_cm / 1000.0
+    return K_VC_UNI * raiz_fc(fc) * b_cm * d_cm / 1000.0
 
 
 def vc_punzonamiento(bo_cm: float, d_cm: float, fc: float,
@@ -181,7 +216,7 @@ def vc_punzonamiento(bo_cm: float, d_cm: float, fc: float,
     el resultado es el de antes y ningún llamador viejo cambia de golpe.
     `alfa_s`: 40 interior, 30 borde, 20 esquina (ver `ALFA_S`).
     """
-    raiz = math.sqrt(fc)
+    raiz = raiz_fc(fc)
     beta_c = (max(t1_cm, t2_cm) / max(min(t1_cm, t2_cm), 1e-9)
               if t1_cm and t2_cm else 1.0)
     vc = min(_K * 0.17 * (1.0 + 2.0 / beta_c),

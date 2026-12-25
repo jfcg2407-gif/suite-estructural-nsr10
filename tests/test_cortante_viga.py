@@ -391,6 +391,41 @@ class TestRuta2E(unittest.TestCase):
         self.assertEqual(r["Ve_2E"], 80.0)
 
 
+
+class TestMaterialesEnMPa(unittest.TestCase):
+    """Este módulo y `despiece` van en MPa; las cimentaciones, en kg/cm²."""
+
+    def test_raiz_de_fc_hasta_8_3(self):
+        """C.11.1.2 y, en los traslapos, C.12.1.2."""
+        self.assertAlmostEqual(CV.vs_maximo(80.0), 0.66 * 8.3, places=9)
+        self.assertAlmostEqual(CV.vs_maximo(60.0), 0.66 * math.sqrt(60.0), places=9)
+        self.assertEqual((CV.raiz_fc_mpa(25.0), CV.raiz_fc_mpa(90.0)), (5.0, 8.3))
+        # C.11.4.2: fyt ≤ 420 en el estribo mínimo; con 500 lo separaba más
+        self.assertEqual(CV.s_max_av_min(142.0, 300.0, 28.0, 500.0), CV.s_max_av_min(142.0, 300.0, 28.0, 420.0))
+        self.assertEqual(CV.s_max_cortante(500.0, 2.80, 100.0), 125.0)               # 0.33·8.3 = 2.74
+        self.assertAlmostEqual(CV.s_max_av_min(142.0, 300.0, 100.0, 420.0), 142.0 * 420.0 / (0.062 * 8.3 * 300.0), places=6)
+        r = CV.disenar_cortante(10.0, 6.0, 0.30, 0.50, 5.0, fc=100.0, nivel="DMO")
+        self.assertAlmostEqual(r["Vc"], 0.17 * 8.3 * 300 * 450 / 1000, places=1)
+        self.assertAlmostEqual(despiece.traslapo_clase_b(6, 80.0, 414.0), 0.588, places=3)
+
+    def test_kg_cm2_donde_van_mpa_se_rechaza(self):
+        """f'c = 210 y fy = 4200 daban una viga con la décima parte de los estribos."""
+        for f in (lambda fc, fy: CV.disenar_cortante(10.0, 6.0, 0.30, 0.50, 5.0, fc=fc, fy=fy),
+                  lambda fc, fy: CV.momento_probable(10.0, 0.30, 0.45, fc, fy),
+                  lambda fc, fy: despiece.traslapo_clase_b(6, fc, fy),
+                  lambda fc, fy: despiece.procesar_vigas([], fc=fc, fy=fy),
+                  lambda fc, fy: despiece.procesar_columnas([], fc=fc, fyt=fy)):
+            for fc, fy in ((210.0, 420.0), (21.0, 4200.0), (14.0, 420.0), (21.0, 600.0)):
+                with self.assertRaises(ValueError, msg=(fc, fy)) as e:
+                    f(fc, fy)
+                self.assertIn("Acá va en MPa", str(e.exception))
+            f(17.0, 420.0)
+            f(28.0, 500.0)
+        for f in (CV.vs_maximo, CV.raiz_fc_mpa):
+            with self.assertRaises(ValueError):
+                f(210.0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

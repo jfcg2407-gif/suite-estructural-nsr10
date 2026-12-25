@@ -128,8 +128,6 @@ class TestAsFlexion(unittest.TestCase):
             for Mu, cabe in ((maximo - 0.001, True), (maximo + 0.001, False)):
                 r = flexion.as_flexion(Mu, b, d, fc, fy, detalle=True)
                 self.assertEqual(r["permitida"], cabe, msg=(fy, Mu))
-        # si el acero ni fluye con εt = 0.005 no hay transición que resolver
-        self.assertFalse(flexion.as_flexion(26.3, 30, 45, 210, 10200, detalle=True)["permitida"])
 
     def test_si_el_momento_no_cabe_ningun_acero_alcanza(self):
         """Daba −73.686 cm² y «permitida»; quien toma el mayor con el mínimo armaba el
@@ -405,7 +403,7 @@ class TestCriterioDeDuctilidad(unittest.TestCase):
 class TestConstantesDeNormaSonUnaSola(unittest.TestCase):
     """φ y las cuantías de norma se declaran UNA vez, en `flexion`.
 
-    `PHI_FLEX`, `PHI_CORTE` y `RHO_TEMP` estaban re-declarados en `zapatas`,
+    `PHI_FLEX`, `PHI_CORTE` y la cuantía de retracción estaban re-declarados en `zapatas`,
     `muro_contencion` y `cabezal_pilotes` — hasta tres copias del mismo número.
     Coincidían hoy; el problema es el próximo cambio, que es exactamente cómo
     nacieron el parser de secciones duplicado y las tres copias del bloque de
@@ -423,9 +421,10 @@ class TestConstantesDeNormaSonUnaSola(unittest.TestCase):
         for mod in (ZAP, MC):
             self.assertIs(mod.PHI_CORTE, flexion.PHI_CORTE, msg=mod.__name__)
             self.assertIs(mod.PHI_FLEX, flexion.PHI_FLEX, msg=mod.__name__)
-            self.assertIs(mod.RHO_TEMP, flexion.RHO_TEMP, msg=mod.__name__)
         self.assertIs(CP.PHI_CORTE, flexion.PHI_CORTE)
-        self.assertIs(CP.RHO_TEMP, flexion.RHO_TEMP)
+        # la cuantía de retracción: ver TestMateriales
+        for mod in (ZAP, MC, CP):
+            self.assertFalse(hasattr(mod, "RHO_TEMP"), msg=mod.__name__)
 
     def test_el_cortante_de_zapatas_es_el_del_motor(self):
         from engine import zapatas as ZAP
@@ -438,7 +437,7 @@ class TestConstantesDeNormaSonUnaSola(unittest.TestCase):
     def test_los_valores_siguen_siendo_los_de_la_norma(self):
         self.assertAlmostEqual(flexion.PHI_CORTE, 0.75, places=12)   # C.9.3.2
         self.assertAlmostEqual(flexion.PHI_FLEX, 0.90, places=12)    # C.9.3.2
-        self.assertAlmostEqual(flexion.RHO_TEMP, 0.0018, places=12)  # C.7.12
+        self.assertAlmostEqual(flexion.cuantia_retraccion(4200.0), 0.0018, places=12)  # C.7.12
 
     def test_flexion_no_depende_de_nadie(self):
         """Es la hoja del grafo: si empieza a importar del motor, deja de poder
@@ -527,3 +526,62 @@ class TestPunzonamientoTresTerminos(unittest.TestCase):
         self.assertAlmostEqual(flexion.K_VC_PUN, 0.33 * K, places=12)
         self.assertAlmostEqual(flexion.K_VS_MAX, 0.66 * K, places=12)
         self.assertNotAlmostEqual(flexion.K_VC_UNI, 0.53, places=3)
+
+
+class TestMateriales(unittest.TestCase):
+    """Rangos de f'c y fy, y los límites que dependen de ellos."""
+
+    def test_cuantia_de_retraccion_segun_el_grado(self):
+        """C.7.12.2.1, como quedó con el Decreto 340 de 2012. Usaba 0.0018 con cualquier
+        acero: con grado 280 queda un 10 % corto."""
+        for fy, esperado in ((2800.0, 0.0020), (3500.0, 0.0020), (4200.0, 0.0018), (4280.0, 0.0018),
+                             (5000.0, 0.00154181), (5608.0, 0.0014)):
+            self.assertAlmostEqual(flexion.cuantia_retraccion(fy), esperado, places=7, msg=fy)
+
+    def test_la_usan_las_zapatas_los_muros_y_los_cabezales(self):
+        from engine.cabezal_pilotes import acero_cabezal
+        from engine.muro_contencion import _as_minimo_zapata, disenar, verificar
+        from engine.zapatas import _capa
+        geom = dict(t_zapata=0.6, L_base=2.4, a_punta=0.6, t_pantalla=0.3)
+        r = verificar(H=3.0, **geom, gamma_relleno=1.8, phi_grados=30.0, sigma_adm=20.0,
+                      mu_friccion=0.5, D_empotramiento=1.0)
+        muro = disenar(r, **geom, gamma_relleno=1.8, phi_grados=30.0, fc=210.0, fy=2800.0)
+        self.assertAlmostEqual(muro["punta"]["As_min_cm2_m"], 12.0, places=9)       # 0.0020·60·100
+        self.assertAlmostEqual(muro["talon"]["As_min_cm2_m"], 12.0, places=9)
+        for fy, rho in ((2800.0, 0.0020), (4200.0, 0.0018), (5000.0, 0.00154181)):
+            self.assertAlmostEqual(acero_cabezal(0.0, 2.0, 0.9, 210.0, fy)["As_min_cm2"], rho * 200 * 90, places=3)
+            self.assertAlmostEqual(_as_minimo_zapata(0.5, fy)(0.0, 40.0, None), rho * 50 * 100, places=3)
+            self.assertAlmostEqual(_capa(0.0, 2.0, 0.6, 210.0, fy)["As"], rho * 200 * 60, places=3)
+
+    def test_raiz_de_fc_hasta_8_3_mpa_en_cortante(self):
+        """C.11.1.2. Desde f'c = 69 MPa la resistencia a cortante no sigue creciendo."""
+        self.assertAlmostEqual(flexion.vc_unidireccional(100.0, 50.0, 816.0), 71.94098, places=4)
+        self.assertAlmostEqual(flexion.vc_punzonamiento(400.0, 50.0, 1000.0), 558.60054, places=4)
+        self.assertLess(flexion.vc_unidireccional(100.0, 50.0, 700.0), 71.94098)       # 68.6 MPa, sin tope
+        self.assertAlmostEqual(flexion.raiz_fc(210.0), math.sqrt(210.0), places=12)
+        # Vs = 90 Tn en una viga de 30×56 con f'c = 98 MPa: el máximo es 83.8, no 100
+        from engine.zapatas import _estribos_cortante
+        estribos = _estribos_cortante(0.75 * (90.0 + 21.58), 30.0, 50.0, 1000.0, 4200.0, 2.54, 4)
+        self.assertFalse(estribos["seccion_ok"])
+        # el acero mínimo de vigas (C.10.5.1) no lleva ese tope
+        self.assertGreater(flexion.as_minimo(30.0, 50.0, 1000.0, 4200.0), flexion.as_minimo(30.0, 50.0, 800.0, 4200.0))
+
+    def test_unidades_cruzadas_o_fuera_de_la_norma_se_rechazan(self):
+        """f'c ≥ 17 MPa (C.5.1.1) y fy ≤ 550 MPa (C.9.4). Estos módulos van en kg/cm²: con
+        f'c = 21 la zapata salía enorme, y nada lo decía."""
+        funciones = (lambda fc, fy: flexion.as_flexion(5.0, 100.0, 40.0, fc, fy),
+                     lambda fc, fy: flexion.as_minimo(30.0, 40.0, fc, fy))
+        for f in funciones:
+            for fc, fy, palabra in ((21.0, 4200.0, "C.5.1.1"), (160.0, 4200.0, "C.5.1.1"), (2100.0, 4200.0, "f'c"),
+                                    (210.0, 420.0, "C.9.4"), (210.0, 6000.0, "C.9.4")):
+                with self.assertRaises(ValueError, msg=(fc, fy)) as e:
+                    f(fc, fy)
+                self.assertIn(palabra, str(e.exception))
+                self.assertIn("Acá va en kg/cm²", str(e.exception))
+            for fc, fy in ((170.0, 2800.0), (210.0, 4200.0), (1200.0, 5608.0)):
+                f(fc, fy)
+        for f in (flexion.vc_unidireccional, flexion.vc_punzonamiento):
+            with self.assertRaises(ValueError):
+                f(100.0, 40.0, 21.0)
+        self.assertIsNone(flexion.revisar_materiales(17.0, 550.0, "MPa"))
+        self.assertIsNone(flexion.revisar_materiales())

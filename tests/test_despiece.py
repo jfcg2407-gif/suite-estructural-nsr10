@@ -1301,12 +1301,11 @@ class TestTraslapos(unittest.TestCase):
         """C.12.15.1 fija el piso; con f'c alto y barra fina lo tocaría."""
         self.assertGreaterEqual(despiece.traslapo_clase_b(2, fc_MPa=100.0), 0.30)
 
-    def test_fc_por_debajo_del_minimo_no_infla_el_resultado(self):
-        """C.1.1.1: f'c ≥ 17 MPa. Pasar 10 no puede dar un traslapo mayor que
-        el de 17 — se satura, no se extrapola."""
-        self.assertAlmostEqual(despiece.traslapo_clase_b(5, fc_MPa=10.0),
-                               despiece.traslapo_clase_b(5, fc_MPa=17.0),
-                               places=9)
+    def test_fc_por_debajo_del_minimo_se_rechaza(self):
+        """C.5.1.1: f'c ≥ 17 MPa. Con 10 daba el traslapo de 17, más corto del que
+        hace falta y sin decirlo."""
+        with self.assertRaises(ValueError):
+            despiece.traslapo_clase_b(5, fc_MPa=10.0)
 
     def test_mas_grueso_traslapa_mas_largo(self):
         previo = 0.0

@@ -32,7 +32,7 @@ COMBO_E060 = (1.4, 1.7)
 GAMMA_CONCRETO = 2.4      # Tn/m³
 # φ y las cuantías de norma viven en `flexion` (fuente única del repo). Estaban
 # re-declaradas acá, en `muro_contencion` y en `cabezal_pilotes`.
-from engine.flexion import PHI_CORTE, PHI_FLEX, RHO_TEMP  # noqa: F401
+from engine.flexion import PHI_CORTE, PHI_FLEX  # noqa: F401
 
 # Topes del dimensionador de peralte. NO son límites de la norma: son el punto
 # donde una zapata deja de ser la solución y toca cambiar de tipología
@@ -120,7 +120,7 @@ def _estribos_cortante(Vu: float, b_cm: float, d_cm: float, fc: float, fy: float
     phiVc = PHI_CORTE * Vc
     Av = 2 * 0.71                                         # cm² (2 ramas Ø3/8")
     fyt = min(fy, 4200.0)                                 # C.11.4.2: fyt ≤ 420 MPa
-    raiz = math.sqrt(fc)
+    raiz = flexion.raiz_fc(fc)
     Vs = max(Vu / PHI_CORTE - Vc, 0.0)                    # Tn que deben tomar los estribos
     s_max = min(d_cm / 2.0, 60.0)                         # C.11.4.5.1
     if Vs > flexion.K_VC_PUN * raiz * b_cm * d_cm / 1000.0:   # C.11.4.5.3
@@ -164,7 +164,7 @@ def _capa(Mu: float, ancho: float, h: float, fc: float, fy: float,
         db = DB_CM[nombre]
         d = _d_util(h, db) - (db if debajo is None else debajo)
         As = veces * max(_as_flexion(Mu, ancho * 100, d, fc, fy),
-                         RHO_TEMP * ancho * 100 * h * 100)
+                         flexion.cuantia_retraccion(fy) * ancho * 100 * h * 100)
         n = max(n_min, math.ceil(As / area)) if As < math.inf else 0
         cuantia = flexion.chequeo_cuantia(n * area, ancho * 100, d, fc, fy)
         capas.append({

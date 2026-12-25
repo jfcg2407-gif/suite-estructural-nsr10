@@ -69,7 +69,7 @@ FACTOR_H_ALIVIA = 0.9
 
 # φ y las cuantías de norma se piden a `flexion`, que es la fuente única
 # del repo. Estaban re-declaradas acá y en otros dos módulos.
-from engine.flexion import PHI_CORTE, PHI_FLEX, RHO_TEMP  # noqa: F401
+from engine.flexion import PHI_CORTE, PHI_FLEX  # noqa: F401
 
 # Cuantías mínimas
 RHO_MIN_VERTICAL = 0.0012    # muros, refuerzo vertical (C.14.3.2)
@@ -574,9 +574,9 @@ def _empuje_del_suelo(reaccion: dict, x0: float, x1: float,
                      + Fb * abs(cara - b + (b - a) / 3.0))
 
 
-def _as_minimo_zapata(t_zapata: float):
+def _as_minimo_zapata(t_zapata: float, fy: float):
     """C.10.5.4: en zapatas, el de retracción y temperatura (C.7.12.2.1)."""
-    return lambda As, d, barra: RHO_TEMP * t_zapata * 1e4
+    return lambda As, d, barra: flexion.cuantia_retraccion(fy) * t_zapata * 1e4
 
 
 def acero_punta(a_punta: float, t_zapata: float, reacciones: list[dict],
@@ -607,7 +607,7 @@ def acero_punta(a_punta: float, t_zapata: float, reacciones: list[dict],
     return {"aplica": True, "Mu": Mu, "combinacion": manda["combinacion"],
             "sobrecarga": manda["sobrecarga"],
             **_acero_de_franja(max(Mu, 0.0), cortante, t_zapata, RECUBRIMIENTO_ZAPATA_CM,
-                               fc, fy, _as_minimo_zapata(t_zapata))}
+                               fc, fy, _as_minimo_zapata(t_zapata, fy))}
 
 
 def acero_talon(L_talon: float, t_zapata: float, L_base: float,
@@ -645,7 +645,7 @@ def acero_talon(L_talon: float, t_zapata: float, L_base: float,
             "sobrecarga": manda["sobrecarga"],
             **_acero_de_franja(max(Mu, 0.0), lambda d: Vu, t_zapata,
                                RECUBRIMIENTO_ZAPATA_CM, fc, fy,
-                               _as_minimo_zapata(t_zapata))}
+                               _as_minimo_zapata(t_zapata, fy))}
 
 
 def disenar(resultado_verificar: dict, t_pantalla: float, a_punta: float,

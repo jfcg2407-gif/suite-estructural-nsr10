@@ -22,6 +22,8 @@ Puro. M en kN·m, longitudes en m, f'c/fy en MPa, V en kN.
 """
 import math
 
+from engine.flexion import revisar_materiales
+
 PHI_V = 0.75
 AV_3_MM2 = 2 * 71.0       # estribo Ø3/8" (#3), 2 ramas (cm²·100 → mm²): 2×0.71 cm²
 
@@ -29,6 +31,7 @@ AV_3_MM2 = 2 * 71.0       # estribo Ø3/8" (#3), 2 ramas (cm²·100 → mm²): 2
 def momento_probable(As_cm2, b_m, d_m, fc, fy, factor_fy=1.25):
     """Momento del acero As con φ=1 y fy amplificado por `factor_fy` (kN·m):
     1.25 → Mpr (DES, C.21.5.4); 1.0 → Mn (DMO, C.21.3.3)."""
+    revisar_materiales(fc, fy, "MPa")
     if As_cm2 <= 0:
         return 0.0
     As = As_cm2 * 100.0                       # mm²
@@ -36,6 +39,12 @@ def momento_probable(As_cm2, b_m, d_m, fc, fy, factor_fy=1.25):
     fyf = factor_fy * fy                      # MPa
     a = As * fyf / (0.85 * fc * b)            # mm
     return As * fyf * (d - a / 2.0) / 1e6     # N·mm → kN·m
+
+
+def raiz_fc_mpa(fc):
+    """√f'c (MPa) hasta 8.3: en cortante (C.11.1.2) y en los traslapos (C.12.1.2)."""
+    revisar_materiales(fc, unidad="MPa")
+    return min(math.sqrt(fc), 8.3)
 
 
 def _redondea(s_mm, lo=50.0):
@@ -86,21 +95,21 @@ def s_max_cortante(d_mm, vs_MPa, fc):
     (C.11.4.5.1), y la mitad si vs = Vs/(bw·d) pasa de 0.33·√f'c (C.11.4.5.3).
     Fuente única: la usan `disenar_cortante` y, en `despiece`, vigas y columnas."""
     s_max = min(d_mm / 2.0, 600.0)
-    return s_max / 2.0 if vs_MPa > 0.33 * math.sqrt(fc) else s_max
+    return s_max / 2.0 if vs_MPa > 0.33 * raiz_fc_mpa(fc) else s_max
 
 
 def s_max_av_min(Av_mm2, bw_mm, fc, fyt):
     """Separación (mm) a la que `Av_mm2` da justo el acero mínimo de cortante,
     Av,mín = máx(0.062·√f'c; 0.35)·bw·s/fyt (C.11.4.6.3). Se exige donde
     Vu > ½·φ·Vc (C.11.4.6.1). La usan `disenar_cortante` y `despiece`."""
-    return Av_mm2 * fyt / (max(0.062 * math.sqrt(fc), 0.35) * bw_mm)
+    return Av_mm2 * min(fyt, 420.0) / (max(0.062 * raiz_fc_mpa(fc), 0.35) * bw_mm)
 
 
 def vs_maximo(fc):
     """Tope (MPa) de vs = Vs/(bw·d): 0.66·√f'c (C.11.4.7.9). Por encima no alcanza ningún
     estribo: hace falta más sección o más f'c. Fuente única: la usan `disenar_cortante`
     y, en `despiece`, vigas y columnas."""
-    return 0.66 * math.sqrt(fc)
+    return 0.66 * raiz_fc_mpa(fc)
 
 
 def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
@@ -154,7 +163,7 @@ def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
 
     # Vc = 0 en zona confinada si el sismo domina (≥ ½ Ve) — C.21.5.4.2 (SOLO DES)
     vc_cero = bool(es_des and Ve > 0 and V_cap >= 0.5 * Ve)
-    Vc_seccion = 0.17 * math.sqrt(fc) * b * d / 1000.0               # kN
+    Vc_seccion = 0.17 * raiz_fc_mpa(fc) * b * d / 1000.0             # kN
     Vc = 0.0 if vc_cero else Vc_seccion
     Vs = max(Ve / PHI_V - Vc, 0.0)             # kN
 

@@ -42,7 +42,7 @@ import math
 from engine import flexion
 
 GAMMA_CONCRETO = 2.4          # Tn/m³
-from engine.flexion import PHI_CORTE, RHO_TEMP  # fuente única  # noqa: F401
+from engine.flexion import PHI_CORTE    # fuente única
 from engine.zapatas import _vp_con_momento      # C.11.11.7, la misma de las zapatas
 
 FS_FRICCION = 2.0             # usual; el mínimo de H.4.7.2 es el de la tabla H.2.4-1 (1.5)
@@ -521,7 +521,7 @@ def acero_cabezal(Mu: float, B_cabezal: float, h_cabezal: float,
     d = _d_cabezal(h_cabezal, recubrimiento, db_cm)
     b_cm, d_cm = B_cabezal * 100.0, d * 100.0
     As = flexion.as_flexion(Mu, b_cm, d_cm, fc, fy)
-    As_min = RHO_TEMP * b_cm * h_cabezal * 100.0
+    As_min = flexion.cuantia_retraccion(fy) * b_cm * h_cabezal * 100.0
     As_req = max(As, As_min)
     cuantia = flexion.chequeo_cuantia(As_req, b_cm, d_cm, fc, fy)
 

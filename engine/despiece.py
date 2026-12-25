@@ -23,9 +23,9 @@ from __future__ import annotations
 import math
 import re
 from engine import secciones as SEC
-from engine.cortante_viga import (ancho_minimo, luz_libre_minima, s_max_av_min,
+from engine.cortante_viga import (ancho_minimo, luz_libre_minima, raiz_fc_mpa, s_max_av_min,
                                   s_max_cortante, s_max_zona_confinada, vs_maximo)
-from engine.flexion import KGCM2_POR_MPA, RHO_MAX_VIGA, chequeo_cuantia
+from engine.flexion import KGCM2_POR_MPA, RHO_MAX_VIGA, chequeo_cuantia, revisar_materiales
 
 # (nombre, área cm²) — orden preferido para proponer
 BARRAS = [
@@ -451,6 +451,7 @@ def procesar_columnas(columnas: list[dict], fc: float = 21.0,
     Los estribos son los de DMO (ver `estribos_columna`).
     Si las barras no entran en el perímetro (`caben_en_columna`) sale `cabe` en False
     y estado «error», aunque la cuantía no llegue al 4 %."""
+    revisar_materiales(fc, fyt, "MPa")
     out = []
     for c in columnas:
         b, h = _dims_cm(c.get("seccion", ""))
@@ -519,6 +520,7 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
     Si el acero de una cara no entra en una capa (C.7.6.1) sale `cabe` en False y
     estado «error». Si las barras de una cara pasan de `RHO_MAX_VIGA`, o son tantas que
     no llegan a εt = 0.004 (`flexion.chequeo_cuantia`), lo mismo en `cumple_cuantia`."""
+    revisar_materiales(fc, fy, "MPa")
     out = []
     for v in vigas:
         b, h = _dims_cm(v.get("seccion", ""))
@@ -595,9 +597,10 @@ def traslapo_clase_b(num: int, fc_MPa: float = FC_DEFAULT_MPA,
     n = int(num)
     db = NUM_DIAM_MM.get(n, 19.05) / 1000.0
     k = 2.1 if n <= 6 else 1.7
-    fc = max(float(fc_MPa or FC_DEFAULT_MPA), 17.0)     # C.1.1.1: f'c ≥ 17 MPa
+    fc, fy = float(fc_MPa or FC_DEFAULT_MPA), float(fy_MPa or FY_DEFAULT_MPA)
+    revisar_materiales(fc, fy, "MPa")
     psi_t = PSI_T_SUPERIOR if superior else 1.0
-    ld = float(fy_MPa or FY_DEFAULT_MPA) * psi_t * psi_e / (k * lam * math.sqrt(fc)) * db
+    ld = fy * psi_t * psi_e / (k * lam * raiz_fc_mpa(fc)) * db
     return round(max(1.3 * ld, 0.30), 3)                # C.12.15.1: mínimo 300 mm
 
 
