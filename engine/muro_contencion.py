@@ -26,6 +26,10 @@ CRITERIOS Y DE DÓNDE SALEN
 
     La sobrecarga es variable: empuja y no se cuenta como peso estabilizador.
 
+    Agua detrás (H.6.5): `altura_agua` y `gamma_sat` (ambos opcionales, 0 = sin agua). El
+    relleno bajo el nivel empuja con γ' y pesa γsat; el agua empuja por completo; la subpresión
+    resta del deslizamiento y suma al volcamiento. Con sismo no se calcula.
+
 VALIDACIÓN
     Contra un banco de calibración armado sobre hojas de cálculo profesionales
     de terceros. Ese banco NO está en este repositorio (vive en un proyecto
@@ -50,6 +54,7 @@ from engine import estabilidad_global, flexion
 from engine.despiece import BARRAS, DB_CM, NUM_BARRA
 
 GAMMA_CONCRETO = 2.4        # Tn/m³
+GAMMA_AGUA = estabilidad_global.GAMMA_AGUA   # Tn/m³, la del análisis global
 
 # Estabilidad en condición estática (tabla H.6.9-1 y H.6.7)
 FS_VOLCAMIENTO_MIN = 3.0
@@ -79,6 +84,10 @@ RHO_MIN_HORIZONTAL = 0.0020  # muros, refuerzo horizontal (C.14.3.3)
 RECUBRIMIENTO_ZAPATA_CM = 7.5    # colocada contra el suelo
 RECUBRIMIENTO_PANTALLA_CM = 5.0  # encofrada y en contacto con el relleno
 
+DRENAJE_H65 = ("H.6.5: el muro lleva filtros y drenaje siempre. Con el drenaje el agua "
+               "no empuja; esta cuenta la suma porque es lo que queda si el drenaje "
+               "falla o no llega.")
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 # EMPUJES
@@ -99,33 +108,55 @@ def kp_rankine(phi_grados: float) -> float:
 
 
 def empuje_activo(H: float, gamma: float, phi_grados: float = 0.0,
-                  q: float = 0.0, ka: float | None = None) -> dict:
-    """Empuje activo total sobre una pantalla de altura H.
+                  q: float = 0.0, ka: float | None = None,
+                  hw: float = 0.0, gamma_sat: float | None = None) -> dict:
+    """Empuje activo total sobre una pantalla de altura H, con agua detrás (H.6.5).
 
-    Dos componentes, cada una con su brazo:
-        relleno     Ea = ½·Ka·γ·H²        actúa a H/3 de la base (triangular)
-        sobrecarga  Eq = Ka·q·H           actúa a H/2 (rectangular)
+    Sin agua (hw = 0) es el empuje de siempre. Con el nivel del agua a `hw` sobre el fondo
+    de H, el relleno seco empuja con γ y el saturado con γ' = γsat − γw; además está el empuje
+    del agua completo:
+        seco        ½·Ka·γ·(H − hw)²                brazo hw + (H − hw)/3
+        saturado    Ka·γ·(H − hw)·hw + ½·Ka·γ'·hw²  brazos hw/2 y hw/3
+        agua        ½·γw·hw²                        brazo hw/3
+        sobrecarga  Ka·q·H                          en toda la altura, brazo H/2
+
+    `Ea` es el del suelo (seco más saturado); `Eagua`, el del agua. Los momentos van respecto
+    del fondo de H, en Tn·m/m: `M_suelo`, `M_agua`, `M_q`; `M_volcador` es su suma.
 
     Args:
         H:           altura sobre la que actúa el empuje [m]
-        gamma:       peso específico del relleno [Tn/m³]
+        gamma:       peso específico del relleno sobre el agua [Tn/m³]
         phi_grados:  ángulo de fricción interna; se ignora si se pasa `ka`
         q:           sobrecarga uniforme sobre el relleno [Tn/m²]
         ka:          coeficiente explícito. Úsalo para reproducir hojas cuyo Ka
                      no sale de Rankine; si es None se calcula desde φ.
+        hw:          nivel del agua sobre el fondo de H [m]; 0 = sin agua
+        gamma_sat:   peso específico del relleno saturado [Tn/m³]; obligatorio con agua
     """
     if H <= 0:
         raise ValueError("H debe ser > 0")
+    _validar_agua(H, hw, gamma, gamma_sat)
     k = ka_rankine(phi_grados) if ka is None else ka
+    gp = (gamma_sat - GAMMA_AGUA) if hw else 0.0
+    hs = H - hw
 
-    Ea = 0.5 * k * gamma * H * H
+    Ea_seco = 0.5 * k * gamma * hs * hs
+    Esat = k * gamma * hs * hw + 0.5 * k * gp * hw * hw
+    Eagua = 0.5 * GAMMA_AGUA * hw * hw
     Eq = k * q * H
-    E = Ea + Eq
-    # Brazo del conjunto: media ponderada de los brazos de cada componente.
-    brazo = ((Ea * H / 3.0 + Eq * H / 2.0) / E) if E else 0.0
+    Ea = Ea_seco + Esat
+    E = Ea + Eagua + Eq
 
-    return {"ka": k, "Ea": Ea, "Eq": Eq, "E": E, "brazo": brazo,
-            "M_volcador": E * brazo}
+    M_suelo = (Ea_seco * (hw + hs / 3.0) + k * gamma * hs * hw * (hw / 2.0)
+               + 0.5 * k * gp * hw * hw * (hw / 3.0))
+    M_agua = Eagua * hw / 3.0
+    M_q = Eq * H / 2.0
+    M = M_suelo + M_agua + M_q
+    brazo = M / E if E else 0.0
+
+    return {"ka": k, "Ea": Ea, "Ea_seco": Ea_seco, "Esat": Esat, "Eagua": Eagua, "Eq": Eq,
+            "E": E, "brazo": brazo, "M_suelo": M_suelo, "M_agua": M_agua, "M_q": M_q,
+            "M_volcador": M}
 
 
 def empuje_pasivo(D: float, gamma: float, phi_grados: float,
@@ -155,14 +186,16 @@ def empuje_pasivo(D: float, gamma: float, phi_grados: float,
 def pesos_muro(H: float, t_zapata: float, L_base: float, a_punta: float,
                t_pantalla: float, gamma_relleno: float,
                gamma_concreto: float = GAMMA_CONCRETO,
-               q: float = 0.0) -> dict:
+               q: float = 0.0, altura_agua: float = 0.0,
+               gamma_sat: float | None = None) -> dict:
     """Pesos estabilizadores y sus momentos respecto de la PUNTA (x=0).
 
     Se divide en tres piezas, cada una con su centroide medido desde la punta (`brazo`) y
     desde el fondo de la zapata (`altura`):
         zapata     todo el ancho L_base
         pantalla   rectángulo de espesor t_pantalla, arranca en a_punta
-        relleno    lo que queda sobre el talón, hasta la altura libre
+        relleno    lo que queda sobre el talón, hasta la altura libre; bajo el nivel del
+                   agua pesa γsat y sobre él, γ
 
     Args:
         H:           altura TOTAL del muro (pantalla + zapata) [m]
@@ -171,6 +204,8 @@ def pesos_muro(H: float, t_zapata: float, L_base: float, a_punta: float,
         a_punta:     longitud de la punta, del borde al inicio de la pantalla [m]
         t_pantalla:  espesor medio de la pantalla [m]
         q:           sobrecarga sobre el talón [Tn/m²]
+        altura_agua: nivel del agua sobre el fondo de la zapata [m]; 0 = sin agua
+        gamma_sat:   peso específico del relleno saturado [Tn/m³]; obligatorio con agua
     """
     h_pantalla = H - t_zapata
     if h_pantalla <= 0:
@@ -178,15 +213,24 @@ def pesos_muro(H: float, t_zapata: float, L_base: float, a_punta: float,
     L_talon = L_base - a_punta - t_pantalla
     if L_talon < 0:
         raise ValueError("la punta y la pantalla no caben en L_base")
+    _validar_agua(H, altura_agua, gamma_relleno, gamma_sat)
+
+    # Relleno del talón: el tramo bajo el agua va saturado (y su centroide sube y baja).
+    gsat = gamma_relleno if gamma_sat is None else gamma_sat
+    sat = min(max(altura_agua - t_zapata, 0.0), h_pantalla)
+    seco = h_pantalla - sat
+    w_relleno = seco * gamma_relleno + sat * gsat          # Tn/m² de talón
+    altura_relleno = t_zapata + ((seco * gamma_relleno * (sat + seco / 2.0)
+                                  + gsat * sat * sat / 2.0) / w_relleno
+                                 if w_relleno else h_pantalla / 2.0)
 
     piezas = [
         ("zapata",   L_base * t_zapata * gamma_concreto,     L_base / 2.0,
                      t_zapata / 2.0),
         ("pantalla", t_pantalla * h_pantalla * gamma_concreto,
                      a_punta + t_pantalla / 2.0, t_zapata + h_pantalla / 2.0),
-        ("relleno",  L_talon * h_pantalla * gamma_relleno,
-                     a_punta + t_pantalla + L_talon / 2.0,
-                     t_zapata + h_pantalla / 2.0),
+        ("relleno",  L_talon * w_relleno,
+                     a_punta + t_pantalla + L_talon / 2.0, altura_relleno),
     ]
     if q > 0 and L_talon > 0:
         piezas.append(("sobrecarga", q * L_talon,
@@ -197,7 +241,8 @@ def pesos_muro(H: float, t_zapata: float, L_base: float, a_punta: float,
     W = sum(d["W"] for d in detalle)
     M = sum(d["M"] for d in detalle)
     return {"W": W, "M_estabilizador": M, "x_resultante": (M / W if W else 0.0),
-            "L_talon": L_talon, "h_pantalla": h_pantalla, "detalle": detalle}
+            "L_talon": L_talon, "h_pantalla": h_pantalla, "detalle": detalle,
+            "w_relleno_m2": w_relleno}
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -241,6 +286,37 @@ def presiones_base(W: float, M_neto: float, L_base: float) -> dict:
             "sigma_talon": sigma_min if e >= 0 else sigma_max, "contacto": contacto}
 
 
+def _validar_agua(H: float, hw: float, gamma: float, gamma_sat: float | None) -> None:
+    """Rechaza lo que no tiene sentido con agua detrás del muro (H.6.5)."""
+    if not 0 <= hw <= H:
+        raise ValueError(f"altura_agua debe estar entre 0 y H = {H} m: {hw}")
+    if hw > 0:
+        if gamma_sat is None:
+            raise ValueError("con agua detrás hace falta gamma_sat (Tn/m³)")
+        if gamma_sat < max(gamma, GAMMA_AGUA):
+            raise ValueError(f"gamma_sat = {gamma_sat} no puede ser menor que gamma_relleno "
+                             f"({gamma}) ni que el del agua ({GAMMA_AGUA})")
+
+
+def _sin_sismo_con_agua(kh: float, hw: float) -> None:
+    """Con sismo y agua no hay cuenta: Mononobe-Okabe no incluye el empuje hidrodinámico."""
+    if kh and hw:
+        raise ValueError("con sismo no hay empuje del agua (Mononobe-Okabe no lo incluye): "
+                         "con agua detrás el cálculo no va con kh > 0")
+
+
+def _presion_caso(W: float, M_neto: float, U: float, M_U: float, L_base: float) -> dict:
+    """Presiones de un caso. σ se calcula con la carga total, sin restarle la subpresión: es
+    lo conservador y es la presión que carga la zapata. La excentricidad sale de la resultante
+    efectiva, W − U, con el momento de la subpresión (H.6.5)."""
+    p = presiones_base(W, M_neto, L_base)
+    if U:
+        e = L_base / 2.0 - (M_neto - M_U) / (W - U) if W > U else math.inf
+        p["excentricidad"] = e
+        p["dentro_tercio_central"] = abs(e) <= L_base / 6.0
+    return p
+
+
 def _peor_caso(casos: dict, L_base: float, e_B_max: float) -> tuple[dict, dict]:
     """Presiones y excentricidad que mandan entre las posiciones de la sobrecarga."""
     nombre = max(casos, key=lambda k: casos[k]["sigma_max"])
@@ -273,11 +349,18 @@ def verificar(H: float, t_zapata: float, L_base: float, a_punta: float,
               q: float = 0.0, D_empotramiento: float = 0.0,
               cohesion: float = 0.0, usar_pasivo: bool = False,
               gamma_concreto: float = GAMMA_CONCRETO,
-              ka: float | None = None) -> dict:
+              ka: float | None = None, altura_agua: float = 0.0,
+              gamma_sat: float | None = None) -> dict:
     """Estabilidad externa completa del muro en voladizo.
 
     Devuelve cada chequeo con su valor, su mínimo y su veredicto, más el detalle de
     empujes y pesos para poder rastrear de dónde salió cada número.
+
+    Con agua (H.6.5): el relleno bajo el nivel empuja y pesa como saturado, se suma el
+    empuje del agua y la subpresión ocupa la base. La subpresión (U = ½·γw·hw·L, triangular,
+    0 en la punta por el frente drenado) suma momento de volcamiento, resta peso en el
+    deslizamiento y corre la resultante efectiva de e/B; σmáx se mira con la carga total. Lo
+    que pone el agua va en `agua`. H.6.5 pide drenaje siempre: va en `drenaje`.
 
     Args:
         mu_friccion:      coeficiente de fricción base-suelo (típico tan(φ) o 0.5)
@@ -286,10 +369,18 @@ def verificar(H: float, t_zapata: float, L_base: float, a_punta: float,
         usar_pasivo:      suma el pasivo a los factores que se informan; el veredicto
                           del deslizamiento sale sin él (H.6.7(b))
         ka:               Ka explícito, para reproducir hojas que no usan Rankine
+        altura_agua:      nivel del agua detrás del muro sobre el fondo de la zapata [m];
+                          0 = sin agua
+        gamma_sat:        peso específico del relleno saturado [Tn/m³]; obligatorio con agua
     """
-    act = empuje_activo(H, gamma_relleno, phi_grados, q=q, ka=ka)
+    _validar_agua(H, altura_agua, gamma_relleno, gamma_sat)
+    act = empuje_activo(H, gamma_relleno, phi_grados, q=q, ka=ka,
+                        hw=altura_agua, gamma_sat=gamma_sat)
     pes = pesos_muro(H, t_zapata, L_base, a_punta, t_pantalla,
-                     gamma_relleno, gamma_concreto)
+                     gamma_relleno, gamma_concreto, altura_agua=altura_agua,
+                     gamma_sat=gamma_sat)
+    U = 0.5 * GAMMA_AGUA * altura_agua * L_base          # subpresión, Tn/m
+    M_U = U * 2.0 * L_base / 3.0                         # a 2L/3 de la punta
 
     pas = empuje_pasivo(D_empotramiento, gamma_relleno, phi_grados, cohesion) \
         if D_empotramiento > 0 else {"kp": kp_rankine(phi_grados), "Ep": 0.0,
@@ -297,12 +388,13 @@ def verificar(H: float, t_zapata: float, L_base: float, a_punta: float,
                                       "brazo": 0.0}
     Ep_util = pas["Ep"] if usar_pasivo else 0.0
 
-    # Volcamiento respecto de la punta
+    # Volcamiento respecto de la punta: el agua y la subpresión vuelcan
     M_est = pes["M_estabilizador"] + (Ep_util * pas["brazo"] if usar_pasivo else 0.0)
-    fs_vol = M_est / act["M_volcador"] if act["M_volcador"] else float("inf")
+    M_volc = act["M_volcador"] + M_U
+    fs_vol = M_est / M_volc if M_volc else float("inf")
 
-    # Deslizamiento: fricción en la base (+ pasivo si se decide usarlo)
-    F_friccion = pes["W"] * mu_friccion
+    # Deslizamiento: fricción sobre el peso que queda después de la subpresión
+    F_friccion = (pes["W"] - U) * mu_friccion
     F_resistente = F_friccion + Ep_util
     fs_desl, fs_sin_pasivo = (F / act["E"] if act["E"] else float("inf")
                               for F in (F_resistente, F_friccion))
@@ -310,21 +402,22 @@ def verificar(H: float, t_zapata: float, L_base: float, a_punta: float,
     # Presiones y excentricidad: la sobrecarga puede no estar, quedar solo detrás del
     # talón (empuja y no pesa) o cubrir todo el relleno. Manda la peor en cada chequeo;
     # para los dos factores de arriba siempre es la segunda.
-    casos = {"sin sobrecarga": presiones_base(pes["W"], M_est - act["Ea"] * H / 3.0, L_base)}
+    casos = {"sin sobrecarga": _presion_caso(pes["W"], M_est - (act["M_volcador"] - act["M_q"]),
+                                             U, M_U, L_base)}
     if q > 0:
         W_q = q * pes["L_talon"]
         M_q = W_q * (L_base - pes["L_talon"] / 2.0)
-        casos["detrás del talón"] = presiones_base(
-            pes["W"], M_est - act["M_volcador"], L_base)
-        casos["en todo el relleno"] = presiones_base(
-            pes["W"] + W_q, M_est + M_q - act["M_volcador"], L_base)
+        casos["detrás del talón"] = _presion_caso(
+            pes["W"], M_est - act["M_volcador"], U, M_U, L_base)
+        casos["en todo el relleno"] = _presion_caso(
+            pes["W"] + W_q, M_est + M_q - act["M_volcador"], U, M_U, L_base)
     pres, exc = _peor_caso(casos, L_base, E_B_MAX)
 
     chequeos = {
         "volcamiento": {"FS": fs_vol, "minimo": FS_VOLCAMIENTO_MIN,
                         "cumple": fs_vol >= FS_VOLCAMIENTO_MIN,
                         "M_estabilizador": M_est,
-                        "M_volcador": act["M_volcador"]},
+                        "M_volcador": M_volc},
         "deslizamiento": {"FS": fs_desl, "FS_sin_pasivo": fs_sin_pasivo,
                           "minimo": FS_DESLIZAMIENTO_MIN,
                           "cumple": fs_sin_pasivo >= FS_DESLIZAMIENTO_MIN,
@@ -335,8 +428,11 @@ def verificar(H: float, t_zapata: float, L_base: float, a_punta: float,
                                "cumple": pres["sigma_max"] <= sigma_adm},
         "desplante": _desplante(D_empotramiento),
     }
+    agua = {"altura_m": altura_agua, "gamma_sat": gamma_sat,
+            "E_agua_Tn_m": act["Eagua"], "E_suelo_bajo_agua_Tn_m": act["Esat"],
+            "U_Tn_m": U, "brazo_U_m": 2.0 * L_base / 3.0, "M_U_Tn_m": M_U}
     return {"empuje": act, "pasivo": pas, "pesos": pes, "presiones": pres,
-            "casos": casos, **chequeos,
+            "casos": casos, "agua": agua, "drenaje": DRENAJE_H65, **chequeos,
             **_veredicto(chequeos)}
 
 
@@ -467,18 +563,25 @@ def _incremento_sismico(H: float, gamma: float, phi_grados: float, kh: float,
 def acero_pantalla(h_pantalla: float, t_pantalla: float, gamma_relleno: float,
                    phi_grados: float, fc: float, fy: float, q: float = 0.0,
                    ka: float | None = None, kh: float = 0.0, kv: float = 0.0,
-                   gamma_concreto: float = GAMMA_CONCRETO) -> dict:
+                   gamma_concreto: float = GAMMA_CONCRETO,
+                   hw_pantalla: float = 0.0, gamma_sat: float | None = None) -> dict:
     """Refuerzo vertical de la pantalla, en su arranque (sección crítica).
 
     La pantalla es un voladizo empotrado en la zapata: toma todo el momento del
     empuje que actúa sobre su altura libre. Tracción en la cara del relleno.
 
-    El relleno y la sobrecarga siempre suman, así que mandan la C.9-1, la C.9-2 o, con
-    sismo, la C.9-5: 1.6 del empuje, 1.0 de la sobrecarga y 1.0 del sismo, que es el
-    incremento de Mononobe-Okabe a 0.6 de la altura más la inercia de la pantalla.
+    El relleno, el agua y la sobrecarga siempre suman, así que mandan la C.9-1, la C.9-2 o, con
+    sismo, la C.9-5: 1.6 del empuje (suelo y agua), 1.0 de la sobrecarga y 1.0 del sismo, que es
+    el incremento de Mononobe-Okabe a 0.6 de la altura más la inercia de la pantalla.
+
+    Args:
+        hw_pantalla: nivel del agua sobre el ARRANQUE de la pantalla [m]: el de la base menos
+                     el espesor de la zapata. Con sismo no se calcula (ValueError).
     """
+    _sin_sismo_con_agua(kh, hw_pantalla)
     h = h_pantalla
-    est = empuje_activo(h, gamma_relleno, phi_grados, q=q, ka=ka)
+    est = empuje_activo(h, gamma_relleno, phi_grados, q=q, ka=ka,
+                        hw=hw_pantalla, gamma_sat=gamma_sat)
     dP, M_dP = _incremento_sismico(h, gamma_relleno, phi_grados, kh, kv, q, ka)
     F_i = kh * gamma_concreto * t_pantalla * h
     acciones = {}
@@ -486,9 +589,9 @@ def acero_pantalla(h_pantalla: float, t_pantalla: float, gamma_relleno: float,
         if E and not kh:
             continue
         acciones[nombre] = (
-            FACTOR_H * est["Ea"] * h / 3.0 + L * est["Eq"] * h / 2.0
-            + E * (M_dP + F_i * h / 2.0),
-            FACTOR_H * est["Ea"] + L * est["Eq"] + E * (dP + F_i))
+            FACTOR_H * (est["M_suelo"] + est["M_agua"]) + L * est["M_q"]
+            + E * (M_dP + F_i * h / 2),
+            FACTOR_H * (est["Ea"] + est["Eagua"]) + L * est["Eq"] + E * (dP + F_i))
     combinacion = max(acciones, key=lambda k: acciones[k][0])
     Mu = acciones[combinacion][0]
     Vu = max(V for _, V in acciones.values())
@@ -516,7 +619,8 @@ def acero_pantalla(h_pantalla: float, t_pantalla: float, gamma_relleno: float,
 def reacciones_mayoradas(pesos: dict, t_zapata: float, L_base: float,
                          gamma_relleno: float, phi_grados: float, q: float = 0.0,
                          ka: float | None = None, kh: float = 0.0,
-                         kv: float = 0.0) -> list[dict]:
+                         kv: float = 0.0, altura_agua: float = 0.0,
+                         gamma_sat: float | None = None) -> list[dict]:
     """Presión del suelo bajo la zapata con cada combinación mayorada (C.15.2.1).
 
     No es la de servicio por un factor: el empuje se mayora más que el peso y la
@@ -525,14 +629,20 @@ def reacciones_mayoradas(pesos: dict, t_zapata: float, L_base: float,
     los dos. La sobrecarga puede no estar, quedar detrás del talón o cubrir todo el
     relleno; con sismo, no estar o cubrirlo todo, como en `verificar_sismo`.
 
+    Con agua, la presión es la TOTAL (la que carga la zapata): la subpresión es parte de
+    ella, y la losa recibe la misma distribución lineal. El agua entra en el empuje y en el
+    peso del talón (saturado bajo el nivel), que vienen en `pesos`.
+
     Args:
-        pesos: salida de `pesos_muro`, sin sobrecarga
+        pesos: salida de `pesos_muro`, sin sobrecarga, con el mismo agua
+        altura_agua, gamma_sat: el agua de `pesos` y su peso saturado (para el empuje)
 
     Returns:
         una por caso: `presiones_base` con las cargas mayoradas, más `combinacion`,
         `sobrecarga`, la carga total `W` y las que bajan sobre la zapata [Tn/m²]:
         `w_zapata` en todo el ancho y `w_talon` sobre el talón.
     """
+    _sin_sismo_con_agua(kh, altura_agua)
     H = pesos["h_pantalla"] + t_zapata
     piezas = {d["pieza"]: d for d in pesos["detalle"]}
     L_talon = pesos["L_talon"]
@@ -547,8 +657,9 @@ def reacciones_mayoradas(pesos: dict, t_zapata: float, L_base: float,
                 lugares.append(("detrás del talón", q, 0.0))
             lugares.append(("en todo el relleno", q, q))
         for lugar, q_empuja, q_pesa in lugares:
-            est = empuje_activo(H, gamma_relleno, phi_grados, q=q_empuja, ka=ka)
-            M_volc = FACTOR_H * est["Ea"] * H / 3.0 + L * est["Eq"] * H / 2.0
+            est = empuje_activo(H, gamma_relleno, phi_grados, q=q_empuja, ka=ka,
+                                hw=altura_agua, gamma_sat=gamma_sat)
+            M_volc = FACTOR_H * (est["M_suelo"] + est["M_agua"]) + L * est["M_q"]
             if E:
                 M_volc += E * _incremento_sismico(H, gamma_relleno, phi_grados, kh, kv,
                                                   q_empuja, ka)[1]
@@ -566,7 +677,7 @@ def reacciones_mayoradas(pesos: dict, t_zapata: float, L_base: float,
                     **presiones_base(W, M - M_volc, L_base), "W": W,
                     "combinacion": nombre, "sobrecarga": lugar,
                     "w_zapata": (D - sube) * piezas["zapata"]["W"] / L_base,
-                    "w_talon": ((F_H - sube) * gamma_relleno * pesos["h_pantalla"]
+                    "w_talon": ((F_H - sube) * pesos["w_relleno_m2"]
                                 + (L - sube) * q_pesa)})
     return casos
 
@@ -668,11 +779,13 @@ def disenar(resultado_verificar: dict, t_pantalla: float, a_punta: float,
 
     Recibe el resultado de `verificar` en vez de recalcular: así es imposible
     diseñar el acero de un muro que no pasó estabilidad sin enterarse — el
-    veredicto viaja en la respuesta.
+    veredicto viaja en la respuesta. El agua (su nivel y su γsat) se toma de ese mismo
+    resultado, en `agua`, para que no pueda haber dos versiones distintas.
 
     Con `kh` (y `kv`), los mismos de `verificar_sismo`, entran las combinaciones con
     sismo. Sin ellos el acero es solo el de las cargas permanentes y la sobrecarga.
     """
+    agua = resultado_verificar["agua"]
     mo = kae_mononobe_okabe(phi_grados, kh, kv)
     if not mo["valido"]:
         return {"valido": False, "motivo": mo["motivo"]}
@@ -682,9 +795,13 @@ def disenar(resultado_verificar: dict, t_pantalla: float, a_punta: float,
 
     pantalla = acero_pantalla(pes["h_pantalla"], t_pantalla, gamma_relleno,
                               phi_grados, fc, fy, q=q, ka=ka, kh=kh, kv=kv,
-                              gamma_concreto=gamma_concreto)
+                              gamma_concreto=gamma_concreto,
+                              hw_pantalla=max(agua["altura_m"] - t_zapata, 0.0),
+                              gamma_sat=agua["gamma_sat"])
     reacciones = reacciones_mayoradas(pes, t_zapata, L_base, gamma_relleno,
-                                      phi_grados, q=q, ka=ka, kh=kh, kv=kv)
+                                      phi_grados, q=q, ka=ka, kh=kh, kv=kv,
+                                      altura_agua=agua["altura_m"],
+                                      gamma_sat=agua["gamma_sat"])
     punta = acero_punta(a_punta, t_zapata, reacciones, fc, fy)
     talon = acero_talon(pes["L_talon"], t_zapata, L_base, reacciones, fc, fy)
 
@@ -904,8 +1021,13 @@ def verificar_sismo(H: float, t_zapata: float, L_base: float, a_punta: float,
                     cohesion: float = 0.0,
                     gamma_concreto: float = GAMMA_CONCRETO,
                     phi_cimentacion: float | None = None,
-                    gamma_cimentacion: float | None = None) -> dict:
+                    gamma_cimentacion: float | None = None,
+                    altura_agua: float = 0.0,
+                    gamma_sat: float | None = None) -> dict:
     """Estabilidad del muro con sismo, análisis seudoestático (H.6.8).
+
+    Con agua detrás no se calcula: Mononobe-Okabe no incluye el empuje hidrodinámico, y
+    `altura_agua` > 0 da ValueError. El agua se revisa en `verificar`, sin sismo.
 
     Actúan el empuje de Mononobe-Okabe y la inercia `kh·W` del muro, del relleno sobre
     el talón y de la sobrecarga, cada una en su centroide. La sobrecarga puede no estar
@@ -925,6 +1047,9 @@ def verificar_sismo(H: float, t_zapata: float, L_base: float, a_punta: float,
         D_empotramiento:  profundidad de la base bajo el terreno del frente [m]. Es para
                           el desplante de H.6.7(a); en la llave no cuenta
     """
+    if altura_agua:
+        raise ValueError("con sismo no hay empuje del agua (Mononobe-Okabe no lo incluye): "
+                         "no se calcula con altura_agua > 0")
     kpe = None
     if d_llave > 0:
         if phi_cimentacion is None or gamma_cimentacion is None:

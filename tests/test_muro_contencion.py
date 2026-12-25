@@ -14,6 +14,7 @@ Los tres hallazgos de esa verificación, que están fijados abajo como pruebas:
                               Por eso el módulo acepta `ka` explícito.
 """
 import math
+import random
 import sys
 import unittest
 from pathlib import Path
@@ -1019,6 +1020,198 @@ class TestEstabilidadGlobalDelMuro(unittest.TestCase):
                                          radios=(1.0, 1.0, 1))
         self.assertFalse(r["valido"])
         self.assertIn("sobrecarga", r)
+
+
+class TestAguaDetrasDelMuro(unittest.TestCase):
+    """H.6.5: agua detrás del muro. Con altura_agua = 0 todo queda como antes. Con agua, el
+    relleno bajo el nivel freático empuja con γ' = γsat − γw, se suma el empuje del agua
+    completo, la subpresión ocupa la base y el relleno saturado pesa más."""
+
+    MURO = dict(H=4.0, t_zapata=0.4, L_base=3.0, a_punta=0.6, t_pantalla=0.3,
+                gamma_relleno=1.8, phi_grados=30.0, sigma_adm=30.0, mu_friccion=0.6,
+                D_empotramiento=1.0)
+
+    def test_contra_la_integracion(self):
+        """60 muros al azar, sumando tajadas de 1 cm o menos: empujes en la altura, pesos y
+        subpresión en la base. Sin fórmulas de resultantes."""
+        azar = random.Random(65)
+        for _ in range(60):
+            H, tz = azar.uniform(2, 6), azar.uniform(0.3, 0.6)
+            L = H * azar.uniform(0.55, 0.95)
+            a, tp, phi = L * azar.uniform(0.1, 0.3), azar.uniform(0.2, 0.5), azar.uniform(26, 36)
+            g, q, hw = azar.uniform(1.6, 1.9), azar.choice((0, 0.5, 1.0)), H * azar.uniform(0.05, 1)
+            gs, n = g + azar.uniform(0.05, 0.3), 600
+            r = verificar(H, tz, L, a, tp, g, phi, 20.0, 0.5, q=q, altura_agua=hw, gamma_sat=gs)
+            ka, dz, dx = math.tan(math.radians(45 - phi / 2)) ** 2, H / n, L / n
+            suelo = agua = M_suelo = M_agua = U = M_U = 0.0
+            for i in range(n):
+                z, x = (i + 0.5) * dz, (i + 0.5) * dx
+                u = max(hw - z, 0.0)
+                total = g * (H - z) if z > hw else g * (H - hw) + gs * (hw - z)
+                suelo, M_suelo = suelo + ka * (total - u) * dz, M_suelo + ka * (total - u) * z * dz
+                agua, M_agua = agua + u * dz, M_agua + u * z * dz
+                U, M_U = U + hw * x / L * dx, M_U + hw * x / L * x * dx
+            talon, sat = L - a - tp, max(hw - tz, 0.0)
+            w_talon = g * (H - tz - sat) + gs * sat
+            pesos = {"zapata": (2.4 * tz * L, L / 2), "pantalla": (2.4 * tp * (H - tz), a + tp / 2),
+                     "relleno": (w_talon * talon, L - talon / 2)}
+
+            def carga(D, F_H, extra):
+                piezas = [((F_H if k == "relleno" else D) * W, x) for k, (W, x) in pesos.items()]
+                piezas.append((extra * talon, L - talon / 2))
+                return sum(W for W, _ in piezas), sum(W * x for W, x in piezas)
+
+            W, M = carga(1, 1, 0)
+            Eq, M_q = ka * q * H, ka * q * H ** 2 / 2
+            self.assertAlmostEqual(r["volcamiento"]["FS"] / (M / (M_suelo + M_agua + M_q + M_U)), 1, places=3)
+            self.assertAlmostEqual(r["deslizamiento"]["FS"] / ((W - U) * 0.5 / (suelo + agua + Eq)), 1, places=3)
+            lugares = ((0, 0), (1, 0), (1, 1)) if q else ((0, 0),)
+            e = []
+            for empuja, pesa in lugares:
+                W, M = carga(1, 1, q * pesa)
+                e.append(L / 2 - (M - M_suelo - M_agua - empuja * M_q - M_U) / (W - U) if W > U else math.inf)
+            self.assertAlmostEqual(r["excentricidad"]["e_B"], max(map(abs, e)) / L, places=3)
+            # las reacciones mayoradas: carga total, su lugar y lo que baja sobre el talón
+            casos = iter(reacciones_mayoradas(r["pesos"], tz, L, g, phi, q=q, altura_agua=hw, gamma_sat=gs))
+            for D, viva in ((1.4, 0.0), (1.2, 1.6), (0.9, 0.0)):
+                for empuja, pesa in lugares if viva else ((0, 0),):
+                    for F_H in (0.9, 1.6):
+                        W, M = carga(D, F_H, viva * q * pesa)
+                        caso = next(casos)
+                        self.assertAlmostEqual(caso["W"] / W, 1, places=9)
+                        M -= 1.6 * (M_suelo + M_agua) + viva * empuja * M_q
+                        self.assertAlmostEqual(caso["excentricidad"] / L, 0.5 - M / W / L, places=3)
+                        self.assertAlmostEqual(caso["w_talon"], F_H * w_talon + viva * q * pesa, places=9)
+            self.assertIsNone(next(casos, None))
+
+    def test_sin_agua_el_resultado_es_el_de_hoy(self):
+        self.assertEqual(verificar(**self.MURO), verificar(**self.MURO, altura_agua=0.0))
+
+    def test_empuje_con_agua_a_media_altura(self):
+        # Ka = 1/3. Seco: ½·Ka·γ·2² = 1,2 con brazo 2,667. Bajo el agua: Ka·γ·2·2 = 2,4 con brazo 1;
+        # Ka·½·γ'·2² = 0,667 con brazo 0,667 (γ' = 1,0). Agua: ½·γw·2² = 2,0 con brazo 0,667.
+        e = empuje_activo(4.0, 1.8, 30.0, hw=2.0, gamma_sat=2.0)
+        self.assertAlmostEqual(e["Ea"], 1.2 + 2.4 + 2 / 3, places=4)
+        self.assertAlmostEqual(e["Eagua"], 2.0, places=6)
+        self.assertAlmostEqual(e["E"], 6.2667, places=4)
+        self.assertAlmostEqual(e["M_volcador"], 72.376 / 9.81, places=4)
+        self.assertAlmostEqual(e["brazo"], e["M_volcador"] / e["E"], places=9)
+
+    def test_agua_hasta_arriba_con_gamma_sat_igual_al_agua_deja_solo_agua(self):
+        # γ = γsat = γw: el relleno no pesa de más que el agua (γ' = 0)
+        e = empuje_activo(4.0, 1.0, 30.0, hw=4.0, gamma_sat=1.0)
+        self.assertAlmostEqual(e["Ea"], 0.0, places=12)
+        self.assertAlmostEqual(e["E"], 8.0, places=9)
+        self.assertAlmostEqual(e["brazo"], 4.0 / 3.0, places=9)
+
+    def test_gamma_sat_igual_al_agua_quita_el_peso_efectivo_bajo_el_nivel(self):
+        # γ = γsat = γw = 1: seco ½·(1/3)·1·2² = 0,667 y rectángulo (1/3)·1·2·2 = 1,333; sin
+        # triángulo saturado, que sería ½·(1/3)·γ'·2² con γ' = 0.
+        e = empuje_activo(4.0, 1.0, 30.0, hw=2.0, gamma_sat=1.0)
+        self.assertAlmostEqual(e["Ea"], 2.0, places=9)
+        self.assertAlmostEqual(e["Esat"], 4 / 3, places=9)
+
+    def test_cuenta_a_mano_con_agua_a_media_altura(self):
+        r = verificar(**self.MURO, altura_agua=2.0, gamma_sat=2.0)
+        self.assertAlmostEqual(r["volcamiento"]["FS"], 2.5498, places=3)
+        self.assertAlmostEqual(r["deslizamiento"]["FS_sin_pasivo"], 1.6039, places=3)
+        self.assertAlmostEqual(r["excentricidad"]["e_B"], 0.0875, places=4)
+        self.assertAlmostEqual(r["presiones"]["sigma_max"], 8.5145, places=3)
+        self.assertAlmostEqual(r["agua"]["U_Tn_m"], 3.0, places=9)
+        self.assertAlmostEqual(r["agua"]["E_agua_Tn_m"], 2.0, places=9)
+        self.assertEqual(r["no_cumple"], ["volcamiento"])
+        self.assertFalse(r["cumple_todo"])
+
+    def test_la_subpresion_resta_del_peso_en_el_deslizamiento(self):
+        r = verificar(**self.MURO, altura_agua=2.0, gamma_sat=2.0)
+        W = r["pesos"]["W"]
+        self.assertAlmostEqual(r["deslizamiento"]["F_resistente"], (W - 3.0) * 0.6, places=9)
+
+    def test_la_subpresion_suma_al_volcamiento(self):
+        r = verificar(**self.MURO, altura_agua=2.0, gamma_sat=2.0)
+        M_est = r["volcamiento"]["M_estabilizador"]
+        self.assertAlmostEqual(r["volcamiento"]["M_volcador"], r["empuje"]["M_volcador"]
+                               + 3.0 * 2 * 3.0 / 3, places=9)
+        self.assertAlmostEqual(r["volcamiento"]["FS"], M_est / r["volcamiento"]["M_volcador"],
+                               places=12)
+
+    def test_sigma_max_con_la_carga_total_y_la_excentricidad_con_la_efectiva(self):
+        # σmáx se revisa con la carga total (no se le resta la subpresión). e/B sale de la
+        # resultante efectiva. Aquí la resultante cae hacia la punta, donde la subpresión vale
+        # cero: la presión de la punta no cambia y el σmáx efectivo da lo mismo (8,51).
+        r = verificar(**self.MURO, altura_agua=2.0, gamma_sat=2.0)
+        self.assertAlmostEqual(r["presiones"]["sigma_max"], 8.5145, places=3)
+        W_efectivo, e = r["pesos"]["W"] - 3.0, r["excentricidad"]["e"]
+        self.assertGreater(e, 0.0)
+        sigma_toe_efectiva = W_efectivo / 3.0 * (1 + 6 * e / 3.0)
+        self.assertAlmostEqual(sigma_toe_efectiva, r["presiones"]["sigma_max"], places=3)
+
+    def test_si_el_talon_manda_la_subpresion_no_baja_sigma_max(self):
+        # Resultante hacia el talón: la subpresión bajaría el σ del talón en γw·hw (0,40). No se
+        # resta: σmáx queda con la carga total (3,89); la efectiva daría 3,49.
+        r = verificar(H=2.0, t_zapata=0.4, L_base=3.7, a_punta=0.3, t_pantalla=0.25,
+                      gamma_relleno=1.8, phi_grados=36.0, sigma_adm=30.0, mu_friccion=0.6,
+                      D_empotramiento=1.0, altura_agua=0.4, gamma_sat=2.0)
+        c = r["casos"]["sin sobrecarga"]
+        self.assertLess(c["excentricidad"], 0.0)
+        self.assertAlmostEqual(c["sigma_max"], 3.8884, places=3)
+        self.assertAlmostEqual(c["sigma_max"], c["sigma_talon"], places=9)
+        self.assertAlmostEqual(c["sigma_talon"] - 0.4, 3.4884, places=3)
+
+    def test_talon_saturado_pesa_con_gamma_sat_bajo_el_agua(self):
+        p = pesos_muro(4.0, 0.4, 3.0, 0.6, 0.3, 1.8, altura_agua=2.0, gamma_sat=2.0)
+        self.assertAlmostEqual(p["w_relleno_m2"], 2 * 1.8 + 1.6 * 2.0, places=9)
+        self.assertAlmostEqual(p["W"] - pesos_muro(4.0, 0.4, 3.0, 0.6, 0.3, 1.8)["W"],
+                               2.1 * 1.6 * (2.0 - 1.8), places=6)
+        # su centro, sobre la zapata: (3.6·2.6 + 3.2·0.8)/6.8 = 1.753
+        self.assertAlmostEqual(p["detalle"][2]["altura"], 0.4 + 11.92 / 6.8, places=9)
+
+    def test_pantalla_lleva_el_agua_que_queda_sobre_la_zapata(self):
+        # La pantalla mide 3,6 m desde el arranque. El agua está a 2,0 m de la base, es decir
+        # 1,6 m sobre el arranque (hw_pantalla = 2,0 − 0,4). Bajo ella, 2,0 m de suelo seco.
+        # Momento en el arranque, con factor 1,6: seco 2,720 + rect 1,536 + tri 0,228 + agua 0,683
+        # = 5,166 ×1,6 = 8,266. Cortante: 1,6 ×(1,200 + 1,920 + 0,427 + 1,280) = 7,723.
+        d = acero_pantalla(3.6, 0.3, 1.8, 30.0, 210.0, 4200.0, hw_pantalla=1.6, gamma_sat=2.0)
+        self.assertAlmostEqual(d["Mu"], 8.266, places=2)
+        self.assertAlmostEqual(d["Vu"], 7.723, places=2)
+
+    def test_disenar_toma_el_agua_del_resultado_de_verificar(self):
+        r = verificar(**self.MURO, altura_agua=2.0, gamma_sat=2.0)
+        d = disenar(r, t_pantalla=0.3, a_punta=0.6, t_zapata=0.4, L_base=3.0,
+                    gamma_relleno=1.8, phi_grados=30.0, fc=210.0, fy=4200.0)
+        self.assertAlmostEqual(d["pantalla"]["Mu"], 8.266, places=2)
+
+    def test_validaciones_del_agua(self):
+        with self.assertRaises(ValueError):
+            verificar(**self.MURO, altura_agua=-0.1, gamma_sat=2.0)
+        with self.assertRaises(ValueError):
+            verificar(**self.MURO, altura_agua=4.5, gamma_sat=2.0)
+        with self.assertRaises(ValueError):
+            verificar(**self.MURO, altura_agua=2.0)
+        with self.assertRaises(ValueError):
+            verificar(**{**self.MURO, "gamma_relleno": 1.8}, altura_agua=2.0, gamma_sat=1.7)
+        with self.assertRaises(ValueError):
+            verificar(**{**self.MURO, "gamma_relleno": 0.8}, altura_agua=2.0, gamma_sat=0.9)
+
+    def test_con_sismo_y_agua_no_se_calcula(self):
+        with self.assertRaises(ValueError):
+            verificar_sismo(H=4.0, t_zapata=0.4, L_base=3.0, a_punta=0.6, t_pantalla=0.3,
+                            gamma_relleno=1.8, phi_grados=30.0, sigma_adm=30.0,
+                            mu_friccion=0.6, kh=0.2, altura_agua=2.0, gamma_sat=2.0)
+        with self.assertRaises(ValueError):
+            acero_pantalla(3.6, 0.3, 1.8, 30.0, 210.0, 4200.0, hw_pantalla=1.6,
+                           gamma_sat=2.0, kh=0.2)
+        # con el agua por debajo del arranque de la pantalla también empuja en la zapata
+        r = verificar(**self.MURO, altura_agua=0.3, gamma_sat=2.0)
+        with self.assertRaises(ValueError):
+            disenar(r, t_pantalla=0.3, a_punta=0.6, t_zapata=0.4, L_base=3.0, gamma_relleno=1.8,
+                    phi_grados=30.0, fc=210.0, fy=4200.0, kh=0.2)
+
+    def test_la_respuesta_dice_que_pone_el_agua_y_recuerda_el_drenaje(self):
+        r = verificar(**self.MURO, altura_agua=2.0, gamma_sat=2.0)
+        self.assertIn("H.6.5", r["drenaje"])
+        self.assertIn("drenaje", r["drenaje"])
+        self.assertEqual(verificar(**self.MURO)["agua"]["altura_m"], 0.0)
 
 
 if __name__ == "__main__":
