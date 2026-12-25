@@ -30,6 +30,7 @@ from engine.cabezal_pilotes import (FS_LIMITE, acero_cabezal, beta_desde_phi,
                                      punzonamiento_cabezal, reparto_cargas,
                                      bloque_traccion_grupo, traccion_pilote,
                                      verificar_cabezal, verificar_traccion)
+from engine.memoria import memoria_cabezal
 
 # Estratos de la hoja CHH BARCELONA
 ESTRATO_1 = {"c": 1.300, "espesor": 2.0}
@@ -444,7 +445,8 @@ class TestCabezalCompleto(unittest.TestCase):
         r = self._correr()
         self.assertIsNone(r["cumple_todo"])
         self.assertEqual(r["no_cumple"], [])
-        self.assertEqual(r["falta"], ["punzonamiento de la columna", "cortante en una dirección", "flexión"])
+        self.assertEqual(r["falta"], ["punzonamiento de la columna", "cortante en una dirección", "flexión",
+                          "anclaje de la parrilla (C.15.6)"])
         # si algo de lo que sí se miró falla, no cumple
         self.assertIs(self._correr(Q_adm_pilote=50.0)["cumple_todo"], False)
 
@@ -898,6 +900,59 @@ class TestPunzonamientoDeLaColumna(unittest.TestCase):
         self.assertIn("se sale del cabezal", pc["motivo"])
         self.assertEqual(r["falta"], [])              # lo cubre el corte de lado a lado
         self.assertIn("cortante_x", r)
+
+
+class TestAnclajeYArranques(unittest.TestCase):
+    """C.15.6 y C.15.8, con las mismas funciones de las zapatas. Cabezal de 2×2 pilotes de 50 cm a
+    1.50 m: mide 2.30 m, y con una columna de 50 cm quedan 90 − 7.5 = 82.5 cm para anclar."""
+
+    def _r(self, **kw):
+        return verificar_cabezal(**{**TestNormaDelCabezal.BASE, **kw})
+
+    def test_la_parrilla_va_con_gancho_si_recta_no_entra(self):
+        """#8 con f'c 21 y fy 420, a mano: recta, 420/(1.1·√21·2.5)·25.4 = 847 mm; con gancho,
+        0.7·0.24·420/√21·25.4 = 391. Con #6, recta: 0.8·420/(1.1·√21·2.5)·19.1 = 509."""
+        for db, recta, gancho, forma in ((2.54, 84.0, 38.8, "con gancho"), (1.91, 50.5, 29.2, "rectas")):
+            r = self._r(db_cm=db)
+            for eje in "xy":
+                an = r[f"anclaje_{eje}"]
+                self.assertAlmostEqual(an["hay"], 82.5)
+                self.assertAlmostEqual(an["recta"], recta, delta=0.6)
+                self.assertAlmostEqual(an["gancho"], gancho, delta=0.4)
+                self.assertEqual(an["forma"], forma)
+
+    def test_si_ni_con_gancho_entra_no_cumple(self):
+        """Con una columna de 1.45 m quedan 42.5 − 7.5 = 35 cm, y el gancho de la #8 pide 39."""
+        r = self._r(c_columna=1.45, P=60.0)
+        self.assertEqual((r["anclaje_x"]["hay"], r["anclaje_x"]["forma"]), (35.0, "no alcanza"))
+        self.assertIn("anclaje de la parrilla en x (C.15.6)", r["no_cumple"])
+
+    def test_cada_direccion_con_su_largo(self):
+        """3×2: en X hay medio paso entre pilotes más que en Y."""
+        r = self._r(m=3, n=2)
+        self.assertAlmostEqual(r["anclaje_x"]["hay"] - r["anclaje_y"]["hay"],
+                               100 * (r["geometria"]["Bx"] - r["geometria"]["By"]) / 2)
+
+    def test_el_paso_de_la_columna(self):
+        """Pu = 384 Tn. Por aplastamiento pasan 0.65·0.85·210·2500/1000 = 290 y el resto, por barras:
+        93.9·1000/(0.65·4200) = 34.4 cm². Las #8 piden 55 cm y en 90 de alto hay 77."""
+        self.assertIsNone(self._r()["arranques"])
+        for barras, ok in (((12, 8), True), ((6, 8), False)):                    # 61.2 y 30.6 cm²
+            r = self._r(arranques=barras)
+            u = r["arranques"]
+            self.assertAlmostEqual(u["apoyo"], 290.1, delta=0.1)
+            self.assertAlmostEqual(u["As_pide"], 34.4, delta=0.1)
+            self.assertAlmostEqual(u["hay"], 90 - 7.5 - 2 * 2.54)
+            self.assertAlmostEqual(u["largo"], 55.3, delta=0.1)
+            self.assertIs(u["cumple"], ok)
+            self.assertEqual("arranques de la columna (C.15.8)" in r["no_cumple"], not ok)
+
+    def test_la_memoria_lo_dice(self):
+        sin, con = (memoria_cabezal(self._r(**k)) for k in ({}, {"arranques": (12, 8)}))
+        for texto in (sin, con):
+            self.assertIn("con gancho   (hay 82 cm; rectas piden 84 y con gancho 39)", texto)
+        self.assertIn("paso de la carga de la columna (C.15.8): faltan sus barras", sin)
+        self.assertNotIn("C.15.8): faltan", con)
 
 
 class TestNormaDelCabezal(unittest.TestCase):

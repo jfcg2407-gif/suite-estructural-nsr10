@@ -462,6 +462,9 @@ def memoria_cabezal(resultado: dict, capacidad: dict | None = None,
             L.append(_dato("As requerido", fl["As_req_cm2"], "cm²",
                            "NO CUMPLE: la sección no alcanza" if not alcanza else
                            "manda el mínimo" if fl["manda_minimo"] else ""))
+            an = resultado[f"anclaje_{eje}"]
+            L.append(f"  {'anclaje de la parrilla (C.15.6)':<34}{an['forma']}   (hay "
+                     f"{an['hay']:.0f} cm; rectas piden {an['recta']:.0f} y con gancho {an['gancho']:.0f})")
             L.append(_tope("Vu a d de la cara", co["Vu"], co["phiVc"],
                            co["Vu"] <= co["phiVc"], "Tn"))
             L.append(_tope("Vu en la cara (CR15.5.4)", co["Vu_cara"], co["phiVc_cara"],
@@ -497,9 +500,10 @@ def memoria_cabezal(resultado: dict, capacidad: dict | None = None,
         faltantes.append("capacidad geotécnica del pilote")
     if not traccion and rep["hay_traccion"]:
         faltantes.append("arrancamiento de los pilotes traccionados")
+    if not resultado.get("arranques"):
+        faltantes.append("paso de la carga de la columna (C.15.8): faltan sus barras")
     faltantes += ["capacidad del grupo como bloque (H.4.4.1)", "asentamiento del grupo", "carga lateral y momento en el pilote",
                   "refuerzo longitudinal del pilote", "efecto de fricción negativa",
-                  "anclaje de la parrilla (C.15.6) y paso de la carga de la columna (C.15.8)",
                   "peso del suelo encima del cabezal, si no viene en P"]
     for f in faltantes:
         L.append(f"  · {f}")

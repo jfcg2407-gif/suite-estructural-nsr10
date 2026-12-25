@@ -43,7 +43,7 @@ from engine import flexion
 
 GAMMA_CONCRETO = 2.4          # Tn/m³
 from engine.flexion import PHI_CORTE    # fuente única
-from engine.zapatas import _vp_con_momento      # C.11.11.7, la misma de las zapatas
+from engine.zapatas import _anclaje, _entra, _union, _vp_con_momento      # las de las zapatas
 
 FS_FRICCION = 2.0             # usual; el mínimo de H.4.7.2 es el de la tabla H.2.4-1 (1.5)
 FS_PUNTA = 3.0                # tabla H.4.7-1, carga muerta + viva normal
@@ -351,7 +351,8 @@ def verificar_cabezal(P: float, Mx: float, My: float, m: int, n: int,
                       fy: float = 4200.0,
                       ultimas: tuple[float, float, float] | None = None,
                       fc_pilote: float | None = None, con_sismo: bool = False,
-                      db_cm: float = DB_PARRILLA) -> dict:
+                      db_cm: float = DB_PARRILLA,
+                      arranques: tuple[int, int] | None = None) -> dict:
     """Chequeo del grupo y del cabezal, con cada cosa por separado.
 
     Args:
@@ -366,7 +367,11 @@ def verificar_cabezal(P: float, Mx: float, My: float, m: int, n: int,
         con_sismo: si las de servicio incluyen el sismo, D + L + 0.7E (0.33·f'c·Ag en la
                    ecuación C.15-4).
         db_cm:     la barra más gruesa de la parrilla [cm].
+        arranques: las barras de la columna, (cuántas, número): (8, 6) son 8 #6. Con ellas
+                   se revisa cómo pasa la carga al cabezal (C.15.8).
 
+    `anclaje_x` y `anclaje_y` dicen si la parrilla va recta o con gancho desde la cara de la
+    columna (C.15.6), con las barras de `db_cm`.
     `no_cumple` es la lista de lo que falla y `falta`, la de lo que no se pudo revisar.
     `cumple_todo` es True, False o, si nada falla pero falta algo, None.
     """
@@ -425,10 +430,23 @@ def verificar_cabezal(P: float, Mx: float, My: float, m: int, n: int,
             resultado[f"cortante_{eje}"] = co
             revisado[f"cortante en {eje}"] = co["cumple"]
             revisado[f"flexión en {eje}"] = fl["cuantia"]["seccion_suficiente"]
+            As = fl["As_req_cm2"]                       # infinito si el momento no cabe
+            n = math.ceil(As / (math.pi / 4 * db_cm ** 2)) if math.isfinite(As) else 1
+            largo = geom["Bx" if eje == "x" else "By"]
+            an = _anclaje({"d": d * 100.0, "n": n, "db": db_cm, "uso": 1.0}, mo["Mu"], ancho,
+                          (largo - c_columna) / 2, h_cabezal, fc, fy)
+            resultado[f"anclaje_{eje}"] = an
+            revisado[f"anclaje de la parrilla en {eje} (C.15.6)"] = an["forma"] != "no alcanza"
+        union = _entra(_union(arranques, ultimas[0], (c_columna, c_columna), fc, fy), h_cabezal,
+                       {"db": db_cm}, {"db": db_cm})["union"]
+        resultado["arranques"] = union
+        if union:
+            revisado["arranques de la columna (C.15.8)"] = union["cumple"]
 
     resultado["no_cumple"] = [k for k, ok in revisado.items() if not ok]
     resultado["falta"] = [] if con_columna else ["punzonamiento de la columna",
-                                                 "cortante en una dirección", "flexión"]
+                                                 "cortante en una dirección", "flexión",
+                                                 "anclaje de la parrilla (C.15.6)"]
     resultado["cumple_todo"] = (False if resultado["no_cumple"]
                                 else None if resultado["falta"] else True)
     return resultado
