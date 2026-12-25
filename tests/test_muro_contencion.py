@@ -1214,5 +1214,71 @@ class TestAguaDetrasDelMuro(unittest.TestCase):
         self.assertEqual(verificar(**self.MURO)["agua"]["altura_m"], 0.0)
 
 
+class TestTalonInvertido(unittest.TestCase):
+    """Talón con tracción abajo: la reacción vence al peso del talón en alguna combinación. La
+    cara inferior lo toma (recubrimiento de zapata y mínimo de C.10.5.4). Pasa en muros anchos
+    con un relleno que empuja poco."""
+
+    INVERTIDO = dict(H=2.817, t_zapata=0.345, L_base=4.177, a_punta=1.618, t_pantalla=0.443,
+                     gamma_relleno=1.463, phi_grados=43.86, sigma_adm=11.68, mu_friccion=0.537,
+                     D_empotramiento=1.0)
+
+    def _talon(self, muro, q):
+        r = verificar(**muro, q=q)
+        pes = r["pesos"]
+        reac = reacciones_mayoradas(pes, muro["t_zapata"], muro["L_base"],
+                                    muro["gamma_relleno"], muro["phi_grados"], q=q)
+        return acero_talon(pes["L_talon"], muro["t_zapata"], muro["L_base"], reac, 210.0, 4200.0)
+
+    def test_el_momento_invertido_va_a_la_cara_inferior(self):
+        t = self._talon(self.INVERTIDO, q=0.519)
+        self.assertLess(t["Mu"], 0.0)                       # la cara superior no tracciona
+        self.assertTrue(t["inferior"]["aplica"])
+        self.assertAlmostEqual(t["inferior"]["Mu"], 0.7398, places=3)
+        self.assertEqual(t["inferior"]["combinacion"], "C.9-1")
+
+    def test_si_el_invertido_es_chico_manda_el_minimo(self):
+        t = self._talon(self.INVERTIDO, q=0.519)
+        self.assertTrue(t["inferior"]["manda_minimo"])
+        self.assertAlmostEqual(t["inferior"]["As_req_cm2_m"], 0.0018 * 0.345 * 1e4, places=6)
+        self.assertEqual(t["inferior"]["refuerzo"]["barra"], "Ø1/2\"")
+        # cara contra el suelo: recubrimiento de zapata, 7,5 cm hasta el borde de la barra
+        self.assertAlmostEqual(t["inferior"]["d_cm"], 34.5 - 7.5 - 1.27 / 2, places=6)
+
+    def test_sin_talon(self):
+        muro = dict(H=3.0, t_zapata=0.5, L_base=2.0, a_punta=1.5, t_pantalla=0.5, gamma_relleno=1.8,
+                    phi_grados=30.0, sigma_adm=30.0, mu_friccion=0.6)
+        d = disenar(verificar(**muro), 0.5, 1.5, 0.5, 2.0, 1.8, 30.0, 210.0, 4200.0)
+        self.assertEqual((d["talon"]["aplica"], d["talon"]["inferior"]["aplica"]), (False, False))
+        self.assertTrue(d["secciones_suficientes"])
+
+    def test_una_seccion_que_no_aguanta_el_invertido_no_pasa(self):
+        """Una losa de 0.30 con 19 m de talón: solo falla por abajo."""
+        ancho = dict(H=5.0, t_zapata=0.30, L_base=22.0, a_punta=2.0, t_pantalla=0.9,
+                     gamma_relleno=1.6, phi_grados=44.0, sigma_adm=30.0, mu_friccion=0.6)
+        d = disenar(verificar(**ancho), 0.9, 2.0, 0.30, 22.0, 1.6, 44.0, 210.0, 4200.0)
+        for pieza in ("pantalla", "punta", "talon"):
+            self.assertTrue(d[pieza]["cuantia"]["seccion_suficiente"])
+        self.assertFalse(d["talon"]["inferior"]["cuantia"]["seccion_suficiente"])
+        self.assertFalse(d["secciones_suficientes"])
+
+    def test_sin_inversion_la_cara_inferior_no_aplica(self):
+        t = self._talon(dict(H=4.0, t_zapata=0.4, L_base=3.0, a_punta=0.6, t_pantalla=0.3,
+                             gamma_relleno=1.8, phi_grados=30.0, sigma_adm=30.0,
+                             mu_friccion=0.6, D_empotramiento=1.0), q=0.0)
+        self.assertFalse(t["inferior"]["aplica"])
+
+    def test_el_inferior_puede_mandar_la_flexion(self):
+        # Talón de 9,6 m con tracción abajo de 8,3 Tn·m/m: el mínimo no alcanza, el armado sí.
+        muro = dict(H=8.139, t_zapata=0.327, L_base=12.556, a_punta=3.492, t_pantalla=0.538,
+                    gamma_relleno=1.678, phi_grados=43.44, sigma_adm=12.05, mu_friccion=0.496,
+                    D_empotramiento=1.0)
+        t = self._talon(muro, q=0.0)
+        self.assertFalse(t["inferior"]["manda_minimo"])
+        self.assertAlmostEqual(t["inferior"]["Mu"], 8.2772, places=3)
+        self.assertAlmostEqual(t["inferior"]["As_req_cm2_m"], 9.4666, places=3)
+        self.assertAlmostEqual(t["inferior"]["d_cm"], 24.245, places=3)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -738,7 +738,8 @@ def acero_talon(L_talon: float, t_zapata: float, L_base: float,
     """Refuerzo del talón: voladizo cargado hacia ABAJO por el relleno.
 
     El relleno, la sobrecarga y el peso propio lo bajan, y la presión del suelo lo
-    alivia; la tracción queda en la cara SUPERIOR. Como cuelga de la pantalla, el
+    alivia; la tracción queda en la cara SUPERIOR. Si en alguna combinación la presión puede
+    más, se dobla al revés y `inferior` trae el acero de abajo. Como cuelga de la pantalla, el
     cortante no se reduce a una distancia d (C.11.1.3(a)). Y el mayor puede no estar en
     la cara: si la presión se junta contra la pantalla, está donde iguala a la carga.
 
@@ -746,8 +747,8 @@ def acero_talon(L_talon: float, t_zapata: float, L_base: float,
         reacciones: las de `reacciones_mayoradas`. Manda la peor, en momento y en cortante.
     """
     if L_talon <= 0:
-        return {"aplica": False, "As_req_cm2_m": 0.0,
-                "refuerzo": barras_por_metro(0.0), "corte_cumple": True}
+        return {"aplica": False, "As_req_cm2_m": 0.0, "refuerzo": barras_por_metro(0.0),
+                "corte_cumple": True, "inferior": {"aplica": False, "Mu": 0.0}}
 
     cara = L_base - L_talon
     momentos, cortantes = [], []
@@ -764,11 +765,16 @@ def acero_talon(L_talon: float, t_zapata: float, L_base: float,
     Mu, Vu = max(momentos), max(cortantes)
     manda = reacciones[momentos.index(Mu)]
 
-    return {"aplica": True, "Mu": Mu, "combinacion": manda["combinacion"],
-            "sobrecarga": manda["sobrecarga"],
-            **_acero_de_franja(max(Mu, 0.0), lambda d: Vu, t_zapata,
-                               RECUBRIMIENTO_ZAPATA_CM, fc, fy,
-                               _as_minimo_zapata(t_zapata, fy))}
+    def cara_con(M: float, r: dict) -> dict:
+        return {"aplica": True, "Mu": M, "combinacion": r["combinacion"],
+                "sobrecarga": r["sobrecarga"],
+                **_acero_de_franja(max(M, 0.0), lambda d: Vu, t_zapata, RECUBRIMIENTO_ZAPATA_CM,
+                                   fc, fy, _as_minimo_zapata(t_zapata, fy))}
+
+    menor = min(momentos)
+    return {**cara_con(Mu, manda),
+            "inferior": cara_con(-menor, reacciones[momentos.index(menor)]) if menor < 0
+            else {"aplica": False, "Mu": 0.0}}
 
 
 def disenar(resultado_verificar: dict, t_pantalla: float, a_punta: float,
@@ -812,7 +818,7 @@ def disenar(resultado_verificar: dict, t_pantalla: float, a_punta: float,
                 p.get("corte_cumple", True) for p in (pantalla, punta, talon)),
             "secciones_suficientes": all(
                 p.get("cuantia", {}).get("seccion_suficiente", True)
-                for p in (pantalla, punta, talon))}
+                for p in (pantalla, punta, talon, talon["inferior"]))}
 
 
 # ══════════════════════════════════════════════════════════════════════════════
