@@ -265,7 +265,7 @@ def punzonamiento_cabezal(Q_max: float, D: float, h_cabezal: float,
                           fc: float, recubrimiento: float = RECUBRIMIENTO,
                           borde_x: float | None = None,
                           borde_y: float | None = None,
-                          db_cm: float = DB_PARRILLA) -> dict:
+                          db_cm: float = DB_PARRILLA, ancho: float | None = None) -> dict:
     """Punzonamiento de UN pilote contra el cabezal, con `Q_max` mayorada.
 
     El perímetro crítico va a d/2 del pilote y es el que dé menos resistencia
@@ -274,10 +274,13 @@ def punzonamiento_cabezal(Q_max: float, D: float, h_cabezal: float,
         interior  π(D + d)                 αs = 40
         borde     π(D + d)/2 + 2·borde     αs = 30
         esquina   π(D + d)/4 + los dos     αs = 20
+        de lado a lado    `ancho`          αs = 20
 
     `borde_x`, `borde_y`: del centro del pilote al borde del cabezal que tiene al
-    lado en cada dirección [m]; None = lejos. Es el chequeo que decide el espesor
-    del cabezal: si no cumple, engrosar, no sirve poner más acero.
+    lado en cada dirección [m]; None = lejos. `ancho`: lo que mide el cabezal de lado a
+    lado si lleva una sola fila [m]; ahí los dos costados están cerca y al pilote lo separa
+    una línea recta. Es el chequeo que decide el espesor del cabezal: si no cumple,
+    engrosar, no sirve poner más acero.
     """
     d = _d_cabezal(h_cabezal, recubrimiento, db_cm)
     giro = math.pi * (D + d)
@@ -285,8 +288,10 @@ def punzonamiento_cabezal(Q_max: float, D: float, h_cabezal: float,
     opciones += [("borde", giro / 2 + 2 * b) for b in (borde_x, borde_y) if b is not None]
     if borde_x is not None and borde_y is not None:
         opciones.append(("esquina", giro / 4 + borde_x + borde_y))
+    if ancho is not None:
+        opciones.append(("de lado a lado", ancho))
     Vc, bo, lugar = min((flexion.vc_punzonamiento(bo * 100.0, d * 100.0, fc,
-                                                  alfa_s=flexion.ALFA_S[lugar]), bo, lugar)
+                                                  alfa_s=flexion.ALFA_S.get(lugar, 20)), bo, lugar)
                         for lugar, bo in opciones)
     phiVc = PHI_CORTE * Vc
     return {"aplica": True, "d": d, "bo": bo, "lugar": lugar, "Vc": Vc, "phiVc": phiVc,
@@ -395,7 +400,8 @@ def verificar_cabezal(P: float, Mx: float, My: float, m: int, n: int,
     else:                               # el más cargado siempre es uno de esquina
         borde = D / 2.0 + geom["borde_libre"]
         pun = punzonamiento_cabezal(rep_u["Q_max"], D, h_cabezal, fc,
-                                    borde_x=borde, borde_y=borde, db_cm=db_cm)
+                                    borde_x=borde, borde_y=borde, db_cm=db_cm,
+                                    ancho=min(geom["Bx"], geom["By"]) if 1 in (m, n) else None)
     pun_col = punzonamiento_columna(ultimas[0], c_columna, h_cabezal, fc, pos, rep_u["cargas"],
                                     D=D, Mx=ultimas[1], My=ultimas[2],
                                     cabezal=(geom["Bx"], geom["By"]), db_cm=db_cm)

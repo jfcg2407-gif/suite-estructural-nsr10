@@ -436,7 +436,8 @@ def memoria_cabezal(resultado: dict, capacidad: dict | None = None,
              + "  (C.15.7)")
     for quien, p, bo, vu in (
             ("pilote", pun, {"interior": "π(D + d)", "borde": "π(D + d)/2 + 2·borde",
-                             "esquina": "π(D + d)/4 + los dos bordes"}.get(pun.get("lugar")),
+                             "esquina": "π(D + d)/4 + los dos bordes",
+                             "de lado a lado": "el ancho del cabezal"}.get(pun.get("lugar")),
              "Vu = Qu máxima"),
             ("columna", pco, "4(c + d)", "Vu con su momento (C.11.11.7)")):
         L += ["", f"  {quien.upper()}" + (f" ({p['lugar']})" if "lugar" in p else "")]

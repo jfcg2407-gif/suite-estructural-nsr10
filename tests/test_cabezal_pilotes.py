@@ -1030,6 +1030,32 @@ class TestNormaDelCabezal(unittest.TestCase):
         ancho = punzonamiento_cabezal(100.0, 1.5, 0.30, 210.0, borde_x=0.9, borde_y=0.9)
         self.assertAlmostEqual(ancho["phiVc"], 53.773, places=2)
 
+    def test_en_una_sola_fila_el_perimetro_va_de_lado_a_lado(self):
+        """Con los dos costados a 0.40 del pilote, el cuarto de círculo de 0.64 de radio se sale del
+        concreto: contaba 1.81 m donde el cabezal mide 0.80. Lo separa una línea de lado a lado, y
+        φVc = 0.75·0.33·√20.6·800·787 mm² = 72.1 Tn. Si es muy ancho vuelve a mandar el borde."""
+        r = punzonamiento_cabezal(100.0, 0.5, 0.9, 210.0, borde_x=0.4, borde_y=0.4, ancho=0.8)
+        self.assertEqual((r["lugar"], r["bo"], r["cumple"]), ("de lado a lado", 0.8, False))
+        self.assertAlmostEqual(r["phiVc"], 0.75 * 0.33 * math.sqrt(210 / 10.19716) * 800 * r["d"] * 1000 / 9806.65,
+                               delta=0.02)
+        r = punzonamiento_cabezal(100.0, 0.5, 0.9, 210.0, borde_x=0.4, borde_y=0.8, ancho=1.6)
+        self.assertEqual((r["lugar"], r["bo"]), ("de lado a lado", 1.6))
+        r = punzonamiento_cabezal(100.0, 0.5, 0.9, 210.0, borde_x=0.2, borde_y=1.5, ancho=3.0)
+        self.assertEqual(r["lugar"], "borde")                       # 2.42 m, y de lado a lado 3.00
+        for m, n in ((3, 1), (1, 3)):
+            r = verificar_cabezal(150.0, 0, 0, m, n, 1.5, 0.5, 0.9, 210.0, 80.0, c_columna=0.5)
+            ancho = min(r["geometria"]["Bx"], r["geometria"]["By"])
+            self.assertEqual((r["punzonamiento"]["lugar"], r["punzonamiento"]["bo"]), ("de lado a lado", ancho))
+            self.assertIn("el ancho del cabezal", memoria_cabezal(r))
+        # ancho y bajo: manda αs = 20, 0.083·(20·200/3000 + 2) = 0.276 (con 40 llegaría a 0.33)
+        r = punzonamiento_cabezal(100.0, 1.5, 0.30, 210.0, ancho=3.0)
+        self.assertAlmostEqual(r["coef"] / math.sqrt(10.19716), 0.083 * (20 * r["d"] / 3.0 + 2), places=4)
+        # con dos filas el pilote de esquina sigue siendo de esquina, aunque el cabezal sea muy alto
+        # y de lado a lado mida menos: esa línea separa dos pilotes y la mira el cortante
+        r = verificar_cabezal(200.0, 0, 0, 2, 2, 1.25, 0.5, 1.6, 210.0, 80.0, c_columna=0.5)
+        self.assertEqual(r["punzonamiento"]["lugar"], "esquina")
+        self.assertGreater(r["punzonamiento"]["bo"], r["geometria"]["Bx"])
+
     def test_altura_minima_sobre_el_refuerzo(self):
         """C.15.7: 300 mm. Con 25 cm de alto decía que cumplía."""
         poca = dict(P=20.0, ultimas=(0.0, 0.0, 0.0))
