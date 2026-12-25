@@ -16,6 +16,9 @@ Cuantías NSR-10:
         (C.21.5.2.2 y C.21.3.4.4): abajo, al menos la mitad de lo de arriba en DES
                        y un tercio en DMO
 
+Cada viga y cada columna se arma por separado. El nudo donde se juntan (columna fuerte y viga
+débil, cortante del nudo, barras que pasan) se revisa con esas mismas filas en `nudos`.
+
 Módulo PURO.
 """
 from __future__ import annotations
@@ -325,7 +328,7 @@ def estribos_columna(Av_m2m: float, b_cm: float, h_cm: float,
     `cumple_confinamiento` es False si el estribo a 5 cm no da el Ash o si las ramas
     quedan a más de 35 cm (C.21.6.4.2 y C.21.3.5.8). `cumple_cortante`, como en
     `estribos_viga`, con el lado menor de ancho: el Av no dice en qué dirección va. El
-    de una columna DES sale del cortante de C.21.6.5, que acá no se revisa.
+    de una columna DES sale del cortante de C.21.6.5: lo da `nudos.cortante_columna`.
     """
     des = es_nivel_des(nivel)
     lado_min = min(b_cm, h_cm)
