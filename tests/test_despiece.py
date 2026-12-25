@@ -1024,7 +1024,8 @@ class TestProcesarVigas(unittest.TestCase):
                     "As_bot_m2": 6e-4, "Av_m2m": 0.0}
             f = despiece.procesar_vigas([viga], nivel=nivel)[0]
             return f["cumple_luz"], f["cumple_cortante"], f["estado"]
-        self.assertEqual(una(1.05, "DES"), (False, True, "error"))
+        # con 1.05 m tampoco alcanza para el cortante de sus propias barras (C.21.5.4.1)
+        self.assertEqual(una(1.05, "DES"), (False, False, "error"))
         self.assertEqual(una(2.35, "DES"), (False, True, "error"))
         self.assertEqual(una(2.36, "DES"), (True, True, "ok"))
         self.assertEqual(una(1.05, "DMO"), (True, True, "ok"))
@@ -1753,6 +1754,12 @@ class TestVigasContraLaNorma(unittest.TestCase):
         minimo = max(0.25 * raiz / 420, 1.4 / 420) * b * d                          # C.10.5.1
         cara, luz = (1 / 2, 1 / 4) if des else (1 / 3, 1 / 5)       # C.21.5.2.2 y C.21.3.4.4
         s_2h = min(d / 4, 6 * db, 150) if des else min(d / 4, 8 * db, 24 * self.DE, 300)
+        if des:        # C.21.5.4.1: el cortante de las barras que hay, no de las que se pidieron
+            V = [sum(a * 525 * (d - a * 525 / (1.7 * fc * b)) for a in cara) / L
+                 for cara in (As_req, (As, Ai))]
+            Vc = 0.17 * raiz * b * d
+            Av = max(Av + max(V[1] - V[0], 0) / 0.75 / (420 * d),
+                     min(V[1] / 0.75, 2 * V[1] / 0.75 - Vc) / (420 * d))
         vs = Av * 420 / b                                           # Av en mm² por mm de viga
         malo = {"acero": As < max(As_req[0], minimo) - 1 or Ai < max(As_req[1], minimo) - 1,
                 "de más": max(As, Ai) > 0.025 * b * d + 1,
@@ -1786,6 +1793,103 @@ class TestVigasContraLaNorma(unittest.TestCase):
                 elif r["cabe"] and r["cumple_cuantia"]:
                     self.assertTrue(malo, msg=caso)
             self.assertGreater(cumplen, 250, msg=nivel)
+
+
+class TestCortantePorCapacidad(unittest.TestCase):
+    """C.21.5.4.1: el cortante de una viga DES sale de los momentos probables de las barras que
+    tiene. La suite propone un poco más de acero que el pedido y dejaba los mismos estribos."""
+
+    def fila(self, sup, inf, Av, nivel="DES", L=4.0, seccion="V30x50", fc=21.0, **k):
+        return despiece.procesar_vigas([{"seccion": seccion, "L": L, "As_top_m2": sup / 1e4,
+                                         "As_bot_m2": inf / 1e4, "Av_m2m": Av, **k}], fc=fc,
+                                       fy=420.0, nivel=nivel)[0]
+
+    def Vcap(self, As, b, d, L, fc=21.0):
+        """kN, con As en mm² y lo demás en mm."""
+        return sum(a * 525 * (d - a * 525 / (1.7 * fc * b)) for a in As) / L / 1000
+
+    def test_se_suma_lo_que_crecen_los_momentos(self):
+        """12 y 7 cm² pedidos, con Av de análisis de 8 cm²/m. A mano, con las barras puestas."""
+        r = self.fila(12.0, 7.0, 8e-4)
+        As = [100 * r["As_sup_prop"], 100 * r["As_inf_prop"]]
+        self.assertGreater(sum(As), 1950)
+        crece = self.Vcap(As, 300, 440, 4000) - self.Vcap([1200, 700], 300, 440, 4000)
+        self.assertAlmostEqual(r["Av_diseno_m2m"], 8e-4 + crece / 0.75 / (420e3 * 0.44), 6)
+
+    def test_sin_el_cortante_del_analisis_no_baja_del_de_las_barras(self):
+        """Con Av = 0 salía el estribo mínimo. La gravedad no llega: es lo menos que hay."""
+        r = self.fila(12.0, 7.0, 0.0)
+        V = self.Vcap([100 * r["As_sup_prop"], 100 * r["As_inf_prop"]], 300, 440, 4000)
+        self.assertAlmostEqual(r["Av_diseno_m2m"], V / 0.75 / (420e3 * 0.44), 6)       # Vc = 0
+        s = float(re.search(r"resto @([\d.]+)", r["estribos"])[1])
+        self.assertGreaterEqual(1.42 * r["n_ramas"] / 2 / s * 100, 0.999e4 * r["Av_diseno_m2m"])
+
+    def test_si_puede_mandar_la_gravedad_se_descuenta_vc(self):
+        """Luz larga y poco acero: con Vg mayor que el cortante de los momentos cuenta el Vc."""
+        a = self.fila(9.0, 5.0, 0.0, L=6.0)               # y pidiendo justo lo que se pone
+        r = self.fila(a["As_sup_prop"], a["As_inf_prop"], 0.0, L=6.0)
+        V = self.Vcap([100 * r["As_sup_prop"], 100 * r["As_inf_prop"]], 300, 440, 6000)
+        Vc = 0.17 * math.sqrt(21) * 300 * 440 / 1000
+        self.assertTrue(0 < 2 * V / 0.75 - Vc < V / 0.75)
+        self.assertAlmostEqual(r["Av_diseno_m2m"], (2 * V / 0.75 - Vc) / (420e3 * 0.44), 6)
+
+    def test_si_deja_de_mandar_la_gravedad_el_concreto_ya_no_cuenta(self):
+        """La gravedad queda entre el cortante del acero pedido, y ahí el análisis descuenta Vc, y
+        el de las barras puestas, y ahí los estribos toman todo."""
+        a = self.fila(12.0, 7.0, 0.0)
+        pedido, puesto = (self.Vcap([100 * x for x in As], 300, 440, 4000)
+                          for As in ((12.0, 7.0), (a["As_sup_prop"], a["As_inf_prop"])))
+        Vg, Vc = (pedido + puesto) / 2, 0.17 * math.sqrt(21) * 300 * 440 / 1000
+        for k in ({}, {"Vg_kN": Vg}):
+            r = self.fila(12.0, 7.0, ((pedido + Vg) / 0.75 - Vc) / (420e3 * 0.44), **k)
+            self.assertAlmostEqual(r["Av_diseno_m2m"], (puesto + Vg) / 0.75 / (420e3 * 0.44), 6)
+
+    def test_con_la_gravedad_la_cuenta_es_exacta(self):
+        """El mismo Av sale de dos gravedades: con 1.02 veces el cortante de los momentos y
+        concreto, o con mucha menos y sin él. Sin `Vg_kN` se toma la peor."""
+        V = self.Vcap([1200, 700], 300, 440, 4000)
+        Vc = 0.17 * math.sqrt(21) * 300 * 440 / 1000
+        Av = ((V + 1.02 * V) / 0.75 - Vc) / (420e3 * 0.44)
+        poca = 1.02 * V - 0.75 * Vc
+        self.assertGreater(poca, 0)
+        sin, con = self.fila(12.0, 7.0, Av), self.fila(12.0, 7.0, Av, Vg_kN=poca)
+        puesto = self.Vcap([100 * con["As_sup_prop"], 100 * con["As_inf_prop"]], 300, 440, 4000)
+        self.assertAlmostEqual(con["Av_diseno_m2m"], (puesto + poca) / 0.75 / (420e3 * 0.44), 6)
+        self.assertGreater(sin["Av_diseno_m2m"], 1.3 * con["Av_diseno_m2m"])
+        mucha = self.fila(12.0, 7.0, 0.0, Vg_kN=-300.0)                    # el signo no importa
+        self.assertAlmostEqual(mucha["Av_diseno_m2m"], ((puesto + 300) / 0.75 - Vc) / (420e3 * 0.44), 6)
+        self.assertEqual(self.fila(12.0, 7.0, 5e-3, Vg_kN=10.0)["Av_diseno_m2m"], 5e-3)
+
+    def test_el_estribo_cuenta_hasta_420(self):
+        """C.11.4.2, aunque las barras largas sean de más: con fy = 500."""
+        r = despiece.procesar_vigas([{"seccion": "V30x50", "L": 4.0, "As_top_m2": 12e-4,
+                                      "As_bot_m2": 7e-4, "Av_m2m": 0.0}], fc=21.0, fy=500.0)[0]
+        V = sum(100 * a * 625 * (440 - 100 * a * 625 / (1.7 * 21 * 300))
+                for a in (r["As_sup_prop"], r["As_inf_prop"])) / 4e6
+        self.assertAlmostEqual(r["Av_diseno_m2m"], V / 0.75 / (420e3 * 0.44), 6)
+
+    def test_si_el_analisis_ya_pide_mas_queda_ese(self):
+        """Acero pedido igual al que se pone: no crece nada."""
+        a = self.fila(12.0, 7.0, 9e-4)
+        r = self.fila(a["As_sup_prop"], a["As_inf_prop"], 2e-3)
+        self.assertEqual((r["sup_propuesta"], r["inf_propuesta"]), (a["sup_propuesta"], a["inf_propuesta"]))
+        self.assertAlmostEqual(r["Av_diseno_m2m"], 2e-3, 7)
+
+    def test_en_dmo_queda_el_que_llega(self):
+        self.assertEqual(self.fila(12.0, 7.0, 9e-4, nivel="DMO")["Av_diseno_m2m"], 9e-4)
+
+    def test_puede_dejar_corta_la_seccion(self):
+        """Una luz corta con mucho acero: el estribo de 3/8 cada 5 cm no da, y lo dice."""
+        r = self.fila(16.0, 12.0, 0.0, L=1.8, seccion="V30x45")
+        self.assertFalse(r["cumple_cortante"])
+        self.assertEqual(r["estado"], "error")
+
+    def test_un_largo_que_no_es_largo(self):
+        for L in (0, -3.0, float("nan")):
+            with self.assertRaisesRegex(ValueError, "mayor que 0"):
+                self.fila(12.0, 7.0, 0.0, L=L)
+            with self.assertRaisesRegex(ValueError, "mayor que 0"):
+                despiece.procesar_columnas([{"seccion": "C40x40", "L": L, "As_pmm_m2": 2e-3}])
 
 
 class TestVigaDe25(unittest.TestCase):

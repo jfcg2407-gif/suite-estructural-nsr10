@@ -23,8 +23,9 @@ from __future__ import annotations
 import math
 import re
 from engine import secciones as SEC
-from engine.cortante_viga import (ancho_minimo, es_nivel_des, luz_libre_minima, raiz_fc_mpa,
-                                  s_max_av_min, s_max_cortante, s_max_zona_confinada, vs_maximo)
+from engine.cortante_viga import (PHI_V, ancho_minimo, es_nivel_des, luz_libre_minima,
+                                  momento_probable, raiz_fc_mpa, s_max_av_min, s_max_cortante,
+                                  s_max_zona_confinada, vs_maximo)
 from engine.flexion import KGCM2_POR_MPA, RHO_MAX_VIGA, chequeo_cuantia, revisar_materiales
 
 # (nombre, área cm²) — orden preferido para proponer
@@ -87,6 +88,41 @@ def _s_max_cortante_cm(Av_m2m: float, bw_cm: float, h_cm: float,
                        fc: float, fyt: float) -> float:
     """`s_max_cortante` en cm para la sección bw×h, con d = h − 6 cm."""
     return s_max_cortante((h_cm - 6.0) * 10.0, _vs_MPa(Av_m2m, bw_cm, fyt), fc) / 10.0
+
+
+def _av_por_capacidad(Av_m2m: float, caras: list[tuple[float, float]], b_cm: float,
+                      d_cm: float, luz_m: float, fc: float, fy: float,
+                      Vg_kN: float | None = None) -> float:
+    """Av (m²/m) que pide una viga DES con las barras que se PONEN: el cortante de diseño sale
+    de sus momentos probables (C.21.5.4.1). `caras` = [(As pedido, As puesto), …] en cm², la
+    de arriba y la de abajo.
+
+    `Vg_kN` = el cortante de la gravedad que va con el sismo. El concreto cuenta solo si pasa
+    del de los momentos (C.21.5.4.2). Sin él, al Av que llega, que sale de los momentos del
+    acero pedido, se le suma lo que crecen con el de más; no baja del de los momentos solos, y
+    si pudo mandar la gravedad y ya no, se toma ese caso."""
+    b, d = b_cm / 100, d_cm / 100
+    pedido, puesto = (sum(momento_probable(cara[k], b, d, fc, fy) for cara in caras) / luz_m
+                      for k in (0, 1))                            # kN
+    Vc = 0.17 * raiz_fc_mpa(fc) * b * d * 1000                    # kN
+    por_kN = 1 / (min(fy, 420.0) * 1000 * d)                      # m²/m de estribo por kN
+    Vs = Av_m2m / por_kN
+    if Vg_kN is not None:
+        Vg = abs(Vg_kN)
+        return max(Vs, (puesto + Vg) / PHI_V - (Vc if Vg > puesto else 0.0)) * por_kN
+    piden = [Vs + max(puesto - pedido, 0.0) / PHI_V, min(puesto / PHI_V, 2 * puesto / PHI_V - Vc)]
+    Vg = PHI_V * (Vs + Vc) - pedido               # la gravedad, si el análisis contó el concreto
+    if pedido < Vg <= puesto:                     # con las barras puestas ya no manda ella
+        piden.append((puesto + Vg) / PHI_V)
+    return max(piden) * por_kN
+
+
+def _largo_m(fila: dict, defecto: float) -> float:
+    """El `L` de una fila, en metros. Sin él, `defecto`."""
+    L = float(fila.get("L", defecto))
+    if not L > 0:
+        raise ValueError(f"{fila.get('seccion', '')}: el largo va en metros y mayor que 0, no {L:g}")
+    return L
 
 
 def _caben_por_capa(b_cm: float, db_cm: float = 0.0) -> int:
@@ -540,7 +576,7 @@ def procesar_columnas(columnas: list[dict], fc: float = 21.0,
         # columna es más grande, C.21 pide barra intermedia arriostrada por cara
         # (hx ≤ 35 cm) → mínimo 8. Evita el '4Ø1\"' en una C45 (cara de 37 cm).
         n_min = 4 if (max(b, h) - 8) <= 35 else 8
-        L = float(c.get("L", 3.0))
+        L = _largo_m(c, 3.0)
         se_traslapan = [x for x in DB_CM if _lap_m(x, fc, fyt) <= L / 2]
         for estribo in ESTRIBOS:
             for caben in ({x: n_max for x in se_traslapan},
@@ -613,7 +649,12 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
     no llegan a εt = 0.004 (`flexion.chequeo_cuantia`), lo mismo en `cumple_cuantia`.
     `traslapo_sup_m` y `traslapo_inf_m` = lo que mide cada traslapo. Si no entra fuera de 2h
     (DES, C.21.5.2.3) o de los nudos (DMO, C.21.3.4.5) sale `cabe_traslapo` en False: las
-    barras tienen que pasar corridas por esa luz."""
+    barras tienen que pasar corridas por esa luz.
+    `Av_m2m` = el estribo que pide el análisis con el acero PEDIDO. En DES los estribos son para
+    el cortante de las barras que se ponen (`_av_por_capacidad`): sale en `Av_diseno_m2m`. Con
+    `Vg_kN`, el cortante de la gravedad que acompaña al sismo, la cuenta es exacta; sin él queda
+    del lado seguro. En DMO rige el Av que llega: ahí el sismo duplicado también vale
+    (C.21.3.3) y acá no se sabe cuál lo decidió."""
     revisar_materiales(fc, fy, "MPa")
     out = []
     for v in vigas:
@@ -629,13 +670,17 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
         # C.21.5.3.2(b) / C.21.3.4.6(b): el db de la barra MÁS PEQUEÑA de las dos
         # caras. La superior sola suele ser la mayor y deja los estribos flojos.
         db_min = min(DB_CM.get(cara["barra"], 1.59) for cara in (sup, inf))
-        luz = float(v.get("L", 5.0))
+        luz = _largo_m(v, 5.0)
         cumple_luz = luz >= luz_libre_minima(d * 10.0, nivel) / 1000.0 - 1e-9
         cumple_ancho = b * 10.0 >= ancho_minimo(h * 10.0, nivel) - 1e-6
         cumple_cuantia = cumple_cuantia_viga(sup, inf, b, h, d, fc * KGCM2_POR_MPA,
                                              fy * KGCM2_POR_MPA)
         lap_sup, lap_inf = _lap_m(sup["barra"], fc, fy, superior=True), _lap_m(inf["barra"], fc, fy)
-        est = estribos_viga(float(v.get("Av_m2m", 0)), b, h, db_min, luz, nivel=nivel, fc=fc,
+        Av = float(v.get("Av_m2m", 0))
+        if es_nivel_des(nivel):
+            Av = _av_por_capacidad(Av, [(As_sup, sup["As_prop_cm2"]), (As_inf, inf["As_prop_cm2"])],
+                                   b, d, luz, fc, fy, v.get("Vg_kN"))
+        est = estribos_viga(Av, b, h, db_min, luz, nivel=nivel, fc=fc,
                             fyt=fy, n_cara=max(sup["n"], inf["n"]), traslapo_m=lap_sup + lap_inf)
         if not (est["cumple_cortante"] and est["cumple_confinamiento"] and cumple_luz
                 and cumple_ancho and cumple_cuantia):
@@ -650,6 +695,7 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
             "inf_propuesta": inf["texto"],
             "As_inf_prop": inf["As_prop_cm2"],
             "cabe": cabe,
+            "Av_diseno_m2m": round(Av, 7),
             "estribos": est["texto"],
             "kg_estribos": est["kg"],
             "n_ramas": est["n_ramas"],
