@@ -9,7 +9,7 @@ ambos extremos:
 
 En la zona de confinamiento (2h desde la cara), si el cortante sísmico ≥ ½·Ve y
 la carga axial es baja, se toma Vc = 0 (C.21.5.4.2). Estribos:
-    Vs = Ve/φ − Vc      (φ = 0.75);   Av·fyt·d / s = Vs   (fyt ≤ 420, C.11.4.2)
+    Vs = Ve/φ − Vc      (φ de `vn_necesario`);   Av·fyt·d / s = Vs   (fyt ≤ 420, C.11.4.2)
     s_conf: `s_max_zona_confinada`, distinta para DES (C.21.5.3.2, Decreto 092
             de 2011) y DMO (C.21.3.4.6);  1er estribo ≤ 50 mm.
     s_resto: `s_max_cortante`, d/2 y 600 mm, o la mitad si Vs es alto (C.11.4.5).
@@ -25,6 +25,7 @@ import math
 from engine.flexion import revisar_materiales
 
 PHI_V = 0.75
+PHI_V_FRAGIL = 0.60       # C.9.3.4(a): falla por cortante antes que por flexión
 AV_3_MM2 = 2 * 71.0       # estribo Ø3/8" (#3), 2 ramas (cm²·100 → mm²): 2×0.71 cm²
 
 
@@ -45,6 +46,13 @@ def raiz_fc_mpa(fc):
     """√f'c (MPa) hasta 8.3: en cortante (C.11.1.2) y en los traslapos (C.12.1.2)."""
     revisar_materiales(fc, unidad="MPa")
     return min(math.sqrt(fc), 8.3)
+
+
+def vn_necesario(Ve_kN, V_Mn_kN):
+    """La menor Vn con la que φ·Vn llega a `Ve_kN` en una viga o columna que resiste sismo, en
+    DMO o en DES. φ es 0.75, pero baja a 0.60 si Vn no llega a `V_Mn_kN`, el cortante de cuando
+    el elemento desarrolla su resistencia nominal a flexión (C.9.3.4(a))."""
+    return min(max(Ve_kN / PHI_V, V_Mn_kN), Ve_kN / PHI_V_FRAGIL)
 
 
 def _redondea(s_mm, lo=50.0):
@@ -132,7 +140,9 @@ def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
         (b) el cortante de las combos con el sismo DUPLICADO (2E) — igual que
         ACI 318 pórticos intermedios. La ruta (b) salva las vigas de LUZ CORTA,
         donde (a) explota al dividir por ln (bug real 2026-07-12: 245 vigas
-        condenadas por capacidad cuando ETABS, que aplica el mín, las pasa).
+        condenadas por capacidad cuando ETABS, que aplica el mín, las pasa). Si con
+        ella la viga queda más débil a cortante que a flexión, φ es 0.60 y no 0.75
+        (`vn_necesario`).
         Vc normal (la regla Vc=0 es de DES).
     L_m = luz libre, de cara a cara de los apoyos (m). En DES, con menos de 4·d sale
     `cumple_luz` en False y un aviso (C.21.5.1.2). `cumple_ancho` hace lo mismo con
@@ -145,7 +155,7 @@ def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
     V2max (None/0) la ruta (b) no aplica (queda solo capacidad, conservador).
     db_long_mm = diámetro de la barra longitudinal MÁS PEQUEÑA; db_estribo_mm =
     diámetro del estribo (solo cuenta en DMO), #3 por defecto.
-    Devuelve M (Mpr o Mn), Ve, Vc, Vs, la `ruta` que gobernó y estribos.
+    Devuelve M (Mpr o Mn), Ve, Vc, Vs, el `phi`, la `ruta` que gobernó y estribos.
     """
     es_des = es_nivel_des(nivel)
     factor_fy = 1.25 if es_des else 1.0
@@ -158,7 +168,7 @@ def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
     Mpr_pos = momento_probable(As_inf, b_m, d_m, fc, fy, factor_fy)
     V_cap = (Mpr_neg + Mpr_pos) / ln           # cortante sísmico por capacidad (kN)
     Vg_abs = abs(float(Vg_kN or 0.0))
-    Ve = V_cap + Vg_abs
+    Ve = V_Mn = V_cap + Vg_abs                 # en DES, con Mpr: más que con Mn
     ruta = "capacidad"
     Ve_2E = None
     if not es_des and V2max_kN:
@@ -174,7 +184,9 @@ def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
     vc_cero = bool(es_des and Ve > 0 and V_cap >= 0.5 * Ve)
     Vc_seccion = 0.17 * raiz_fc_mpa(fc) * b * d / 1000.0             # kN
     Vc = 0.0 if vc_cero else Vc_seccion
-    Vs = max(Ve / PHI_V - Vc, 0.0)             # kN
+    Vn = vn_necesario(Ve, 0.0 if es_des else V_Mn)
+    phi = PHI_V if es_des or max(Vn, Vc) >= V_Mn else PHI_V_FRAGIL
+    Vs = max(Vn - Vc, 0.0)                     # kN
 
     Vs_N = Vs * 1000.0
     fyt = min(fy, 420.0)                       # C.11.4.2
@@ -182,7 +194,7 @@ def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
     s_conf_max = s_max_zona_confinada(d, db_long_mm, db_estribo_mm, nivel)
     s_max = s_max_cortante(d, Vs_N / (b * d), fc)
     # C.11.4.6.1 con el Vc de la sección: C.21.5.4.2 solo lo anula en 2h
-    if Ve > 0.5 * PHI_V * Vc_seccion:
+    if Ve > 0.5 * phi * Vc_seccion:
         s_max = min(s_max, s_max_av_min(Av_mm2, b, fc, fyt))
     s_conf = _redondea(min(s_req, s_conf_max, s_max))
     s_resto = _redondea(min(s_req, s_max))
@@ -200,7 +212,7 @@ def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
         avisos.append(f"El ancho es {b/10:g} cm y en {en} no puede bajar de "
                       f"{ancho_min/10:g} cm ({numeral}) — ensanchar la viga.")
     # Tope C.11.4.7.9: Vs ≤ 0.66·√f'c·b·d (fc en MPa — 2.2 es el coef. de kg/cm²)
-    excede_tope = Ve / PHI_V > Vc + vs_maximo(fc) * b * d / 1000.0
+    excede_tope = Vn > Vc + vs_maximo(fc) * b * d / 1000.0
     if excede_tope:
         avisos.append("Ve excede la resistencia máxima a cortante — aumentar la sección.")
 
@@ -236,7 +248,7 @@ def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
         "Mpr_neg": round(Mpr_neg, 1), "Mpr_pos": round(Mpr_pos, 1),
         "V_cap": round(V_cap, 1), "Vg": round(Vg_abs, 1),
         "ruta": ruta, "Ve_2E": round(Ve_2E, 1) if Ve_2E is not None else None,
-        "Ve": round(Ve, 1), "Vc": round(Vc, 1), "Vs": round(Vs, 1),
+        "Ve": round(Ve, 1), "Vc": round(Vc, 1), "Vs": round(Vs, 1), "phi": phi,
         "vc_cero": vc_cero, "s_conf_m": round(s_conf / 1000.0, 3),
         "s_resto_m": round(s_resto / 1000.0, 3), "zona_conf_m": round(2 * h_m, 2),
         "s_req_mm": round(s_req, 1), "cumple_cortante": cumple_cortante,

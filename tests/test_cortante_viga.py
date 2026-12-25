@@ -346,6 +346,61 @@ class TestAnchoMinimo(unittest.TestCase):
             self.assertEqual(cv, de, msg=(b, h, nivel))
 
 
+class TestPhiDeLaVigaFragil(unittest.TestCase):
+    """C.9.3.4(a), en DMO y en DES: φ = 0.60 si Vn no llega al cortante que acompaña a la
+    resistencia nominal a flexión. Con la ruta del sismo doble salía siempre 0.75."""
+
+    def viga(self, V2max, L=3.0, nivel="DMO"):
+        return disenar_cortante(16, 10, 0.30, 0.50, L, fc=21, fy=420, Vg_kN=20, nivel=nivel,
+                                V2max_kN=V2max)
+
+    def test_los_tres_tramos(self):
+        """V de Mn = (Mn⁻ + Mn⁺)/3 + 20. Con poco sismo pide Ve/0.60; cuando eso pasa de V de
+        Mn, alcanza con llegar a V de Mn; y más arriba, Ve/0.75."""
+        Mn = [As * 42 * (0.45 - As * 42 / (2 * 0.85 * 21000 * 0.30)) for As in (16, 10)]
+        V_Mn = sum(Mn) / 3 + 20
+        Vc = 0.17 * math.sqrt(21) * 300 * 450 / 1000
+        vistos = set()
+        for V2 in range(40, 92, 2):
+            r = self.viga(V2)
+            Ve = 2 * V2 - 20
+            self.assertLess(Ve, V_Mn)
+            if Ve / 0.60 < V_Mn:
+                Vn, phi = Ve / 0.60, 0.60
+            elif Ve / 0.75 < V_Mn:
+                Vn, phi = V_Mn, 0.75
+            else:
+                Vn, phi = Ve / 0.75, 0.75
+            vistos.add((phi, Vn == V_Mn))
+            self.assertAlmostEqual(r["Vs"], max(Vn - Vc, 0), delta=0.06, msg=V2)
+            self.assertEqual(r["phi"], phi, msg=V2)
+            self.assertAlmostEqual(CV.vn_necesario(Ve, V_Mn), Vn)
+        self.assertEqual(vistos, {(0.60, False), (0.75, True), (0.75, False)})
+
+    def test_por_capacidad_sigue_en_0_75(self):
+        for nivel in ("DMO", "DES"):
+            r = self.viga(None, nivel=nivel)
+            self.assertEqual(r["phi"], 0.75)
+            self.assertAlmostEqual(r["Vs"], r["Ve"] / 0.75 - r["Vc"], delta=0.2)
+
+    def test_la_seccion_y_el_estribo_minimo_van_con_ese_phi(self):
+        """Con Vn = Ve/0.60: el tope de C.11.4.7.9 llega antes, y el estribo mínimo también
+        (Ve > ½·φ·Vc)."""
+        r = disenar_cortante(60, 40, 0.30, 0.50, 1.5, fc=21, fy=420, Vg_kN=5, nivel="DMO", V2max_kN=160)
+        Vc = 0.17 * math.sqrt(21) * 135
+        self.assertLess(315 / 0.75 - Vc, 0.66 * math.sqrt(21) * 135)
+        self.assertGreater(315 / 0.60 - Vc, 0.66 * math.sqrt(21) * 135)
+        self.assertFalse(r["cumple_cortante"])
+        self.assertTrue(any("excede" in a for a in r["avisos"]))
+        ancha = dict(b_m=0.80, h_m=0.50, fc=21, fy=420, Vg_kN=5, nivel="DMO", V2max_kN=45)
+        Vc = 0.17 * math.sqrt(21) * 800 * 450 / 1000                   # 280.5 kN
+        self.assertTrue(0.5 * 0.60 * Vc < 85 < 0.5 * 0.75 * Vc)        # Ve = 85
+        # V de Mn: 322 y 148 kN. En la segunda la pasa el concreto solo
+        for L, phi, s in ((1.8, 0.60, 200), (4.0, 0.75, 225)):
+            r = disenar_cortante(20, 12, L_m=L, **ancha)
+            self.assertEqual((r["phi"], round(1000 * r["s_resto_m"])), (phi, s))
+
+
 class TestRuta2E(unittest.TestCase):
     """DMO C.21.3.3: Ve = MENOR entre (a) capacidad con Mn y (b) combos con el
     sismo DUPLICADO (2·V2max − Vg). La (b) salva las vigas de LUZ CORTA, donde
