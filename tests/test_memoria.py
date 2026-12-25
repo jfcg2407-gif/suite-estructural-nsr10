@@ -284,7 +284,7 @@ class TestMemoriaCabezal(unittest.TestCase):
         self.assertIn("Cabezal y grupo: SIN VEREDICTO", txt)
         alcance = txt[txt.index("NO CUBRE"):]
         for f in ("punzonamiento de la columna", "cortante en una dirección", "flexión",
-                  "anclaje de la parrilla (C.15.6)"):
+                  "anclaje de la parrilla (C.15.6)", "capacidad del grupo como bloque (H.4.4.1)"):
             self.assertIn("· " + f, alcance)
 
     def test_dice_de_donde_salen_las_mayoradas(self):

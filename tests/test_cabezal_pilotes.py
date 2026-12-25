@@ -40,17 +40,17 @@ class TestCalibracionCHH(unittest.TestCase):
     """Regresión 1:1 contra la hoja, con α = 1 (que es lo que ella usa)."""
 
     def test_suma_fs_dl_primer_estrato(self):
-        r = friccion_alfa([ESTRATO_1], D=0.30)
+        r = friccion_alfa([ESTRATO_1], D=0.30, alfa=1.0)
         self.assertAlmostEqual(r["suma_fs_dl"], 2.6, places=9)
 
     def test_qs_barrido_de_diametros(self):
         for D, hoja in ((0.30, 2.450442), (0.60, 4.900885), (1.20, 9.801769)):
-            q = friccion_alfa([ESTRATO_1], D=D)["Qs"]
+            q = friccion_alfa([ESTRATO_1], D=D, alfa=1.0)["Qs"]
             self.assertAlmostEqual(q, hoja, places=5, msg=f"D={D}")
 
     def test_acumula_por_estrato(self):
         """Sfsi(z=3) = 2.6 + 3.125·1.0 = 5.725, y de ahí Qs."""
-        r = friccion_alfa([ESTRATO_1, ESTRATO_2], D=0.30)
+        r = friccion_alfa([ESTRATO_1, ESTRATO_2], D=0.30, alfa=1.0)
         self.assertAlmostEqual(r["suma_fs_dl"], 5.725, places=9)
         self.assertAlmostEqual(r["Qs"], 5.395686, places=5)
 
@@ -60,6 +60,39 @@ class TestCalibracionCHH(unittest.TestCase):
         con_1 = friccion_alfa([ESTRATO_1], D=0.30, alfa=1.0)["Qs"]
         con_05 = friccion_alfa([ESTRATO_1], D=0.30, alfa=0.5)["Qs"]
         self.assertAlmostEqual(con_05, con_1 / 2.0, places=9)
+
+
+class TestFriccionDeLaNorma(unittest.TestCase):
+    """H.4.7.2. Se tomaba toda la resistencia del suelo en la cara del pilote: en una
+    arcilla de su = 15 Tn/m² eso da 3.8 veces la fricción que deja la norma."""
+
+    def test_alfa_de_la_norma(self):
+        # α = 0.2 + 0.8·exp(0.35 − 2·su/PA) ≤ 1, con PA = 10.332 Tn/m²
+        for su, esperado in ((1.3, 1.0), (3.125, 0.819995), (5.0, 0.631286), (10.0, 0.363846), (15.0, 0.262246)):
+            self.assertAlmostEqual(CP.alfa_nsr(su), esperado, places=5, msg=su)
+
+    def test_es_el_valor_por_defecto_en_cada_estrato(self):
+        r = friccion_alfa([ESTRATO_1, ESTRATO_2], D=0.30)
+        self.assertAlmostEqual(r["suma_fs_dl"], 2.6 + 3.125 * 0.819995, places=4)
+        self.assertEqual([round(d["alfa"], 3) for d in r["detalle"]], [1.0, 0.82])
+        solo = capacidad_pilote([{"su": 10.0, "espesor": 8.0}], D=0.5, su_punta=10.0)
+        self.assertAlmostEqual(solo["friccion"]["Qs"], math.pi * 0.5 * 8.0 * 3.63846, places=3)
+        mixto = capacidad_pilote_mixto([{"su": 10.0, "espesor": 8.0, "gamma": 1.8}], D=0.5)
+        self.assertAlmostEqual(mixto["friccion"]["Qs"], solo["friccion"]["Qs"], places=9)
+        self.assertEqual(mixto["friccion"]["detalle"][0]["metodo"], "α=0.364")
+
+    def test_en_arena_dos_tercios_salvo_ensayos(self):
+        """H.4.7.2(b): τL = 2/3·τF."""
+        self.assertAlmostEqual(beta_desde_phi(30.0), 0.1924501, places=6)
+        self.assertAlmostEqual(beta_desde_phi(30.0, interfaz=1.0), 0.2886751, places=6)
+        arena = [{"tipo": "granular", "espesor": 6.0, "gamma": 1.8, "phi": 30.0}]
+        # σ'v medio 5.4 → 0.19245·5.4·6 m
+        self.assertAlmostEqual(friccion_beta(arena, D=0.5)["suma_fs_dl"], 6.235383, places=5)
+        self.assertAlmostEqual(friccion_beta(arena, D=0.5, interfaz=1.0)["suma_fs_dl"], 9.353074, places=5)
+        for interfaz, suma in ((2.0 / 3.0, 6.235383), (1.0, 9.353074)):
+            r = capacidad_pilote_mixto(arena, D=0.5, interfaz=interfaz)
+            self.assertAlmostEqual(r["friccion"]["suma_fs_dl"], suma, places=5)
+        self.assertAlmostEqual(capacidad_pilote_mixto(arena, D=0.5)["friccion"]["suma_fs_dl"], 6.235383, places=5)
 
 
 class TestFriccion(unittest.TestCase):
@@ -476,10 +509,10 @@ class TestEsfuerzoEfectivo(unittest.TestCase):
 class TestParametrosGranulares(unittest.TestCase):
 
     def test_beta_es_k0_por_tan_phi(self):
-        """beta = (1 - sen phi) * tan phi para pilote preexcavado."""
+        """beta = (1 - sen phi) * 2/3 * tan phi para pilote preexcavado."""
         for phi in (28.0, 30.0, 35.0):
             k0 = 1.0 - math.sin(math.radians(phi))
-            esperado = k0 * math.tan(math.radians(phi))
+            esperado = k0 * 2.0 / 3.0 * math.tan(math.radians(phi))
             self.assertAlmostEqual(beta_desde_phi(phi), esperado, places=12)
 
     def test_hincado_sube_beta(self):
@@ -586,6 +619,14 @@ class TestPiloteMixto(unittest.TestCase):
                               {"c": 3.125, "espesor": 1.0}], D=0.30)["Qs"]
         self.assertAlmostEqual(mixto, puro, places=9)
 
+    def test_en_arena_hace_falta_el_peso_de_lo_de_arriba(self):
+        """Suponía 1.8 Tn/m³ sin decirlo; una turba pesa 1.1 y σ'v sale de ahí."""
+        arena = {"tipo": "granular", "espesor": 6.0, "gamma": 1.9, "phi": 32.0}
+        with self.assertRaises(ValueError) as e:
+            capacidad_pilote_mixto([{"su": 1.0, "espesor": 4.0}, arena], D=0.5)
+        self.assertIn("gamma", str(e.exception))
+        capacidad_pilote_mixto([{"su": 1.0, "espesor": 4.0}, {"su": 3.0, "espesor": 6.0}], D=0.5)     # sin arena da igual
+
 
 
 class TestTraccionPilote(unittest.TestCase):
@@ -599,6 +640,12 @@ class TestTraccionPilote(unittest.TestCase):
         self.assertAlmostEqual(r["W_pilote"], V * 2.4, places=9)
         self.assertAlmostEqual(r["Qu_traccion"], 0.75 * 60.0 + V * 2.4,
                                places=9)
+
+    def test_bajo_el_agua_el_pilote_pesa_menos(self):
+        """0.50 × 10 m con el agua a 2 m: π/16·(2·2.4 + 8·1.4) = 3.142 Tn y no 4.712."""
+        self.assertAlmostEqual(traccion_pilote(60.0, 0.5, 10.0)["W_pilote"], 4.712389, places=5)
+        self.assertAlmostEqual(traccion_pilote(60.0, 0.5, 10.0, profundidad_nf=2.0)["W_pilote"], 3.141593, places=5)
+        self.assertAlmostEqual(traccion_pilote(60.0, 0.5, 10.0, profundidad_nf=30.0)["W_pilote"], 4.712389, places=5)
 
     def test_friccion_en_traccion_es_menor(self):
         """0.75 por defecto: al estirarse el pilote adelgaza y baja el
@@ -633,16 +680,17 @@ class TestBloqueTraccion(unittest.TestCase):
     def test_geometria_y_friccion_del_bloque(self):
         b = bloque_traccion_grupo(2, 2, s=1.5, D=0.5, longitud=10.0,
                                   estratos=self.EST, h_cabezal=0.9)
-        # Bx = 1.5 + 0.5 + 2*0.15 = 2.30 ; perímetro = 2*(2.30+2.30)
-        self.assertAlmostEqual(b["Bx"], 2.30, places=9)
-        self.assertAlmostEqual(b["perimetro"], 9.20, places=9)
-        self.assertAlmostEqual(b["friccion_bloque"], 9.20 * 30.0, places=6)
+        # la envolvente de los pilotes, 1.5 + 0.5 (H.4.4.1): usaba el cabezal, 2.30
+        self.assertAlmostEqual(b["Bx"], 2.00, places=9)
+        self.assertAlmostEqual(b["perimetro"], 8.00, places=9)
+        self.assertAlmostEqual(b["friccion_bloque"], 240.0, places=6)
 
     def test_incluye_el_peso_del_suelo_encerrado(self):
         b = bloque_traccion_grupo(2, 2, s=1.5, D=0.5, longitud=10.0,
                                   estratos=self.EST, h_cabezal=0.9)
-        self.assertAlmostEqual(b["W_bloque_suelo"], 2.30 * 2.30 * 17.0,
+        self.assertAlmostEqual(b["W_bloque_suelo"], 2.00 * 2.00 * 17.0,
                                places=6)
+        self.assertAlmostEqual(b["W_cabezal"], 11.4264, places=6)            # ese sí mide 2.30
         self.assertAlmostEqual(
             b["Qu_bloque"],
             b["friccion_bloque"] + b["W_bloque_suelo"] + b["W_cabezal"],
@@ -656,7 +704,29 @@ class TestBloqueTraccion(unittest.TestCase):
     def test_estrato_sin_su(self):
         with self.assertRaises(ValueError):
             bloque_traccion_grupo(2, 2, 1.5, 0.5, 10.0,
-                                  [{"espesor": 5.0, "gamma": 1.7}], 0.9)
+                                  [{"espesor": 10.0, "gamma": 1.7}], 0.9)
+
+    def test_llega_hasta_la_punta_del_pilote(self):
+        """Contaba el estrato completo: con pilotes de 4 m daba lo mismo que con 10."""
+        b = bloque_traccion_grupo(2, 2, 1.5, 0.5, 4.0, self.EST, 0.9)
+        self.assertAlmostEqual(b["friccion_bloque"], 96.0, places=6)
+        self.assertAlmostEqual(b["W_bloque_suelo"], 4.0 * 6.8, places=6)
+        capas = [{"espesor": 3.0, "gamma": 1.6, "su": 2.0}, {"espesor": 9.0, "gamma": 1.9, "su": 5.0}]
+        b = bloque_traccion_grupo(2, 2, 1.5, 0.5, 4.0, capas, 0.9)
+        self.assertAlmostEqual(b["friccion_bloque"], 8.0 * (3 * 2 + 1 * 5), places=6)
+        self.assertAlmostEqual(b["W_bloque_suelo"], 4.0 * (3 * 1.6 + 1 * 1.9), places=6)
+        with self.assertRaises(ValueError) as e:
+            bloque_traccion_grupo(2, 2, 1.5, 0.5, 12.5, capas, 0.9)
+        self.assertIn("12.00", str(e.exception))
+
+    def test_bajo_el_agua_el_suelo_pesa_menos(self):
+        """Recibía el nivel freático y no hacía nada con él."""
+        b = bloque_traccion_grupo(2, 2, 1.5, 0.5, 10.0, self.EST, 0.9, profundidad_nf=2.0)
+        self.assertAlmostEqual(b["W_bloque_suelo"], 4.0 * (2 * 1.7 + 8 * 0.7), places=6)
+
+    def test_estrato_sin_peso(self):
+        with self.assertRaises(ValueError):
+            bloque_traccion_grupo(2, 2, 1.5, 0.5, 10.0, [{"espesor": 10.0, "su": 3.0}], 0.9)
 
 
 class TestVerificarTraccion(unittest.TestCase):
@@ -687,6 +757,27 @@ class TestVerificarTraccion(unittest.TestCase):
         self.assertTrue(rep["hay_traccion"])
         self.assertFalse(r["cumple"])
         self.assertNotEqual(r["modo_critico"], "ninguno")
+
+    def test_el_bloque_es_el_de_los_pilotes_a_traccion(self):
+        """Con un momento solo tira una fila, y se comparaba con el bloque de todos."""
+        pos = malla_rectangular(2, 3, s=1.5)
+        rep = reparto_cargas(P=60.0, Mx=0.0, My=67.5, posiciones=pos)        # 10 ± 15 por pilote
+        r = verificar_traccion(rep, 60.0, 0.5, 10.0, 2, 3, 1.5, self.EST, 0.9)
+        self.assertEqual(r["n_traccionados"], 3)
+        self.assertAlmostEqual(r["bloque"]["Bx"], 0.5, places=9)               # una fila
+        self.assertAlmostEqual(r["bloque"]["By"], 3.5, places=9)
+        # con dos momentos tiran tres de los cuatro de una esquina: el bloque cuenta 3/4
+        rep = {"cargas": [-9.0, -5.0, -5.0, 1.0], "Q_min": -9.0, "hay_traccion": True, "traccionados": [0, 1, 2]}
+        tres = verificar_traccion(rep, 60.0, 0.5, 10.0, 2, 2, 1.5, self.EST, 0.9)["bloque"]
+        entero = bloque_traccion_grupo(2, 2, 1.5, 0.5, 10.0, self.EST, 0.9)
+        self.assertAlmostEqual(tres["Q_adm_bloque"], 0.75 * entero["Q_adm_bloque"], places=9)
+
+    def test_el_agua_cuenta_en_los_dos_modos(self):
+        rep = self._reparto(10.0, 40.0)
+        seco = verificar_traccion(rep, 60.0, 0.5, 10.0, 2, 1, 2.0, self.EST, 0.9)
+        agua = verificar_traccion(rep, 60.0, 0.5, 10.0, 2, 1, 2.0, self.EST, 0.9, profundidad_nf=0.0)
+        for modo, peso in (("individual", "W_pilote"), ("bloque", "W_bloque_suelo")):
+            self.assertLess(agua[modo][peso], seco[modo][peso], msg=modo)
 
     def test_t_total_suma_solo_las_negativas(self):
         rep = self._reparto(10.0, 40.0)

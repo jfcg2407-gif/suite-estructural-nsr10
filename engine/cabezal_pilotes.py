@@ -16,9 +16,9 @@ CALIBRACIÓN
 
     · CHH BARCELONA — VERIFICADO a 5e-07 en cuatro comprobaciones:
         Qs = π·D·Σ(fs·ΔL)  con  fs = c   (método α con α = 1)
-      Ojo: α = 1 es OPTIMISTA. La práctica usual reduce α entre 0.5 y 1.0 según
-      la consistencia de la arcilla. Si este módulo se corre con α<1 NO va a
-      coincidir con esa hoja, y no será un error del código.
+      Ojo: α = 1 es OPTIMISTA y no es lo que pide la NSR-10. Por defecto este módulo
+      usa el α de H.4.7.2(c), que baja con la resistencia de la arcilla; para repetir
+      esa hoja hay que pedirle α = 1.
 
     · PILOTES HINCADOS — verificado solo PARCIALMENTE:
         estrato 2:  fs = αu·su = 0.30·80.598831 = 24.179649  ✓ exacto
@@ -45,8 +45,11 @@ GAMMA_CONCRETO = 2.4          # Tn/m³
 from engine.flexion import PHI_CORTE, RHO_TEMP  # fuente única  # noqa: F401
 from engine.zapatas import _vp_con_momento      # C.11.11.7, la misma de las zapatas
 
-FS_FRICCION = 2.0             # factores usuales; se dejan parametrizados
-FS_PUNTA = 3.0
+FS_FRICCION = 2.0             # usual; el mínimo de H.4.7.2 es el de la tabla H.2.4-1 (1.5)
+FS_PUNTA = 3.0                # tabla H.4.7-1, carga muerta + viva normal
+
+PA = 101.325 / 9.80665        # Tn/m², presión atmosférica
+INTERFAZ = 2.0 / 3.0          # H.4.7.2(b): τL = 2/3·τF si no hay ensayos de la obra
 
 # Separación mínima entre ejes de pilotes, en diámetros. Menos que esto y los
 # bulbos de presión se solapan tanto que el grupo trabaja como un bloque.
@@ -57,7 +60,15 @@ SEP_MIN_DIAMETROS = 2.5
 # CAPACIDAD DE UN PILOTE
 # ══════════════════════════════════════════════════════════════════════════════
 
-def friccion_alfa(estratos: list[dict], D: float, alfa: float = 1.0) -> dict:
+def alfa_nsr(su: float) -> float:
+    """Adherencia α de una arcilla con resistencia no drenada `su` [Tn/m²] — H.4.7.2(c):
+
+        α = 0.2 + 0.8·exp(0.35 − 2·su/PA) ≤ 1.0
+    """
+    return min(1.0, 0.2 + 0.8 * math.exp(0.35 - 2.0 * su / PA))
+
+
+def friccion_alfa(estratos: list[dict], D: float, alfa: float | None = None) -> dict:
     """Fricción lateral en suelo cohesivo por el método α.
 
         fs = α · su          en cada estrato
@@ -67,8 +78,8 @@ def friccion_alfa(estratos: list[dict], D: float, alfa: float = 1.0) -> dict:
         estratos: lista de {"su": Tn/m², "espesor": m} de arriba hacia abajo.
                   Se admite "c" como alias de "su" (las hojas usan las dos).
         D:        diámetro del pilote [m]
-        alfa:     factor de adherencia. 1.0 reproduce la hoja CHH BARCELONA;
-                  0.5–1.0 es lo usual según consistencia.
+        alfa:     factor de adherencia. None = el de la norma en cada estrato
+                  (`alfa_nsr`); 1.0 reproduce la hoja CHH BARCELONA.
     """
     if D <= 0:
         raise ValueError("D debe ser > 0")
@@ -85,9 +96,10 @@ def friccion_alfa(estratos: list[dict], D: float, alfa: float = 1.0) -> dict:
         dl = e["espesor"]
         if dl < 0:
             raise ValueError("espesor negativo")
-        fs = alfa * su
+        a = alfa_nsr(su) if alfa is None else alfa
+        fs = a * su
         suma_fs_dl += fs * dl
-        detalle.append({"su": su, "espesor": dl, "fs": fs,
+        detalle.append({"su": su, "alfa": a, "metodo": f"α={a:.3f}", "espesor": dl, "fs": fs,
                         "aporte": perimetro * fs * dl})
 
     return {"perimetro": perimetro, "suma_fs_dl": suma_fs_dl,
@@ -103,7 +115,7 @@ def punta_cohesivo(su_punta: float, D: float, Nc: float = 9.0) -> dict:
 
 
 def capacidad_pilote(estratos: list[dict], D: float, su_punta: float,
-                     alfa: float = 1.0, fs_friccion: float = FS_FRICCION,
+                     alfa: float | None = None, fs_friccion: float = FS_FRICCION,
                      fs_punta: float = FS_PUNTA) -> dict:
     """Capacidad admisible de un pilote: fricción y punta con SUS factores.
 
@@ -596,24 +608,28 @@ def esfuerzo_efectivo(estratos: list[dict], profundidad_nf: float | None = None
     return salida
 
 
-def beta_desde_phi(phi_grados: float, k0_factor: float = 1.0) -> float:
-    """β = K·tan(δ), con K = K₀ = 1 − sen φ y δ = φ.
+def beta_desde_phi(phi_grados: float, k0_factor: float = 1.0,
+                   interfaz: float = INTERFAZ) -> float:
+    """β = K · interfaz · tan φ, con K = K₀ = 1 − sen φ.
 
     Es la estimación de Burland para pilote sin desplazamiento (preexcavado).
     Para pilote hincado el hincado densifica y K sube: eso se pasa con
     `k0_factor` (1.5–2.0 es lo usual), no se esconde adentro.
+
+    `interfaz` es la parte de la fricción del suelo que toma la cara del pilote: 2/3
+    si no hay ensayos de la obra (H.4.7.2(b)); 1.0 es el Burland original, con δ = φ.
     """
     if not 0 < phi_grados < 90:
         raise ValueError(f"φ fuera de rango: {phi_grados}")
     phi = math.radians(phi_grados)
     k0 = 1.0 - math.sin(phi)
-    return k0_factor * k0 * math.tan(phi)
+    return k0_factor * k0 * interfaz * math.tan(phi)
 
 
 def friccion_beta(estratos: list[dict], D: float,
                   profundidad_nf: float | None = None,
                   k0_factor: float = 1.0,
-                  limitar: bool = True) -> dict:
+                  limitar: bool = True, interfaz: float = INTERFAZ) -> dict:
     """Fricción lateral en suelo granular por el método β.
 
         fs = β · σ'v        con tope FS_LIMITE si `limitar`
@@ -638,7 +654,7 @@ def friccion_beta(estratos: list[dict], D: float,
         phi = c.get("phi")
         if phi is None:
             raise ValueError(f"estrato granular sin phi: {c}")
-        beta = beta_desde_phi(phi, k0_factor)
+        beta = beta_desde_phi(phi, k0_factor, interfaz)
         fs_bruto = beta * c["sigma_v_medio"]
         fs = min(fs_bruto, FS_LIMITE) if limitar else fs_bruto
         suma += fs * c["espesor"]
@@ -682,15 +698,15 @@ def punta_granular(sigma_v_punta: float, phi_grados: float, D: float,
 
 def capacidad_pilote_mixto(estratos: list[dict], D: float,
                            profundidad_nf: float | None = None,
-                           alfa: float = 1.0, k0_factor: float = 1.0,
+                           alfa: float | None = None, k0_factor: float = 1.0,
                            fs_friccion: float = FS_FRICCION,
                            fs_punta: float = FS_PUNTA,
-                           limitar: bool = True) -> dict:
+                           limitar: bool = True, interfaz: float = INTERFAZ) -> dict:
     """Capacidad de un pilote que atraviesa estratos cohesivos Y granulares.
 
     Cada estrato declara su `tipo`:
         "cohesivo"  → método α, necesita `su` (o `c`)
-        "granular"  → método β, necesita `phi` y `gamma`
+        "granular"  → método β, necesita `phi`, y `gamma` en TODOS los estratos
 
     La punta se calcula con el tipo del ÚLTIMO estrato, que es donde apoya.
     Estratigrafías reales casi nunca son de un solo tipo; forzar todo a α o
@@ -699,9 +715,9 @@ def capacidad_pilote_mixto(estratos: list[dict], D: float,
     if not estratos:
         raise ValueError("hace falta al menos un estrato")
 
-    capas = esfuerzo_efectivo(
-        [{**e, "gamma": e.get("gamma", 1.8)} for e in estratos],
-        profundidad_nf)
+    if all(e.get("tipo", "cohesivo") == "cohesivo" for e in estratos):
+        estratos = [{"gamma": 1.8, **e} for e in estratos]      # sin arena no se usa
+    capas = esfuerzo_efectivo(estratos, profundidad_nf)
     perimetro = math.pi * D
     suma = 0.0
     detalle = []
@@ -712,13 +728,14 @@ def capacidad_pilote_mixto(estratos: list[dict], D: float,
             su = c.get("su", c.get("c"))
             if su is None:
                 raise ValueError(f"estrato cohesivo sin su/c: {c}")
-            fs = alfa * su
-            metodo = f"α={alfa}"
+            a = alfa_nsr(su) if alfa is None else alfa
+            fs = a * su
+            metodo = f"α={a:.3f}"
         elif tipo == "granular":
             phi = c.get("phi")
             if phi is None:
                 raise ValueError(f"estrato granular sin phi: {c}")
-            beta = beta_desde_phi(phi, k0_factor)
+            beta = beta_desde_phi(phi, k0_factor, interfaz)
             fs_bruto = beta * c["sigma_v_medio"]
             fs = min(fs_bruto, FS_LIMITE) if limitar else fs_bruto
             metodo = f"β={beta:.3f}"
@@ -759,7 +776,8 @@ FS_TRACCION = 2.0
 def traccion_pilote(Qs_compresion: float, D: float, longitud: float,
                     gamma_concreto: float = GAMMA_CONCRETO,
                     factor: float = FACTOR_TRACCION,
-                    fs: float = FS_TRACCION) -> dict:
+                    fs: float = FS_TRACCION,
+                    profundidad_nf: float | None = None) -> dict:
     """Capacidad admisible al arrancamiento de UN pilote.
 
         Qt = factor · Qs  +  W_pilote
@@ -774,12 +792,14 @@ def traccion_pilote(Qs_compresion: float, D: float, longitud: float,
         Qs_compresion: fricción lateral última en compresión [Tn]
         longitud:      longitud enterrada del pilote [m]
         factor:        reducción de fricción en tracción
+        profundidad_nf: nivel freático [m]; por debajo el pilote flota en parte
     """
     if D <= 0 or longitud <= 0:
         raise ValueError("D y longitud deben ser > 0")
 
     volumen = math.pi * D * D / 4.0 * longitud
-    W = volumen * gamma_concreto
+    bajo_agua = 0.0 if profundidad_nf is None else max(0.0, longitud - profundidad_nf)
+    W = volumen * (gamma_concreto - GAMMA_AGUA * bajo_agua / longitud)
     Qs_t = factor * Qs_compresion
     Qu = Qs_t + W
 
@@ -803,31 +823,36 @@ def bloque_traccion_grupo(m: int, n: int, s: float, D: float,
     encerrado entre ellos. Con pilotes juntos manda el bloque, y es el modo que
     se olvida.
 
-    El bloque es un prisma de lados Bx × By que corta el suelo por sus caras:
+    El bloque es un prisma de lados Bx × By, la envolvente de los pilotes (H.4.4.1), que
+    baja hasta su punta y corta el suelo por sus caras:
 
         Qu_bloque = perímetro · Σ(su · ΔL)  +  W_bloque  +  W_cabezal
 
-    donde W_bloque es el peso del suelo encerrado, que también hay que levantar.
+    donde W_bloque es el peso del suelo encerrado, que también hay que levantar; debajo
+    del agua, el sumergido. La falla es suelo contra suelo: α = 1.
     """
-    geom = borde_minimo(m, n, s, D)
-    Bx, By = geom["Bx"], geom["By"]
+    Bx, By = (m - 1) * s + D, (n - 1) * s + D
     perimetro = 2.0 * (Bx + By)
 
-    capas = esfuerzo_efectivo(
-        [{**e, "gamma": e.get("gamma", 1.8)} for e in estratos],
-        profundidad_nf)
+    hasta_la_punta, falta = [], longitud
+    for e in estratos:
+        if falta > 1e-9:
+            hasta_la_punta.append({**e, "espesor": min(e["espesor"], falta)})
+            falta -= e["espesor"]
+    if falta > 1e-9:
+        raise ValueError(f"los estratos llegan a {longitud - falta:.2f} m y el pilote, a "
+                         f"{longitud:.2f} m")
+    capas = esfuerzo_efectivo(hasta_la_punta, profundidad_nf)
 
     suma_su_dl = 0.0
-    peso_suelo = 0.0
     for c in capas:
         su = c.get("su", c.get("c"))
         if su is None:
             raise ValueError(f"estrato sin su/c para el bloque: {c}")
         suma_su_dl += alfa * su * c["espesor"]
-        peso_suelo += c["gamma"] * c["espesor"]
 
-    W_bloque = Bx * By * peso_suelo
-    W_cabezal = Bx * By * h_cabezal * gamma_concreto
+    W_bloque = Bx * By * capas[-1]["sigma_v_base"]
+    W_cabezal = borde_minimo(m, n, s, D)["area"] * h_cabezal * gamma_concreto
     Qu = perimetro * suma_su_dl + W_bloque + W_cabezal
 
     return {"Bx": Bx, "By": By, "perimetro": perimetro,
@@ -846,6 +871,9 @@ def verificar_traccion(reparto: dict, Qs_compresion: float, D: float,
     Manda el menor de los dos, que es lo que la práctica pide y lo que la
     intuición suele saltarse: con pilotes juntos, el bloque puede ser bastante
     menos que la suma de los pilotes sueltos.
+
+    El bloque es el de los pilotes que tiran, no el de todos (H.4.4.1): el rectángulo que
+    los encierra y, si alguno de adentro no tira, en proporción a los que sí.
     """
     if not reparto["hay_traccion"]:
         return {"aplica": False, "cumple": True,
@@ -855,9 +883,13 @@ def verificar_traccion(reparto: dict, Qs_compresion: float, D: float,
     n_tracc = len(reparto["traccionados"])
     T_total = sum(abs(q) for q in reparto["cargas"] if q < 0)
 
-    indiv = traccion_pilote(Qs_compresion, D, longitud)
-    bloque = bloque_traccion_grupo(m, n, s, D, longitud, estratos, h_cabezal,
+    indiv = traccion_pilote(Qs_compresion, D, longitud, profundidad_nf=profundidad_nf)
+    filas_x = [i // n for i in reparto["traccionados"]]          # orden de malla_rectangular
+    filas_y = [i % n for i in reparto["traccionados"]]
+    mt, nt = max(filas_x) - min(filas_x) + 1, max(filas_y) - min(filas_y) + 1
+    bloque = bloque_traccion_grupo(mt, nt, s, D, longitud, estratos, h_cabezal,
                                     profundidad_nf, alfa)
+    bloque["Q_adm_bloque"] *= n_tracc / (mt * nt)
 
     cumple_indiv = T_max <= indiv["Q_adm_traccion"]
     cumple_bloque = T_total <= bloque["Q_adm_bloque"]

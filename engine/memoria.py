@@ -449,7 +449,7 @@ def memoria_cabezal(resultado: dict, capacidad: dict | None = None,
         faltantes.append("capacidad geotécnica del pilote")
     if not traccion and rep["hay_traccion"]:
         faltantes.append("arrancamiento de los pilotes traccionados")
-    faltantes += ["asentamiento del grupo", "carga lateral y momento en el pilote",
+    faltantes += ["capacidad del grupo como bloque (H.4.4.1)", "asentamiento del grupo", "carga lateral y momento en el pilote",
                   "refuerzo longitudinal del pilote", "efecto de fricción negativa",
                   "anclaje de la parrilla (C.15.6) y paso de la carga de la columna (C.15.8)",
                   "peso del suelo encima del cabezal, si no viene en P"]
