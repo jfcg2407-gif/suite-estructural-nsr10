@@ -74,6 +74,12 @@ def _sin_solucion(analisis: dict) -> list[str]:
 # MURO DE CONTENCIÓN
 # ══════════════════════════════════════════════════════════════════════════════
 
+def _con_que_sobrecarga(chequeo: dict) -> str:
+    """'   (sobrecarga detrás del talón)', o '   (sin sobrecarga)'."""
+    caso = chequeo["sobrecarga"]
+    return f"   ({caso})" if caso.startswith("sin") else f"   (sobrecarga {caso})"
+
+
 def memoria_muro(resultado: dict, geometria: dict, suelo: dict,
                  diseno: dict | None = None, sismo: dict | None = None,
                  global_: dict | None = None,
@@ -184,7 +190,7 @@ def memoria_muro(resultado: dict, geometria: dict, suelo: dict,
         L.append(_dato("  con el empuje pasivo", des["FS"], "",
                        "no cuenta para el veredicto (H.6.7(b))"))
     pre, exc = resultado["presiones"], resultado["excentricidad"]
-    en_pre, en_exc = (f"   (sobrecarga {c['sobrecarga']})" if con_q else ""
+    en_pre, en_exc = (_con_que_sobrecarga(c) if con_q else ""
                       for c in (pre, exc))
     L.append(_tope("σ máxima", pre["sigma_max"], cap["sigma_adm"], cap["cumple"],
                    "Tn/m²", nota=en_pre))
@@ -228,7 +234,7 @@ def memoria_muro(resultado: dict, geometria: dict, suelo: dict,
         caso = sismo["casos"][vol["sobrecarga"]]
         s, inercia = caso["sismo"], caso["inercia"]
         hay_q = len(sismo["casos"]) > 1
-        en = {k: (f"   (sobrecarga {c['sobrecarga']})" if hay_q else "")
+        en = {k: (_con_que_sobrecarga(c) if hay_q else "")
               for k, c in (("vol", vol), ("des", des), ("exc", exc),
                            ("pre", sismo["presiones"]))}
         L.append(_dato("kh", s["kh"], "—"))

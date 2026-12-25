@@ -297,6 +297,19 @@ class TestAlcanceDeclarado(unittest.TestCase):
             self.assertIn("desplante", r_["no_cumple"])
             self.assertIn(nombre + ", ".join(r_["no_cumple"]), txt)
 
+    def test_dice_con_que_sobrecarga(self):
+        """Decía «(sobrecarga sin sobrecarga)». Con el talón largo, la resultante se corre hacia
+        atrás y la excentricidad la decide el muro sin sobrecarga."""
+        geo = dict(H=4.0, t_zapata=0.45, t_pantalla=0.35, L_base=6.0, a_punta=1.5)
+        suelo = dict(gamma_relleno=1.8, phi_grados=32.0, sigma_adm=18.0, mu_friccion=0.5)
+        r = verificar(**geo, **suelo, q=1.0, D_empotramiento=1.0)
+        self.assertEqual([r[k]["sobrecarga"] for k in ("presiones", "excentricidad")],
+                         ["en todo el relleno", "sin sobrecarga"])
+        texto = memoria_muro(r, geo, suelo)
+        self.assertNotIn("sobrecarga sin", texto)
+        self.assertIn("CUMPLE   (sin sobrecarga)", texto)
+        self.assertIn("CUMPLE   (sobrecarga en todo el relleno)", texto)
+
     def test_en_reposo_lo_dice(self):
         k0 = 1 - math.sin(math.radians(SUELO["phi_grados"]))
         texto = memoria_muro(verificar(**GEOM, **SUELO, ka=k0, D_empotramiento=1.0), GEOM, SUELO)

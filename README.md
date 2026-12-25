@@ -10,7 +10,7 @@ This repository is the **public, self-contained core** of a larger desktop
 application: the pure NSR-10 calculation modules and their test suite. The full
 app (Streamlit UI, live ETABS COM integration, Revit/BIM export, and client
 projects) is private. Everything here runs standalone with `numpy` and the
-standard library — **1073 unit tests, all green**.
+standard library — **1083 unit tests, all green**.
 
 > Built solo as an engineering + software portfolio by a civil engineer who
 > codes. Domain: earthquake-resistant design of concrete frames (NSR-10 Title A
@@ -69,7 +69,7 @@ flowchart LR
 | [`engine/cortante_viga.py`](engine/cortante_viga.py) | Beam shear by capacity design (probable moments, stirrups), minimum clear span and width | C.21.5.4 / C.21.5.1 / C.21.3.4.1 |
 | [`engine/secciones.py`](engine/secciones.py) | Section grammar / parsing (`C75x40`, `V30x50`, `C27,5x30`, `0.30x0.50`) | — |
 | [`engine/despiece.py`](engine/despiece.py) | Reinforcement detailing (bar selection, beam steel limits, column ties and minimum dimensions for DES and DMO, lap splices and where they are allowed) | C.12 / C.21.5.2 / C.21.3.4 / C.21.6 / C.21.3.5 |
-| [`engine/nudos.py`](engine/nudos.py) | Beam-column joints, fed with the rows `despiece.py` returns — strong column / weak beam in both sway directions with the slab steel, joint shear with the 1.7/1.2/1.0 confinement cases, bars through or hooked into the joint, and column shear by capacity design for DES and DMO | C.21.6.2 / C.21.7 / C.21.6.5 / C.21.3.3 / C.21.3.6 / C.9.3.4 |
+| [`engine/nudos.py`](engine/nudos.py) | Beam-column joints, fed with the rows `despiece.py` returns — strong column / weak beam in both sway directions with the slab steel, joint shear with the 1.7/1.2/1.0 confinement cases, bars through or hooked into the joint, ties inside the joint, and column shear by capacity design for DES and DMO | C.21.6.2 / C.21.7 / C.21.6.5 / C.21.3.3 / C.21.3.6 / C.9.3.4 |
 | [`engine/zapatas.py`](engine/zapatas.py) | Footing design — isolated, connected and corner footings under square or rectangular columns: biaxial pressure, punching with moment transfer, strap beams with the column moment and the seismic tie force, bar anchorage and column-to-footing load transfer | C.15 / C.11.11 / C.12 / A.3.6.4.2 / Title H |
 | [`engine/muro_contencion.py`](engine/muro_contencion.py) | Cantilever retaining wall — Rankine earth pressure (or at rest, for walls that cannot move, H.6.4), groundwater behind the wall (H.6.5: saturated fill, water thrust, uplift), overturning, sliding with shear key, bearing, seismic check by Mononobe-Okabe, and stem / toe / heel reinforcement from the factored soil reactions of every C.9.2.1 combination, seismic included | Title H / C.9.2 / C.14 / C.15 |
 | [`engine/cabezal_pilotes.py`](engine/cabezal_pilotes.py) | Piles and pile cap — α and β skin friction with the code's interface reduction (H.4.7.2), end bearing, mixed stratigraphy with water table, group efficiency, load distribution for any layout, concrete limit of the pile (C.15.11.3), punching (both modes: pile-through-cap and column-through-cap), one-way shear, flexure, and uplift; service loads for the piles and factored loads for the cap | Title H / C.15 |
@@ -127,6 +127,39 @@ verified — none of it rests on a number copied from somewhere:
   15 m because both periods land on the spectrum plateau. Each now has a test
   asserting the wrapper and the single source return the same number.
 
+## Try it
+
+Two worked examples run on this repository alone:
+
+```bash
+pip install numpy
+python examples/portico_des.py        # three-storey frame: loads -> bars -> joints -> footing
+python examples/muro_en_voladizo.py   # retaining wall: soil -> calculation report
+```
+
+The first one sizes an interior frame of a small residential building in Armenia (Aa = 0.25) for
+special energy dissipation (DES). It runs its own elastic analysis, designs beams and columns, checks
+every joint with the bars it just placed, and grows the columns until everything passes:
+
+```
+  C40x40: no cumplen 3: columna fuerte, interior, piso 1; columna fuerte, interior, piso 2; ...
+  C45x45: no cumplen 1: barras de la viga en el nudo, interior, piso 3
+  C50x50: cumple todo
+
+Sismo   W = 7046 kN · T = 0.36 s · V = 818 kN (11.6 % del peso)
+
+Viga piso 1   V35x50 · Mu = −171 y +85 kN·m · arriba 4Ø3/4" (#6) · abajo 3Ø5/8" (#5)
+        Ø3/8" (#3): 1@5, @7.5 en 2h=100 cm, resto @20 cm, @10 en los traslapos + 1 gancho(s) ...
+
+Columna de interior, piso 1   C50x50 · 14Ø5/8" (#5)
+        Ø3/8" (#3): @5 en lo=50 cm, resto @7.5 cm + 2 gancho(s) suplem. (3×3 ramas)
+        ΣMnc/ΣMnb = 1.83 · nudo Vu = 946 de 1124 kN · columna Ve = 248 kN
+```
+
+With 40 cm columns the beams are too strong for the columns; with 45 cm the beam bars are too thick
+to pass through the joint (C.21.7.2.3). Neither shows up when beams and columns are designed one at
+a time. It is an example, not a design: drifts, the other direction and torsion are left out.
+
 ## Run the tests
 
 ```bash
@@ -135,7 +168,7 @@ python -m unittest discover -s tests -v
 ```
 
 ```
-Ran 1073 tests ... OK
+Ran 1083 tests ... OK
 ```
 
 ## Tech stack (full application)
