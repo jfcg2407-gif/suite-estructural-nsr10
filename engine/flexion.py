@@ -46,6 +46,11 @@ def phi_flexion(eps_t: float, fy: float) -> float:
     return 0.65 + (eps_t - ey) * 0.25 / (EPS_T_TC - ey)
 
 
+def as_minimo(b_cm: float, d_cm: float, fc: float, fy: float) -> float:
+    """As mínimo [cm²] a flexión — C.10.5.1: (0.25·√f'c ≥ 1.4 MPa)/fy · b·d."""
+    return max(0.25 * _K * math.sqrt(fc), 1.4 * KGCM2_POR_MPA) / fy * b_cm * d_cm
+
+
 def _acero_con_phi(Mu: float, b: float, d: float, fc: float, fy: float,
                    phi: float) -> float:
     """As con φ fijo: la raíz menor de Mu = φ·As·fy·(d − a/2). Infinito si no hay raíz."""

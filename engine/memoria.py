@@ -227,14 +227,19 @@ def memoria_muro(resultado: dict, geometria: dict, suelo: dict,
         L += _seccion("7. verificación sísmica (mononobe-okabe)")
         L += _sin_solucion(sismo)
 
-    if diseno:
+    if diseno and not diseno["valido"]:
+        L += _seccion("8. refuerzo")
+        L += _sin_solucion(diseno)
+    elif diseno:
         L += _seccion("8. refuerzo")
         for pieza in ("pantalla", "punta", "talon"):
             p = diseno.get(pieza)
             if not p or not p.get("As_req_cm2_m"):
                 continue
             L.append(f"  {pieza.upper()}")
-            L.append(_dato("Mu", p.get("Mu", 0.0), "Tn·m/m"))
+            L.append(_dato("Mu", p["Mu"], "Tn·m/m", p["combinacion"] + (
+                f", {en}" if (en := p.get("sobrecarga", "")).startswith("sobrecarga")
+                else f", sobrecarga {en}" if en and en != "sin sobrecarga" else "")))
             L.append(_dato("d útil", p.get("d_cm", 0.0), "cm"))
             L.append(_dato("As por flexión", p.get("As_flexion_cm2_m", 0.0),
                            "cm²/m"))
@@ -242,12 +247,18 @@ def memoria_muro(resultado: dict, geometria: dict, suelo: dict,
             L.append(_dato("As requerido", p["As_req_cm2_m"], "cm²/m",
                            "manda el mínimo" if p.get("manda_minimo") else ""))
             L.append(f"  {'refuerzo':<34}{p['refuerzo']['texto']:>12}")
+            if "refuerzo_horizontal" in p:
+                As_h = p["As_horizontal_cm2_m"]
+                rho = As_h / (geometria["t_pantalla"] * 1e4)
+                L.append(_dato("As horizontal", As_h, "cm²/m", f"{rho:.4f}·b·t (C.14.3.3)"))
+                L.append(f"  {'refuerzo horizontal':<34}"
+                         f"{p['refuerzo_horizontal']['texto']:>12}")
             cu = p.get("cuantia", {})
             if cu:
                 L.append(_dato("ρ / ρmáx",
                                cu["rho"] / cu["rho_max"] if cu["rho_max"] else 0,
                                "—",
-                               "sección suficiente" if cu["seccion_suficiente"]
+                               "sección suficiente (C.10.3.5)" if cu["seccion_suficiente"]
                                else "SECCIÓN INSUFICIENTE — engrosar"))
             L.append(f"  {'cortante':<34}"
                      f"{'CUMPLE' if p.get('corte_cumple') else 'NO CUMPLE':>12}"
@@ -263,8 +274,10 @@ def memoria_muro(resultado: dict, geometria: dict, suelo: dict,
             L.append(f"  {nombre}" + ("SIN SOLUCIÓN" if not analisis.get("valido")
                                       else "CUMPLE" if analisis[clave] else "NO CUMPLE"))
     if diseno:
-        L.append(f"  Secciones de concreto: "
-                 f"{'CUMPLEN' if diseno.get('corte_cumple_todo') else 'NO CUMPLEN'}")
+        L.append("  Secciones de concreto: " + (
+            "SIN SOLUCIÓN" if not diseno["valido"] else "CUMPLEN"
+            if diseno["corte_cumple_todo"] and diseno["secciones_suficientes"]
+            else "NO CUMPLEN"))
 
     L += _seccion("alcance — lo que esta memoria NO cubre")
     faltantes = []
@@ -274,6 +287,10 @@ def memoria_muro(resultado: dict, geometria: dict, suelo: dict,
         faltantes.append("estabilidad global / falla profunda")
     if not diseno:
         faltantes.append("diseño del refuerzo")
+    elif sismo and sismo["valido"] and any(
+            diseno.get(k, 0.0) != sismo["sismo"][k] for k in ("kh", "kv")):
+        faltantes.append("refuerzo con el sismo de la sección 7 (C.9-5 y C.9-7): el "
+                         "diseño se hizo con otros kh o kv")
     if desplante["cumple"] is None:
         faltantes.append("desplante de 1 m (H.6.7(a)): falta la profundidad de la base")
     faltantes += ["asentamientos", "drenaje del trasdós",

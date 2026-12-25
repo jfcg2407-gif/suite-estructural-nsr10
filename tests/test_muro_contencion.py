@@ -29,6 +29,7 @@ from engine.muro_contencion import (acero_pantalla, acero_punta, acero_talon,
                                      kp_rankine, kpe_mononobe_okabe,
                                      llave_cortante,
                                      presiones_base, pesos_muro,
+                                     reacciones_mayoradas,
                                      sobrecarga_equivalente, verificar,
                                      verificar_estabilidad_global,
                                      verificar_sismo)
@@ -383,22 +384,155 @@ class TestAceroPiezas(unittest.TestCase):
         self.assertTrue(r["manda_minimo"])
         self.assertEqual(r["As_req_cm2_m"], r["As_min_cm2_m"])
 
-    def test_horizontal_usa_cuantia_mayor_que_vertical(self):
-        r = acero_pantalla(4.6, 0.3, 2.03, 22.27, 210.0, 4200.0)
-        self.assertGreater(r["As_horizontal_cm2_m"], r["As_min_cm2_m"])
+    def test_minimo_vertical_es_el_de_flexion(self):
+        """C.14.1.2 manda el voladizo al capítulo C.10. El mínimo es el de C.10.5.1 o un
+        tercio más que el calculado (C.10.5.3), y en la junta el vertical de C.14.3.2
+        (C.15.8.2.2). Se ponía ese último solo: 3.6 donde van 8.2 cm²/m."""
+        for h, As, minimo in ((3.3, 6.444, 8.282),              # C.10.5.1
+                              (2.5, 2.751, 4.0 / 3.0 * 2.751),  # 4/3 del calculado
+                              (1.5, 0.588, 3.6)):               # 0.0012·b·h en la junta
+            r = acero_pantalla(h, 0.30, 1.8, 30.0, 210.0, 4200.0)
+            self.assertAlmostEqual(r["As_flexion_cm2_m"], As, places=2, msg=h)
+            self.assertAlmostEqual(r["As_min_cm2_m"], minimo, places=2, msg=h)
+            self.assertAlmostEqual(r["As_req_cm2_m"], minimo, places=2, msg=h)
+            self.assertTrue(r["manda_minimo"])
 
-    def test_punta_sin_punta_no_aplica(self):
-        r = acero_punta(0.0, 0.4, 14.0, 5.0, 4.1, 210.0, 4200.0)
-        self.assertFalse(r["aplica"])
+    def test_cuantias_mayores_con_barra_gruesa_o_acero_de_menor_grado(self):
+        """C.14.3.2 y C.14.3.3: 0.0012 y 0.0020 valen hasta la barra No. 5 y con fy de
+        420 MPa; si no, 0.0015 y 0.0025."""
+        for t, fy, rho_v, rho_h in ((0.30, 4200.0, 0.0012, 0.0020), (0.30, 2800.0, 0.0015, 0.0025)):
+            r = acero_pantalla(1.0, t, 1.8, 30.0, 210.0, fy)
+            self.assertAlmostEqual(r["As_min_cm2_m"], rho_v * t * 1e4, places=6)
+            self.assertAlmostEqual(r["As_horizontal_cm2_m"], rho_h * t * 1e4, places=6)
+        r = acero_pantalla(6.0, 1.0, 1.8, 30.0, 210.0, 4200.0)
+        self.assertIn("(#8)", r["refuerzo_horizontal"]["texto"])
+        self.assertAlmostEqual(r["As_horizontal_cm2_m"], 25.0, places=6)
 
-    def test_talon_sin_talon_no_aplica(self):
-        r = acero_talon(0.0, 0.4, 4.6, 2.03, 5.0, 210.0, 4200.0)
-        self.assertFalse(r["aplica"])
+    def test_separacion_vertical_por_fisuracion(self):
+        """C.10.6.4 con 5 cm de recubrimiento: 38·280/fs − 2.5·5 = 26.2 cm."""
+        for h in (1.0, 2.5, 3.3, 4.6):
+            r = acero_pantalla(h, 0.30, 1.8, 30.0, 210.0, 4200.0)
+            self.assertLessEqual(r["refuerzo"]["s_cm"], 25.0)
 
-    def test_talon_mas_largo_pide_mas_acero(self):
-        corto = acero_talon(1.0, 0.4, 4.6, 2.03, 5.0, 210.0, 4200.0)
-        largo = acero_talon(2.5, 0.4, 4.6, 2.03, 5.0, 210.0, 4200.0)
-        self.assertGreater(largo["As_req_cm2_m"], corto["As_req_cm2_m"])
+    def test_punta_y_talon_que_no_existen_no_aplican(self):
+        self.assertFalse(acero_punta(0.0, 0.4, [], 210.0, 4200.0)["aplica"])
+        self.assertFalse(acero_talon(0.0, 0.4, 3.5, [], 210.0, 4200.0)["aplica"])
+
+
+class TestCargasMayoradas(unittest.TestCase):
+    """Las tres piezas con la envolvente de C.9.2.1. La zapata se arma con las reacciones
+    que dan las cargas MAYORADAS (C.15.2.1), que no son las de servicio por un factor: se
+    mayora el empuje más que el peso y la resultante se corre.
+
+    Los valores salen de una cuenta aparte, que integra la presión por franjas."""
+
+    MURO = dict(t_zapata=0.40, L_base=3.5, a_punta=0.8, t_pantalla=0.30)
+    TODO, DETRAS, SIN = "en todo el relleno", "detrás del talón", "sin sobrecarga"
+
+    def _disenar(self, q=1.0, muro=None, gamma_concreto=2.4, **otros):
+        muro = {**self.MURO, **(muro or {})}
+        r = verificar(H=4.0, gamma_relleno=1.8, phi_grados=30.0, sigma_adm=30.0,
+                      mu_friccion=0.6, q=q, gamma_concreto=gamma_concreto, **muro)
+        return disenar(r, gamma_relleno=1.8, phi_grados=30.0, q=q, fc=210.0, fy=4200.0,
+                       **muro, **otros)
+
+    def _revisar(self, d, **piezas):
+        for nombre, (Mu, Vu, combinacion, *lugar) in piezas.items():
+            with self.subTest(nombre):
+                self.assertAlmostEqual(d[nombre]["Mu"], Mu, places=3)
+                self.assertAlmostEqual(d[nombre]["Vu"], Vu, places=3)
+                self.assertEqual(d[nombre]["combinacion"], combinacion)
+                if lugar:
+                    self.assertEqual(d[nombre]["sobrecarga"], lugar[0])
+
+    def test_sin_sismo(self):
+        self._revisar(self._disenar(), pantalla=(10.9210, 8.1408, "C.9-2"),
+                      punta=(3.0696, 4.6367, "C.9-2", self.TODO),
+                      talon=(9.8385, 7.3368, "C.9-2", self.DETRAS))
+
+    def test_sin_sobrecarga(self):
+        self._revisar(self._disenar(q=0.0), pantalla=(7.4650, 6.2208, "C.9-1"),
+                      punta=(2.5347, 3.8236, "C.9-1", self.SIN),
+                      talon=(6.7347, 5.6373, "C.9-7 sin sismo", self.SIN))
+
+    def test_con_sismo(self):
+        """El talón pide el doble que sin sismo, y el diseño no lo miraba."""
+        d = self._disenar(kh=0.2)
+        self._revisar(d, pantalla=(15.1716, 10.0751, "C.9-5"),
+                      punta=(5.2717, 8.0581, "C.9-5", self.TODO),
+                      talon=(20.4467, 12.8223, "C.9-5", self.TODO))
+        self.assertEqual((d["kh"], d["kv"]), (0.2, 0.0))
+
+    def test_con_componente_vertical(self):
+        self._revisar(self._disenar(kh=0.2, kv=0.1), pantalla=(14.1867, 9.6191, "C.9-5"),
+                      punta=(5.2401, 8.0229, "C.9-5"), talon=(19.5700, 12.5548, "C.9-5"))
+
+    def test_la_inercia_usa_el_concreto_de_la_estabilidad(self):
+        """Con 2.3 en vez de 2.4: 0.2·0.1·0.30·3.6²/2 = 0.0389 Tn·m menos."""
+        d = self._disenar(kh=0.2, gamma_concreto=2.3)
+        self.assertAlmostEqual(d["pantalla"]["Mu"], 15.1716 - 0.0389, places=3)
+
+    def test_con_ka_impuesto(self):
+        d = self._disenar(ka=0.5)
+        for pieza, Mu in (("pantalla", 16.3814), ("punta", 4.0332), ("talon", 15.2237)):
+            self.assertAlmostEqual(d[pieza]["Mu"], Mu, places=3)
+
+    def test_el_cortante_mayor_del_talon_puede_no_estar_en_la_cara(self):
+        """Sin punta la presión se junta contra la pantalla y en la cara quedan 5.59 Tn;
+        a media luz del talón son 15.59, y el φVc es 18.7."""
+        d = self._disenar(muro={"a_punta": 0.0}, kh=0.2)
+        self.assertAlmostEqual(d["talon"]["Vu"], 15.5939, places=3)
+        self.assertAlmostEqual(d["talon"]["Mu"], 31.3305, places=3)
+
+    def test_punta_mas_corta_que_d_no_tiene_seccion_critica(self):
+        d = self._disenar(muro={"a_punta": 0.30})
+        self.assertAlmostEqual(d["punta"]["Mu"], 0.6553, places=3)
+        self.assertEqual(d["punta"]["Vu"], 0.0)
+
+    def test_base_que_se_despega_dentro_de_la_punta(self):
+        d = self._disenar(muro={"L_base": 2.8}, kh=0.2)
+        self.assertAlmostEqual(d["punta"]["Mu"], 10.4140, places=3)
+
+    def test_la_reaccion_equilibra_la_carga(self):
+        r = verificar(H=4.0, gamma_relleno=1.8, phi_grados=30.0, sigma_adm=30.0,
+                      mu_friccion=0.6, q=1.0, **self.MURO)
+        casos = reacciones_mayoradas(r["pesos"], 0.40, 3.5, 1.8, 30.0, q=1.0, kh=0.2)
+        self.assertEqual({c["combinacion"] for c in casos},
+                         {"C.9-1", "C.9-2", "C.9-5", "C.9-7", "C.9-7 sin sismo"})
+        for c in casos:
+            x0, x1 = c["contacto"]
+            self.assertAlmostEqual((c["sigma_punta"] + c["sigma_talon"]) / 2 * (x1 - x0),
+                                   c["W"], places=9)
+
+    def test_si_la_resultante_se_sale_de_la_base_no_hay_seccion(self):
+        d = self._disenar(muro={"L_base": 1.6}, kh=0.3)
+        self.assertEqual(d["punta"]["Mu"], math.inf)
+        self.assertFalse(d["punta"]["corte_cumple"])
+        self.assertFalse(d["secciones_suficientes"])
+
+    def test_sin_solucion_de_mononobe_okabe(self):
+        d = self._disenar(kh=0.6)
+        self.assertFalse(d["valido"])
+        self.assertIn("θ", d["motivo"])
+        with self.assertRaises(ValueError):
+            acero_pantalla(3.6, 0.3, 1.8, 30.0, 210.0, 4200.0, kh=0.6)
+
+    def test_el_acero_puesto_resiste_con_su_propio_d(self):
+        """Se descontaban 7.5 cm hasta el centro de la barra, y son hasta su borde
+        (C.7.7.1): 7.5 en la zapata, contra el suelo, y 5 en la pantalla, encofrada."""
+        for kh in (0.0, 0.1, 0.2):
+            d = self._disenar(kh=kh)
+            for nombre, h, rec in (("pantalla", 30.0, 5.0), ("punta", 40.0, 7.5),
+                                   ("talon", 40.0, 7.5)):
+                p = d[nombre]
+                db = {'Ø1/2"': 1.27, 'Ø5/8"': 1.59, 'Ø3/4"': 1.91, 'Ø7/8"': 2.22,
+                      'Ø1"': 2.54}[p["refuerzo"]["barra"]]
+                self.assertAlmostEqual(p["d_cm"], h - rec - db / 2.0, places=9)
+                As = p["refuerzo"]["As_prov_cm2_m"]
+                a = As * 4200.0 / (0.85 * 210.0 * 100.0)
+                self.assertGreater((h - rec - db / 2.0) * 0.003 / (a / 0.85) - 0.003, 0.005)
+                self.assertGreaterEqual(
+                    0.9 * As * 4200.0 * (h - rec - db / 2.0 - a / 2.0) / 1e5, p["Mu"] - 0.02)
 
 
 class TestSeccionInsuficiente(unittest.TestCase):
@@ -419,6 +553,44 @@ class TestSeccionInsuficiente(unittest.TestCase):
         _, robusta = _disenar(GEOM_ROBUSTA)
         self.assertLess(robusta["pantalla"]["As_req_cm2_m"],
                         delgada["pantalla"]["As_req_cm2_m"])
+
+    def test_si_el_acero_no_cabe_en_una_capa_la_seccion_no_alcanza(self):
+        r = acero_pantalla(9.5, 0.75, 1.8, 25.0, 210.0, 4200.0)
+        self.assertEqual(r["refuerzo"]["texto"], "no cabe en una capa")
+        self.assertLess(r["cuantia"]["rho"], r["cuantia"]["rho_max"])
+        self.assertFalse(r["cuantia"]["seccion_suficiente"])
+
+    def test_cada_barra_se_prueba_con_su_d(self):
+        """Con el d de una barra de 1" (18.73) no alcanzaba; la de 7/8" tiene 18.89 y con
+        25.8 cm²/m da φ·Mn = 15.37 para Mu = 15.31 Tn·m, con εt = 0.0049."""
+        r = acero_pantalla(4.7, 0.25, 1.8, 32.0, 210.0, 4200.0)
+        self.assertEqual(r["refuerzo"]["texto"], 'Ø7/8" (#7) @ 0.15 m')
+        self.assertAlmostEqual(r["d_cm"], 18.89, places=9)
+        self.assertTrue(r["cuantia"]["seccion_suficiente"])
+
+    def test_el_cortante_tambien_elige_la_barra(self):
+        """Con barra de 1" (la de menos acero) φVc es 25.21 y Vu 25.28; con 7/8", 25.31."""
+        r = acero_pantalla(6.44, 0.49, 1.8, 28.0, 210.0, 4200.0, q=1.0)
+        self.assertEqual(r["refuerzo"]["barra"], 'Ø7/8"')
+        self.assertTrue(r["corte_cumple"])
+
+    def test_si_ninguna_alcanza_muestra_la_que_cabe(self):
+        r = acero_pantalla(5.5, 0.30, 1.8, 30.0, 210.0, 4200.0)
+        self.assertFalse(r["cuantia"]["seccion_suficiente"])
+        self.assertEqual(r["refuerzo"]["texto"], 'Ø1" (#8) @ 0.10 m')
+
+    def test_la_cuantia_maxima_es_la_que_decide(self):
+        """C.10.3.5 (εt ≥ 0.004) da 0.85²·210/4200·3/7 = 0.01548. Se mostraba 0.75·ρb,
+        0.01594, y una sección rechazada aparecía por debajo del máximo."""
+        for h in (3.6, 5.0, 5.3, 5.4, 5.5):
+            c = acero_pantalla(h, 0.30, 1.8, 30.0, 210.0, 4200.0)["cuantia"]
+            self.assertAlmostEqual(c["rho_max"], 0.0154821, places=7)
+            self.assertEqual(c["seccion_suficiente"], c["rho"] <= c["rho_max"], h)
+
+    def test_la_cuantia_es_la_del_acero_que_se_pone(self):
+        r = acero_pantalla(3.6, 0.30, 1.8, 30.0, 210.0, 4200.0)
+        self.assertAlmostEqual(r["cuantia"]["rho"],
+                               r["refuerzo"]["As_prov_cm2_m"] / (100.0 * r["d_cm"]), places=9)
 
     def test_cuantia_siempre_reportada(self):
         _, d = _disenar(GEOM_ROBUSTA)

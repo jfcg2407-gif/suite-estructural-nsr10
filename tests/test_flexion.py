@@ -66,6 +66,15 @@ class TestConsistenciaEntreModulos(unittest.TestCase):
                                    places=2, msg=f"Mu={Mu}")
 
 
+class TestAsMinimo(unittest.TestCase):
+
+    def test_c_10_5_1(self):
+        """En MPa y mm: 1.4/411.88·1000·243.65 = 828.2 mm²; desde f'c = 31.4 MPa manda
+        0.25·√f'c, que con 34.3 es 1.465 MPa: 866.4 mm²."""
+        self.assertAlmostEqual(flexion.as_minimo(100.0, 24.365, 210.0, 4200.0), 8.2817, places=3)
+        self.assertAlmostEqual(flexion.as_minimo(100.0, 24.365, 350.0, 4200.0), 8.6641, places=3)
+
+
 class TestAsFlexion(unittest.TestCase):
 
     def test_momento_cero_no_pide_acero(self):

@@ -10,6 +10,7 @@ FLUJO
     2. Empuje activo del relleno + el de la sobrecarga
     3. Pesos del muro y del relleno sobre el talón, con sus brazos
     4. Chequeos: volcamiento, deslizamiento, y presiones en la base
+    5. Acero de la pantalla, la punta y el talón, con las cargas mayoradas
 
 CRITERIOS Y DE DÓNDE SALEN
     FS volcamiento    ≥ 3.0   tabla H.6.9-1
@@ -46,7 +47,7 @@ from __future__ import annotations
 import math
 
 from engine import estabilidad_global, flexion
-from engine.despiece import BARRAS, NUM_BARRA
+from engine.despiece import BARRAS, DB_CM, NUM_BARRA
 
 GAMMA_CONCRETO = 2.4        # Tn/m³
 
@@ -56,20 +57,27 @@ FS_DESLIZAMIENTO_MIN = 1.6
 E_B_MAX = 1.0 / 6.0          # excentricidad sobre el ancho de la base
 DESPLANTE_MIN = 1.0          # m bajo el terreno del frente
 
-# Mayoración del empuje de tierras (B.2.4.2). Se deja parametrizado porque
-# algunas hojas de referencia trabajan con otros combos.
-FACTOR_EMPUJE = 1.6
-FACTOR_MUERTA = 1.2
+# Combinaciones de C.9.2.1, con el Decreto 092 de 2011: factores de D, L y E. La C.9-7
+# también se mira sin sismo, porque «debe investigarse el efecto de una o más cargas que
+# no actúan simultáneamente».
+COMBINACIONES = (("C.9-1", 1.4, 0.0, 0.0), ("C.9-2", 1.2, 1.6, 0.0),
+                 ("C.9-7 sin sismo", 0.9, 0.0, 0.0),
+                 ("C.9-5", 1.2, 1.0, 1.0), ("C.9-7", 0.9, 0.0, 1.0))
+# El relleno es H, por su empuje y por su peso (C.2.1). Entra en todas (C.9.2.7).
+FACTOR_H = 1.6
+FACTOR_H_ALIVIA = 0.9
 
 # φ y las cuantías de norma se piden a `flexion`, que es la fuente única
 # del repo. Estaban re-declaradas acá y en otros dos módulos.
 from engine.flexion import PHI_CORTE, PHI_FLEX, RHO_TEMP  # noqa: F401
 
 # Cuantías mínimas
-RHO_MIN_VERTICAL = 0.0012    # muros, refuerzo vertical (C.14.3)
-RHO_MIN_HORIZONTAL = 0.0020  # muros, refuerzo horizontal (C.14.3)
+RHO_MIN_VERTICAL = 0.0012    # muros, refuerzo vertical (C.14.3.2)
+RHO_MIN_HORIZONTAL = 0.0020  # muros, refuerzo horizontal (C.14.3.3)
 
-RECUBRIMIENTO_CM = 7.5       # contra suelo
+# Recubrimiento libre (C.7.7.1), hasta el borde de la barra
+RECUBRIMIENTO_ZAPATA_CM = 7.5    # colocada contra el suelo
+RECUBRIMIENTO_PANTALLA_CM = 5.0  # encofrada y en contacto con el relleno
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -218,14 +226,19 @@ def presiones_base(W: float, M_neto: float, L_base: float) -> dict:
     if dentro_tercio:
         sigma_max = W / L_base * (1.0 + 6.0 * abs(e) / L_base)
         sigma_min = W / L_base * (1.0 - 6.0 * abs(e) / L_base)
+        contacto = (0.0, L_base)
     else:
-        borde = min(x, L_base - x)
+        borde = max(min(x, L_base - x), 0.0)
         sigma_max = 2.0 * W / (3.0 * borde) if borde > 0 else float("inf")
         sigma_min = 0.0
+        contacto = (0.0, 3.0 * borde) if e > 0 else (L_base - 3.0 * borde, L_base)
 
     return {"x_resultante": x, "excentricidad": e,
             "dentro_tercio_central": dentro_tercio,
-            "sigma_max": sigma_max, "sigma_min": sigma_min}
+            "sigma_max": sigma_max, "sigma_min": sigma_min,
+            # en los extremos del tramo que toca el suelo, medido desde la punta
+            "sigma_punta": sigma_max if e >= 0 else sigma_min,
+            "sigma_talon": sigma_min if e >= 0 else sigma_max, "contacto": contacto}
 
 
 def _peor_caso(casos: dict, L_base: float, e_B_max: float) -> tuple[dict, dict]:
@@ -323,7 +336,7 @@ def verificar(H: float, t_zapata: float, L_base: float, a_punta: float,
 # ══════════════════════════════════════════════════════════════════════════════
 
 def barras_por_metro(As_cm2_m: float, s_max_cm: float = 30.0,
-                     s_min_cm: float = 7.5) -> dict:
+                     s_min_cm: float = 7.5, barras=BARRAS) -> dict:
     """Elige barra y separación para un As dado POR METRO de muro.
 
     En muros y zapatas el acero se especifica como 'Ø1/2" @ 0.20', no como un
@@ -340,7 +353,7 @@ def barras_por_metro(As_cm2_m: float, s_max_cm: float = 30.0,
                 "barra": "", "s_cm": 0.0, "As_prov_cm2_m": 0.0}
 
     mejor = None
-    for nombre, area in BARRAS:
+    for nombre, area in barras:
         s = 100.0 * area / As_cm2_m               # separación teórica
         s = math.floor(s / 2.5 + 1e-9) * 2.5      # a paso de obra
         if s < s_min_cm:
@@ -376,149 +389,295 @@ def _vc(d_cm: float, fc: float, b_cm: float = 100.0) -> float:
     return flexion.vc_unidireccional(b_cm, d_cm, fc)
 
 
-def _rho_max(fc: float, fy: float) -> float:
-    """ρmáx = 0.75·ρb. Wrapper sobre engine.flexion."""
-    return flexion.rho_max(fc, fy)
-
-
 def _chequeo_cuantia(As_cm2_m: float, d_cm: float, fc: float, fy: float) -> dict:
-    """Cuantía contra ρmáx en una franja de 1 m. Wrapper sobre engine.flexion."""
+    """Cuantía contra la máxima de C.10.3.5 en una franja de 1 m. Wrapper sobre
+    engine.flexion."""
     r = flexion.chequeo_cuantia(As_cm2_m, 100.0, d_cm, fc, fy)
-    return {"rho": r["rho"], "rho_max": r["rho_max"],
+    return {"rho": r["rho"], "rho_max": r["rho_c1035"],
             "seccion_suficiente": r["seccion_suficiente"],
             "As_max_cm2_m": r["As_max_cm2"]}
 
 
+def _separacion_por_fisuracion(recubrimiento_cm: float, fy: float) -> float:
+    """Separación máxima [cm] del refuerzo a flexión — C.10.6.4, con fs = 2/3·fy."""
+    r = 280.0 * flexion.KGCM2_POR_MPA / (2.0 / 3.0 * fy)
+    return min(38.0 * r - 2.5 * recubrimiento_cm, 30.0 * r)
+
+
+def _rho_de_muro(fina: float, gruesa: float, barra: str, fy: float) -> float:
+    """C.14.3.2 y C.14.3.3: la cuantía menor vale hasta la barra No. 5 y con fy de al
+    menos 420 MPa."""
+    return fina if NUM_BARRA.get(barra, 0) <= 5 and fy >= 4200.0 else gruesa
+
+
+def _acero_de_franja(Mu: float, cortante, espesor: float, recubrimiento_cm: float,
+                     fc: float, fy: float, as_minimo, s_max_cm: float = 30.0) -> dict:
+    """Acero de una franja de 1 m: prueba cada barra con su d y, de las que cumplen, deja
+    la que menos pone.
+
+    El recubrimiento va hasta el borde de la barra (C.7.7.1), así que d descuenta
+    también media barra, y el cortante que resiste cambia con ella.
+
+    `cortante(d)` da Vu [Tn/m] y `as_minimo(As, d, barra)`, el mínimo de la pieza [cm²/m].
+    """
+    opciones = []
+    for barra, area in BARRAS:
+        d = espesor * 100.0 - recubrimiento_cm - DB_CM[barra] / 2.0
+        As = _as_flexion(Mu, d, fc, fy)
+        As_min = as_minimo(As, d, barra)
+        As_req = max(As, As_min)
+        ref = barras_por_metro(As_req, s_max_cm, barras=((barra, area),))
+        cuantia = _chequeo_cuantia(ref["As_prov_cm2_m"] or As_req, d, fc, fy)
+        if not ref["barra"]:
+            cuantia["seccion_suficiente"] = False
+        Vu, phiVc = cortante(d), PHI_CORTE * _vc(d, fc)
+        opciones.append({"d_cm": d, "As_flexion_cm2_m": As, "As_min_cm2_m": As_min,
+                         "As_req_cm2_m": As_req, "manda_minimo": As_min > As,
+                         "refuerzo": ref, "cuantia": cuantia,
+                         "Vu": Vu, "phiVc": phiVc, "corte_cumple": Vu <= phiVc})
+    return min(opciones, key=lambda o: (
+        not (o["cuantia"]["seccion_suficiente"] and o["corte_cumple"]),
+        o["refuerzo"]["As_prov_cm2_m"] or math.inf))
+
+
+def _incremento_sismico(H: float, gamma: float, phi_grados: float, kh: float,
+                        kv: float, q: float) -> tuple[float, float]:
+    """Lo que Mononobe-Okabe suma al empuje activo, y su momento a 0.6·H."""
+    if not kh:
+        return 0.0, 0.0
+    sis = empuje_sismico(H, gamma, phi_grados, kh, kv, q=q)
+    if not sis["valido"]:
+        raise ValueError(sis["motivo"])
+    dP = sis["delta_Pae"] + sis["delta_Eq"]
+    return dP, dP * sis["brazo_dinamico"]
+
+
 def acero_pantalla(h_pantalla: float, t_pantalla: float, gamma_relleno: float,
                    phi_grados: float, fc: float, fy: float, q: float = 0.0,
-                   ka: float | None = None,
-                   factor: float = FACTOR_EMPUJE) -> dict:
+                   ka: float | None = None, kh: float = 0.0, kv: float = 0.0,
+                   gamma_concreto: float = GAMMA_CONCRETO) -> dict:
     """Refuerzo vertical de la pantalla, en su arranque (sección crítica).
 
     La pantalla es un voladizo empotrado en la zapata: toma todo el momento del
     empuje que actúa sobre su altura libre. Tracción en la cara del relleno.
+
+    El relleno y la sobrecarga siempre suman, así que mandan la C.9-1, la C.9-2 o, con
+    sismo, la C.9-5: 1.6 del empuje, 1.0 de la sobrecarga y 1.0 del sismo, que es el
+    incremento de Mononobe-Okabe a 0.6 de la altura más la inercia de la pantalla.
     """
-    emp = empuje_activo(h_pantalla, gamma_relleno, phi_grados, q=q, ka=ka)
-    M_serv = emp["M_volcador"]
-    Mu = factor * M_serv
+    h = h_pantalla
+    est = empuje_activo(h, gamma_relleno, phi_grados, q=q, ka=ka)
+    dP, M_dP = _incremento_sismico(h, gamma_relleno, phi_grados, kh, kv, q)
+    F_i = kh * gamma_concreto * t_pantalla * h
+    acciones = {}
+    for nombre, _, L, E in COMBINACIONES:
+        if E and not kh:
+            continue
+        acciones[nombre] = (
+            FACTOR_H * est["Ea"] * h / 3.0 + L * est["Eq"] * h / 2.0
+            + E * (M_dP + F_i * h / 2.0),
+            FACTOR_H * est["Ea"] + L * est["Eq"] + E * (dP + F_i))
+    combinacion = max(acciones, key=lambda k: acciones[k][0])
+    Mu = acciones[combinacion][0]
+    Vu = max(V for _, V in acciones.values())
 
-    d = t_pantalla * 100.0 - RECUBRIMIENTO_CM
-    As = _as_flexion(Mu, d, fc, fy)
-    As_min = RHO_MIN_VERTICAL * t_pantalla * 1e4
-    As_req = max(As, As_min)
+    def as_minimo(As: float, d: float, barra: str) -> float:
+        # Voladizo: flexión de C.10 (C.14.1.2). El mínimo de C.10.5.1, o un tercio más
+        # que el calculado (C.10.5.3); y en la junta, el vertical de muros (C.15.8.2.2)
+        junta = _rho_de_muro(RHO_MIN_VERTICAL, 0.0015, barra, fy) * t_pantalla * 1e4
+        return max(min(flexion.as_minimo(100.0, d, fc, fy), As * 4.0 / 3.0), junta)
 
-    Vu = factor * emp["E"]
-    phiVc = PHI_CORTE * _vc(d, fc)
-    As_h = RHO_MIN_HORIZONTAL * t_pantalla * 1e4
+    s_max = math.floor(min(30.0, _separacion_por_fisuracion(
+        RECUBRIMIENTO_PANTALLA_CM, fy)) / 2.5) * 2.5
+    acero = _acero_de_franja(Mu, lambda d: Vu, t_pantalla, RECUBRIMIENTO_PANTALLA_CM,
+                             fc, fy, as_minimo, s_max)
+    horizontal = _acero_de_franja(                       # C.14.3.3
+        0.0, lambda d: 0.0, t_pantalla, RECUBRIMIENTO_PANTALLA_CM, fc, fy,
+        lambda As, d, barra: _rho_de_muro(RHO_MIN_HORIZONTAL, 0.0025, barra, fy)
+        * t_pantalla * 1e4)
 
-    return {"M_servicio": M_serv, "Mu": Mu, "d_cm": d,
-            "As_flexion_cm2_m": As, "As_min_cm2_m": As_min,
-            "As_req_cm2_m": As_req, "manda_minimo": As_min > As,
-            "refuerzo": barras_por_metro(As_req),
-            "cuantia": _chequeo_cuantia(As_req, d, fc, fy),
-            "As_horizontal_cm2_m": As_h,
-            "refuerzo_horizontal": barras_por_metro(As_h),
-            "Vu": Vu, "phiVc": phiVc, "corte_cumple": Vu <= phiVc}
+    return {"Mu": Mu, "combinacion": combinacion, **acero,
+            "As_horizontal_cm2_m": horizontal["As_req_cm2_m"],
+            "refuerzo_horizontal": horizontal["refuerzo"]}
 
 
-def acero_punta(a_punta: float, t_zapata: float, sigma_max: float,
-                sigma_min: float, L_base: float, fc: float, fy: float,
-                gamma_concreto: float = GAMMA_CONCRETO,
-                factor: float = FACTOR_EMPUJE) -> dict:
+def reacciones_mayoradas(pesos: dict, t_zapata: float, L_base: float,
+                         gamma_relleno: float, phi_grados: float, q: float = 0.0,
+                         ka: float | None = None, kh: float = 0.0,
+                         kv: float = 0.0) -> list[dict]:
+    """Presión del suelo bajo la zapata con cada combinación mayorada (C.15.2.1).
+
+    No es la de servicio por un factor: el empuje se mayora más que el peso y la
+    resultante se corre hacia la punta (comentario de C.15.2). El peso del relleno es H,
+    como su empuje: va con 1.6 donde suma y con 0.9 donde alivia (C.9.2.7), y se prueban
+    los dos. La sobrecarga puede no estar, quedar detrás del talón o cubrir todo el
+    relleno; con sismo, no estar o cubrirlo todo, como en `verificar_sismo`.
+
+    Args:
+        pesos: salida de `pesos_muro`, sin sobrecarga
+
+    Returns:
+        una por caso: `presiones_base` con las cargas mayoradas, más `combinacion`,
+        `sobrecarga`, la carga total `W` y las que bajan sobre la zapata [Tn/m²]:
+        `w_zapata` en todo el ancho y `w_talon` sobre el talón.
+    """
+    H = pesos["h_pantalla"] + t_zapata
+    piezas = {d["pieza"]: d for d in pesos["detalle"]}
+    L_talon = pesos["L_talon"]
+    x_talon = L_base - L_talon / 2.0
+    casos = []
+    for nombre, D, L, E in COMBINACIONES:
+        if E and not kh:
+            continue
+        lugares = [("sin sobrecarga", 0.0, 0.0)]
+        if q > 0 and L:
+            if not E:
+                lugares.append(("detrás del talón", q, 0.0))
+            lugares.append(("en todo el relleno", q, q))
+        for lugar, q_empuja, q_pesa in lugares:
+            est = empuje_activo(H, gamma_relleno, phi_grados, q=q_empuja, ka=ka)
+            M_volc = FACTOR_H * est["Ea"] * H / 3.0 + L * est["Eq"] * H / 2.0
+            if E:
+                M_volc += E * _incremento_sismico(H, gamma_relleno, phi_grados, kh, kv,
+                                                  q_empuja)[1]
+                M_volc += E * kh * (q_pesa * L_talon * H + sum(
+                    piezas[p]["W"] * piezas[p]["altura"]
+                    for p in ("zapata", "pantalla", "relleno")))
+            sube = E * kv                    # la componente vertical alivia el peso
+            for F_H in (FACTOR_H_ALIVIA, FACTOR_H):
+                W_q = (L - sube) * q_pesa * L_talon
+                W = W_q + sum((F - sube) * piezas[p]["W"] for p, F in (
+                    ("zapata", D), ("pantalla", D), ("relleno", F_H)))
+                M = W_q * x_talon + sum((F - sube) * piezas[p]["M"] for p, F in (
+                    ("zapata", D), ("pantalla", D), ("relleno", F_H)))
+                casos.append({
+                    **presiones_base(W, M - M_volc, L_base), "W": W,
+                    "combinacion": nombre, "sobrecarga": lugar,
+                    "w_zapata": (D - sube) * piezas["zapata"]["W"] / L_base,
+                    "w_talon": ((F_H - sube) * gamma_relleno * pesos["h_pantalla"]
+                                + (L - sube) * q_pesa)})
+    return casos
+
+
+def _empuje_del_suelo(reaccion: dict, x0: float, x1: float,
+                      cara: float) -> tuple[float, float]:
+    """Fuerza de la presión entre x0 y x1, medidos desde la punta, y su momento en `cara`."""
+    c0, c1 = reaccion["contacto"]
+    if math.isinf(reaccion["sigma_max"]):        # la resultante se sale de la base
+        return (math.inf, math.inf) if x0 <= c0 <= x1 else (0.0, 0.0)
+    a, b = max(x0, c0), min(x1, c1)
+    if b <= a:
+        return 0.0, 0.0
+    s0, s1 = reaccion["sigma_punta"], reaccion["sigma_talon"]
+    Fa, Fb = ((s0 + (s1 - s0) * (x - c0) / (c1 - c0)) * (b - a) / 2.0 for x in (a, b))
+    return Fa + Fb, (Fa * abs(cara - a - (b - a) / 3.0)
+                     + Fb * abs(cara - b + (b - a) / 3.0))
+
+
+def _as_minimo_zapata(t_zapata: float):
+    """C.10.5.4: en zapatas, el de retracción y temperatura (C.7.12.2.1)."""
+    return lambda As, d, barra: RHO_TEMP * t_zapata * 1e4
+
+
+def acero_punta(a_punta: float, t_zapata: float, reacciones: list[dict],
+                fc: float, fy: float) -> dict:
     """Refuerzo de la punta: voladizo que el suelo empuja hacia ARRIBA.
 
     La presión del suelo la flecta hacia arriba y el peso propio de la zapata la
-    alivia. La tracción queda en la cara INFERIOR.
+    alivia; la tracción queda en la cara INFERIOR. El momento va en la cara de la
+    pantalla (C.15.4.2) y el cortante a una distancia d (C.11.1.3.1).
+
+    Args:
+        reacciones: las de `reacciones_mayoradas`. Manda la peor, en momento y en cortante.
     """
     if a_punta <= 0:
         return {"aplica": False, "As_req_cm2_m": 0.0,
                 "refuerzo": barras_por_metro(0.0), "corte_cumple": True}
 
-    # Presión en el arranque de la punta, interpolando el diagrama lineal
-    sigma_arranque = sigma_max - (sigma_max - sigma_min) * (a_punta / L_base)
-    # Momento del trapecio de presiones respecto del arranque, menos peso propio
-    M_presion = (sigma_arranque * a_punta ** 2 / 2.0
-                 + (sigma_max - sigma_arranque) * a_punta ** 2 / 3.0)
-    M_peso = gamma_concreto * t_zapata * a_punta ** 2 / 2.0
-    M_serv = M_presion - M_peso
-    Mu = factor * M_serv
+    momentos = [_empuje_del_suelo(r, 0.0, a_punta, a_punta)[1]
+                - r["w_zapata"] * a_punta ** 2 / 2.0 for r in reacciones]
+    Mu = max(momentos)
+    manda = reacciones[momentos.index(Mu)]
 
-    d = t_zapata * 100.0 - RECUBRIMIENTO_CM
-    As = _as_flexion(Mu, d, fc, fy)
-    As_min = RHO_TEMP * t_zapata * 1e4
-    As_req = max(As, As_min)
+    def cortante(d: float) -> float:
+        x = a_punta - d / 100.0
+        return max(_empuje_del_suelo(r, 0.0, x, x)[0] - r["w_zapata"] * x
+                   for r in reacciones) if x > 0 else 0.0
 
-    Vu = factor * (sigma_arranque - gamma_concreto * t_zapata) * a_punta
-    phiVc = PHI_CORTE * _vc(d, fc)
-
-    return {"aplica": True, "sigma_arranque": sigma_arranque,
-            "cuantia": _chequeo_cuantia(As_req, d, fc, fy),
-            "M_servicio": M_serv, "Mu": Mu, "d_cm": d,
-            "As_flexion_cm2_m": As, "As_min_cm2_m": As_min,
-            "As_req_cm2_m": As_req, "manda_minimo": As_min > As,
-            "refuerzo": barras_por_metro(As_req),
-            "Vu": Vu, "phiVc": phiVc, "corte_cumple": Vu <= phiVc}
+    return {"aplica": True, "Mu": Mu, "combinacion": manda["combinacion"],
+            "sobrecarga": manda["sobrecarga"],
+            **_acero_de_franja(max(Mu, 0.0), cortante, t_zapata, RECUBRIMIENTO_ZAPATA_CM,
+                               fc, fy, _as_minimo_zapata(t_zapata))}
 
 
-def acero_talon(L_talon: float, t_zapata: float, h_pantalla: float,
-                gamma_relleno: float, sigma_min: float, fc: float, fy: float,
-                q: float = 0.0, gamma_concreto: float = GAMMA_CONCRETO,
-                factor_muerta: float = FACTOR_MUERTA) -> dict:
+def acero_talon(L_talon: float, t_zapata: float, L_base: float,
+                reacciones: list[dict], fc: float, fy: float) -> dict:
     """Refuerzo del talón: voladizo cargado hacia ABAJO por el relleno.
 
-    Acá manda el peso del relleno encima, no la presión del suelo. Se toma la
-    presión MÍNIMA del diagrama como alivio, que es la hipótesis conservadora:
-    si la resultante se corrió hacia la punta, en el talón queda poco o nada.
-    La tracción queda en la cara SUPERIOR.
+    El relleno, la sobrecarga y el peso propio lo bajan, y la presión del suelo lo
+    alivia; la tracción queda en la cara SUPERIOR. Como cuelga de la pantalla, el
+    cortante no se reduce a una distancia d (C.11.1.3(a)). Y el mayor puede no estar en
+    la cara: si la presión se junta contra la pantalla, está donde iguala a la carga.
+
+    Args:
+        reacciones: las de `reacciones_mayoradas`. Manda la peor, en momento y en cortante.
     """
     if L_talon <= 0:
         return {"aplica": False, "As_req_cm2_m": 0.0,
                 "refuerzo": barras_por_metro(0.0), "corte_cumple": True}
 
-    w_relleno = gamma_relleno * h_pantalla + q
-    w_peso = gamma_concreto * t_zapata
-    w_neta = w_relleno + w_peso - sigma_min          # hacia abajo si es positiva
+    cara = L_base - L_talon
+    momentos, cortantes = [], []
+    for r in reacciones:
+        w = r["w_zapata"] + r["w_talon"]
+        momentos.append(w * L_talon ** 2 / 2.0
+                        - _empuje_del_suelo(r, cara, L_base, cara)[1])
+        secciones = [cara]
+        (c0, c1), s0, s1 = r["contacto"], r["sigma_punta"], r["sigma_talon"]
+        if c1 > c0 and (s0 - w) * (s1 - w) < 0:  # donde la presión iguala a la carga
+            secciones.append(max(cara, c0 + (c1 - c0) * (s0 - w) / (s0 - s1)))
+        cortantes += [abs(w * (L_base - x) - _empuje_del_suelo(r, x, L_base, x)[0])
+                      for x in secciones]
+    Mu, Vu = max(momentos), max(cortantes)
+    manda = reacciones[momentos.index(Mu)]
 
-    M_serv = w_neta * L_talon ** 2 / 2.0
-    Mu = factor_muerta * M_serv
-
-    d = t_zapata * 100.0 - RECUBRIMIENTO_CM
-    As = _as_flexion(Mu, d, fc, fy)
-    As_min = RHO_TEMP * t_zapata * 1e4
-    As_req = max(As, As_min)
-
-    Vu = factor_muerta * w_neta * L_talon
-    phiVc = PHI_CORTE * _vc(d, fc)
-
-    return {"aplica": True, "w_neta": w_neta, "M_servicio": M_serv, "Mu": Mu,
-            "cuantia": _chequeo_cuantia(As_req, d, fc, fy),
-            "d_cm": d, "As_flexion_cm2_m": As, "As_min_cm2_m": As_min,
-            "As_req_cm2_m": As_req, "manda_minimo": As_min > As,
-            "refuerzo": barras_por_metro(As_req),
-            "Vu": Vu, "phiVc": phiVc, "corte_cumple": Vu <= phiVc}
+    return {"aplica": True, "Mu": Mu, "combinacion": manda["combinacion"],
+            "sobrecarga": manda["sobrecarga"],
+            **_acero_de_franja(max(Mu, 0.0), lambda d: Vu, t_zapata,
+                               RECUBRIMIENTO_ZAPATA_CM, fc, fy,
+                               _as_minimo_zapata(t_zapata))}
 
 
 def disenar(resultado_verificar: dict, t_pantalla: float, a_punta: float,
             t_zapata: float, L_base: float, gamma_relleno: float,
             phi_grados: float, fc: float, fy: float, q: float = 0.0,
-            ka: float | None = None) -> dict:
+            ka: float | None = None, kh: float = 0.0, kv: float = 0.0) -> dict:
     """Acero de las tres piezas, a partir del chequeo de estabilidad.
 
     Recibe el resultado de `verificar` en vez de recalcular: así es imposible
     diseñar el acero de un muro que no pasó estabilidad sin enterarse — el
     veredicto viaja en la respuesta.
+
+    Con `kh` (y `kv`), los mismos de `verificar_sismo`, entran las combinaciones con
+    sismo. Sin ellos el acero es solo el de las cargas permanentes y la sobrecarga.
     """
+    mo = kae_mononobe_okabe(phi_grados, kh, kv)
+    if not mo["valido"]:
+        return {"valido": False, "motivo": mo["motivo"]}
     pes = resultado_verificar["pesos"]
-    pre = resultado_verificar["presiones"]
+    gamma_concreto = (next(d["W"] for d in pes["detalle"] if d["pieza"] == "zapata")
+                      / (L_base * t_zapata))
 
     pantalla = acero_pantalla(pes["h_pantalla"], t_pantalla, gamma_relleno,
-                              phi_grados, fc, fy, q=q, ka=ka)
-    punta = acero_punta(a_punta, t_zapata, pre["sigma_max"], pre["sigma_min"],
-                        L_base, fc, fy)
-    talon = acero_talon(pes["L_talon"], t_zapata, pes["h_pantalla"],
-                        gamma_relleno, pre["sigma_min"], fc, fy, q=q)
+                              phi_grados, fc, fy, q=q, ka=ka, kh=kh, kv=kv,
+                              gamma_concreto=gamma_concreto)
+    reacciones = reacciones_mayoradas(pes, t_zapata, L_base, gamma_relleno,
+                                      phi_grados, q=q, ka=ka, kh=kh, kv=kv)
+    punta = acero_punta(a_punta, t_zapata, reacciones, fc, fy)
+    talon = acero_talon(pes["L_talon"], t_zapata, L_base, reacciones, fc, fy)
 
-    return {"pantalla": pantalla, "punta": punta, "talon": talon,
+    return {"valido": True, "kh": kh, "kv": kv,
+            "pantalla": pantalla, "punta": punta, "talon": talon,
             "estabilidad_cumple": resultado_verificar["cumple_todo"],
             "corte_cumple_todo": all(
                 p.get("corte_cumple", True) for p in (pantalla, punta, talon)),

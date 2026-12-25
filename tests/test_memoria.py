@@ -143,6 +143,51 @@ class TestMemoriaDelSismo(unittest.TestCase):
         self.assertIn("sin círculos", txt)
 
 
+class TestMemoriaDelAcero(unittest.TestCase):
+
+    def _memoria(self, kh=0.0, kh_diseno=None, q=0.0, cambio=None):
+        suelo = {**SUELO, "sigma_adm": 25.0}
+        r = verificar(**GEOM, **suelo, D_empotramiento=1.0, q=q)
+        d = disenar(r, t_pantalla=0.5, a_punta=0.9, t_zapata=0.6, L_base=4.1,
+                    gamma_relleno=2.03, phi_grados=22.27, q=q, **MAT,
+                    kh=kh if kh_diseno is None else kh_diseno)
+        s = verificar_sismo(**GEOM, **suelo, kh=kh, q=q, D_empotramiento=1.0) if kh else None
+        return d, memoria_muro(r, GEOM, suelo, diseno={**d, **(cambio or {})}, sismo=s)
+
+    def test_dice_con_que_combinacion_sale_cada_pieza(self):
+        d, txt = self._memoria(kh=0.1, q=1.0)
+        self.assertRegex(txt, rf"Mu +{d['pantalla']['Mu']:.3f} Tn·m/m +C\.9-5\n")
+        self.assertRegex(txt, rf"Mu +{d['talon']['Mu']:.3f} Tn·m/m +C\.9-5, sobrecarga en todo")
+
+    def test_trae_el_refuerzo_horizontal(self):
+        d, txt = self._memoria()
+        self.assertRegex(txt, r"As horizontal +10\.000 cm²/m +0\.0020·b·t")
+        self.assertIn(d["pantalla"]["refuerzo_horizontal"]["texto"], txt)
+
+    def test_una_seccion_que_no_alcanza_no_cumple(self):
+        """El veredicto miraba solo el cortante."""
+        self.assertRegex(self._memoria()[1], r"Secciones de concreto: CUMPLEN")
+        txt = self._memoria(cambio={"secciones_suficientes": False})[1]
+        self.assertRegex(txt, r"Secciones de concreto: NO CUMPLEN")
+        txt = self._memoria(cambio={"corte_cumple_todo": False})[1]
+        self.assertRegex(txt, r"Secciones de concreto: NO CUMPLEN")
+
+    def test_si_el_acero_no_mira_el_sismo_lo_declara(self):
+        falta = "refuerzo con el sismo de la sección 7"
+        for datos, dicho in (((0.1, 0.0), True), ((0.1, 0.05), True), ((0.1, 0.1), False),
+                             ((0.0, 0.0), False)):
+            txt = self._memoria(*datos)[1]
+            self.assertEqual(falta in txt[txt.index("NO CUBRE"):], dicho, datos)
+        txt = self._memoria(kh=0.1, cambio={"kv": 0.05})[1]
+        self.assertIn(falta, txt[txt.index("NO CUBRE"):])
+
+    def test_un_diseno_sin_solucion_no_se_calla(self):
+        d, txt = self._memoria(kh_diseno=0.6)
+        self.assertFalse(d["valido"])
+        self.assertIn(d["motivo"], " ".join(txt[txt.index("8. REFUERZO"):].split()))
+        self.assertRegex(txt, r"Secciones de concreto: SIN SOLUCIÓN")
+
+
 class TestAlcanceDeclarado(unittest.TestCase):
     """Lo que no se verificó tiene que aparecer dicho, no omitido."""
 
