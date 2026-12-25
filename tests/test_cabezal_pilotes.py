@@ -566,6 +566,25 @@ class TestFriccionBeta(unittest.TestCase):
         for d in con["detalle"]:
             self.assertLessEqual(d["fs"], FS_LIMITE + 1e-9)
 
+    def test_el_tope_va_en_cada_punto_y_no_en_el_promedio(self):
+        """β = 0.3997 (φ 40°, K = 2·K₀, 2/3 en la interfaz): fs = 0.7194·z llega a 10 Tn/m² a 13.90 m de los
+        30. Media: (10·13.90/2 + 10·16.10)/30 = 7.68; topando el promedio, 10.79, salían 10."""
+        capa = [{"espesor": 30.0, "gamma": 1.8, "phi": 40.0}]
+        d, = friccion_beta(capa, D=0.5, k0_factor=2.0)["detalle"]
+        self.assertAlmostEqual(d["fs"], 7.68, delta=0.01)
+        self.assertTrue(d["topado"])
+
+    def test_partir_la_capa_no_cambia_la_friccion(self):
+        """Con agua adentro de la capa y topada en parte: igual que en 400 capas finas."""
+        for nf in (None, 0.0, 6.0, 25.0):
+            for espesor, k in ((8.0, 1.0), (18.0, 2.0), (40.0, 1.5)):
+                capas = [{"tipo": "granular", "espesor": espesor, "gamma": 1.9, "phi": 36.0}]
+                finas = [{**capas[0], "espesor": espesor / 400}] * 400
+                for f in (lambda e: friccion_beta(e, 0.5, nf, k0_factor=k)["Qs"],
+                          lambda e: capacidad_pilote_mixto(e, 0.5, nf, k0_factor=k)["friccion"]["Qs"]):
+                    self.assertAlmostEqual(f(capas) / f(finas), 1.0, places=4, msg=(nf, espesor, k))
+                    self.assertAlmostEqual(f(capas), friccion_beta(capas, 0.5, nf, k0_factor=k)["Qs"], places=6)
+
     def test_estrato_sin_phi(self):
         with self.assertRaises(ValueError):
             friccion_beta([{"espesor": 3.0, "gamma": 1.8}], D=0.5)

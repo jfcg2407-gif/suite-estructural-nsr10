@@ -653,6 +653,27 @@ def beta_desde_phi(phi_grados: float, k0_factor: float = 1.0,
     return k0_factor * k0 * interfaz * math.tan(phi)
 
 
+def _friccion_media(beta: float, capa: dict, limitar: bool) -> tuple[float, bool]:
+    """(fs media de la capa, si llega al tope) con fs = β·σ'v. El tope va en cada punto: σ'v crece con
+    la profundidad, y topar el promedio cuenta de más si la capa pasa de FS_LIMITE a mitad de camino.
+
+    Args:
+        capa: una de `esfuerzo_efectivo`
+    """
+    if not limitar or beta * capa["sigma_v_base"] <= FS_LIMITE:
+        return beta * capa["sigma_v_medio"], False
+    seco = capa["espesor"] - capa["sumergido_m"]
+    en_nf = capa["sigma_v_techo"] + capa["gamma"] * seco
+    suma = 0.0
+    for a, b, largo in ((capa["sigma_v_techo"], en_nf, seco),
+                        (en_nf, capa["sigma_v_base"], capa["sumergido_m"])):
+        a, b = beta * a, beta * b
+        # la parte del tramo que no llega al tope
+        parte = 1.0 if b <= FS_LIMITE else 0.0 if a >= FS_LIMITE else (FS_LIMITE - a) / (b - a)
+        suma += largo * ((min(a, FS_LIMITE) + min(b, FS_LIMITE)) / 2.0 * parte + FS_LIMITE * (1.0 - parte))
+    return suma / capa["espesor"], True
+
+
 def friccion_beta(estratos: list[dict], D: float,
                   profundidad_nf: float | None = None,
                   k0_factor: float = 1.0,
@@ -682,13 +703,12 @@ def friccion_beta(estratos: list[dict], D: float,
         if phi is None:
             raise ValueError(f"estrato granular sin phi: {c}")
         beta = beta_desde_phi(phi, k0_factor, interfaz)
-        fs_bruto = beta * c["sigma_v_medio"]
-        fs = min(fs_bruto, FS_LIMITE) if limitar else fs_bruto
+        fs, topado = _friccion_media(beta, c, limitar)
         suma += fs * c["espesor"]
         detalle.append({"phi": phi, "espesor": c["espesor"], "beta": beta,
                         "sigma_v_medio": c["sigma_v_medio"],
-                        "fs_bruto": fs_bruto, "fs": fs,
-                        "topado": limitar and fs_bruto > FS_LIMITE,
+                        "fs_bruto": beta * c["sigma_v_medio"], "fs": fs,
+                        "topado": topado,
                         "aporte": perimetro * fs * c["espesor"]})
 
     return {"perimetro": perimetro, "suma_fs_dl": suma,
@@ -763,8 +783,7 @@ def capacidad_pilote_mixto(estratos: list[dict], D: float,
             if phi is None:
                 raise ValueError(f"estrato granular sin phi: {c}")
             beta = beta_desde_phi(phi, k0_factor, interfaz)
-            fs_bruto = beta * c["sigma_v_medio"]
-            fs = min(fs_bruto, FS_LIMITE) if limitar else fs_bruto
+            fs, _topado = _friccion_media(beta, c, limitar)
             metodo = f"β={beta:.3f}"
         else:
             raise ValueError(f"tipo desconocido: {tipo}")
