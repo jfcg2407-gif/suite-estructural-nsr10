@@ -91,6 +91,12 @@ class TestGanchosVigaConexion(unittest.TestCase):
         self.assertFalse(r["viga"]["cabe"])
         self.assertIn("⚠ no cabe en una capa", " ".join(r["memoria"]))
 
+    def test_abajo_va_la_mitad_de_lo_de_arriba(self):
+        """C.21.5.2.2. La hoja pone un tercio: con 4 #6 arriba salían 3 #4, el 34 %."""
+        r = zapata_conectada(**{**self.V30, "PD1": 49, "PL1": 21, "sigma_t": 15, "h_viga": 0.40})
+        self.assertEqual((r["viga"]["barras_sup"], r["viga"]["barras_inf"]),
+                         ('4Ø3/4" (#6)', '3Ø5/8" (#5)'))
+
     def test_la_viga_ya_guardada_dice_los_mismos_ganchos(self):
         for kw in (self.V30, HOJA):
             v = zapata_conectada(**kw)["viga"]

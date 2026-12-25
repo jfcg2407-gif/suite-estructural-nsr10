@@ -12,6 +12,8 @@ Cuantías NSR-10:
   Vigas (C.10.5):      As_min = max(0.25·√f'c/fy, 1.4/fy)·b·d  (≈0.0033·b·d con
                        f'c=21, fy=414)
         (C.21.5.2.1 y C.21.3.4.3): ρ ≤ 2.5 % arriba y abajo
+        (C.21.5.2.2 y C.21.3.4.4): abajo, al menos la mitad de lo de arriba en DES
+                       y un tercio en DMO
 
 Módulo PURO.
 """
@@ -351,22 +353,39 @@ def proponer_barras(As_cm2: float, n_min: int = 2, n_max: int = 20,
             "As_prop_cm2": round(As_prop, 2), "cabe": cabe}
 
 
+def fracciones_momento(nivel: str = "DES") -> tuple[float, float]:
+    """Resistencia mínima de una viga de pórtico: (la positiva en la cara del nudo, como
+    parte de la negativa de esa cara; la de cualquier sección, como parte de la mayor de
+    los nudos). DES, C.21.5.2.2 (Decreto 092 de 2011): 1/2 y 1/4. DMO, C.21.3.4.4: 1/3 y 1/5."""
+    return (1 / 2, 1 / 4) if str(nivel).upper() == "DES" else (1 / 3, 1 / 5)
+
+
 def barras_viga(As_sup_cm2: float, As_inf_cm2: float, b_cm: float,
-                n_max: int) -> tuple[dict, dict]:
+                n_max: int, nivel: str = "DES") -> tuple[dict, dict]:
     """Propuesta de `proponer_barras` para las dos caras de una viga, (sup, inf), en
     una capa cada una (C.7.6.1). Si no entra, la cara sale con `cabe` en False.
 
     Cada rama intermedia abraza una barra arriba y otra abajo (C.2.2, gancho
     suplementario). La cara que sale con menos barras que ramas en 2h se vuelve a
     proponer con una por rama: más barras y más delgadas cerrarían los estribos.
+
+    Las barras propuestas cumplen las `fracciones_momento` del `nivel`, aunque se pida
+    menos área. Se comparan áreas: con menos acero el brazo es mayor, así que los
+    momentos cumplen con holgura. Comparar los de cada cara sola quedaría corto, porque
+    las barras de la otra también suman resistencia.
     """
+    en_la_cara, en_todas = fracciones_momento(nivel)
     areas = (As_sup_cm2, As_inf_cm2)
-    props = [proponer_barras(As, n_min=2, n_max=n_max, b_cm=b_cm) for As in areas]
-    ramas = ramas_viga(b_cm, max(p["n"] for p in props))[0]
-    sup, inf = (p if p["n"] >= ramas else
-                proponer_barras(As, n_min=ramas, n_max=ramas, b_cm=b_cm)
-                for As, p in zip(areas, props))
-    return sup, inf
+    while True:
+        props = [proponer_barras(As, n_min=2, n_max=n_max, b_cm=b_cm) for As in areas]
+        ramas = ramas_viga(b_cm, max(p["n"] for p in props))[0]
+        sup, inf = (p if p["n"] >= ramas else
+                    proponer_barras(As, n_min=ramas, n_max=ramas, b_cm=b_cm)
+                    for As, p in zip(areas, props))
+        minimas = (en_todas * inf["As_prop_cm2"] - 1e-6, en_la_cara * sup["As_prop_cm2"] - 1e-6)
+        if sup["As_prop_cm2"] >= minimas[0] and inf["As_prop_cm2"] >= minimas[1]:
+            return sup, inf
+        areas = tuple(map(max, areas, minimas))     # otras barras: se recuentan las ramas
 
 
 def renombrar_por_dims(datos: dict) -> dict:
@@ -460,8 +479,9 @@ def procesar_columnas(columnas: list[dict], fc: float = 21.0,
 def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
                    nivel: str = "DES") -> list[dict]:
     """Diseño de vigas: As top/bot vs mínimo C.10.5 + propuesta de barras.
-    `nivel` ("DES" o "DMO") fija la separación en la zona confinada: hay que
-    pasar el del proyecto. Sin él se usa DES, el más estricto.
+    `nivel` ("DES" o "DMO") fija la separación en la zona confinada y cuánto acero va
+    abajo por el de arriba (`fracciones_momento`): hay que pasar el del proyecto. Sin
+    él se usa DES, el más estricto.
     `L` = luz libre de la viga entera, de cara a cara de las columnas (m). En DES, con
     menos de 4·d sale `cumple_luz` en False y estado «error» (C.21.5.1.2). Con menos
     del `ancho_minimo` de su nivel, lo mismo en `cumple_ancho`. Son mínimos de vigas de
@@ -476,7 +496,8 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
         As_min = max(0.25 * math.sqrt(fc) / fy, 1.4 / fy) * b * d   # cm²
         As_sup, As_inf = (float(v.get(k, 0)) * 1e4 for k in ("As_top_m2", "As_bot_m2"))
         # Si no entran en una capa, proponer_barras usa barras MÁS grandes.
-        sup, inf = barras_viga(max(As_sup, As_min), max(As_inf, As_min), b, n_max=12)
+        sup, inf = barras_viga(max(As_sup, As_min), max(As_inf, As_min), b, n_max=12,
+                               nivel=nivel)
         cabe = sup["cabe"] and inf["cabe"]
         estado = "ok" if cabe and not v.get("error") else "error"   # 2 capas u otra sección
         # C.21.5.3.2(b) / C.21.3.4.6(b): el db de la barra MÁS PEQUEÑA de las dos

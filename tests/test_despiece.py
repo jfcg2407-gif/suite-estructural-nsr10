@@ -330,6 +330,66 @@ class TestBarrasViga(unittest.TestCase):
         self.assertEqual(sup["texto"], '3Ø7/8" (#7)')
 
 
+def _mn(As_t, As_c, b, h, fc=21.0, fy=414.0):
+    """Mn (kN·m) de una viga con acero en las dos caras, a 6 cm de cada borde, por
+    compatibilidad de deformaciones (C.10.2). cm, cm² y MPa; β1 = 0.85."""
+    d, menos, mas = h - 6.0, 0.01, float(h)
+    for _ in range(40):
+        c = (menos + mas) / 2                               # profundidad del eje neutro
+        fs, fsc = (max(-fy, min(fy, 600.0 * x / c)) for x in (d - c, c - 6.0))
+        Cc = 0.85 * fc * 0.85 * c * b
+        Cs = As_c * (fsc - (0.85 * fc if 0.85 * c > 6.0 else 0.0))
+        menos, mas = (menos, c) if Cc + Cs > As_t * fs else (c, mas)
+    return (Cc * (d - 0.85 * c / 2) + Cs * (d - 6.0)) / 1000.0
+
+
+class TestResistenciaMinimaViga(unittest.TestCase):
+    """C.21.5.2.2 (DES, Decreto 092 de 2011) y C.21.3.4.4 (DMO). En la cara del nudo, la
+    resistencia a momento positivo es al menos la mitad de la negativa (un tercio en DMO)
+    y en ninguna sección baja de un cuarto de la mayor (un quinto). Abajo salía lo que
+    pedía el análisis: una V30x50 con 4 #8 arriba llevaba 4 #4, el 25 %, y salía «ok»."""
+
+    def _una(self, nivel, seccion, arriba, abajo):
+        viga = {"seccion": seccion, "L": 6.0, "As_top_m2": arriba / 1e4,
+                "As_bot_m2": abajo / 1e4}
+        return despiece.procesar_vigas([viga], nivel=nivel)[0]
+
+    def test_las_fracciones_de_cada_nivel(self):
+        self.assertEqual(despiece.fracciones_momento("DES"), (1 / 2, 1 / 4))
+        self.assertEqual(despiece.fracciones_momento("DMO"), (1 / 3, 1 / 5))
+
+    def test_abajo_la_mitad_o_un_tercio_de_lo_de_arriba(self):
+        for nivel, abajo in (("DES", '3Ø7/8" (#7)'), ("DMO", '3Ø3/4" (#6)')):
+            f = self._una(nivel, "V30x50", 16, 2)
+            self.assertEqual((f["sup_propuesta"], f["inf_propuesta"], f["estado"]),
+                             ('4Ø1" (#8)', abajo, "ok"), msg=nivel)
+
+    def test_ninguna_cara_baja_del_cuarto_de_la_otra(self):
+        """V25x35 con 3 #8 abajo: arriba iba el mínimo, 2 #4, el 17 %."""
+        f = self._una("DES", "V25x35", 0, 14)
+        self.assertEqual((f["sup_propuesta"], f["inf_propuesta"], f["estado"]),
+                         ('3Ø1/2" (#4)', '3Ø1" (#8)', "ok"))
+
+    def test_si_ya_alcanza_quedan_las_mismas_barras(self):
+        """V40x35: abajo 5.97 cm² con 8.52 arriba, el 70 %. No hay nada que cambiar."""
+        f = self._una("DES", "V40x35", 8, 2)
+        self.assertEqual((f["sup_propuesta"], f["inf_propuesta"]),
+                         ('3Ø3/4" (#6)', '3Ø5/8" (#5)'))
+
+    def test_por_momentos_en_cualquier_viga(self):
+        """La norma compara momentos y el módulo compara áreas. Acá va por momentos, con
+        la sección completa: si las áreas cumplen, los momentos también."""
+        for nivel, en_la_cara, en_todas in (("DES", 1 / 2, 1 / 4), ("DMO", 1 / 3, 1 / 5)):
+            for b, h, arriba, abajo in itertools.product(
+                    (25, 30, 40, 60), (30, 40, 60, 80), (0, 6, 11, 16, 25, 40), (0, 5, 14, 28)):
+                f = self._una(nivel, f"V{b}x{h}", arriba, abajo)
+                sup, inf = f["As_sup_prop"], f["As_inf_prop"]
+                negativo, positivo = _mn(sup, inf, b, h), _mn(inf, sup, b, h)
+                caso = (nivel, f["seccion"], f["sup_propuesta"], f["inf_propuesta"])
+                self.assertGreaterEqual(positivo * 1.0001, en_la_cara * negativo, msg=caso)
+                self.assertGreaterEqual(negativo * 1.0001, en_todas * positivo, msg=caso)
+
+
 class TestEstribosColumna(unittest.TestCase):
     """Columna DMO, NSR-10 C.21.3.5 (la cita vieja, C.21.4.4, es de muros).
 
@@ -832,17 +892,17 @@ class TestProcesarVigas(unittest.TestCase):
 
     def test_confina_con_la_barra_mas_delgada_y_el_nivel(self):
         """El db de C.21.5.3.2(b) y C.21.3.4.6(b) es el de la barra más pequeña
-        de las dos caras, no el de la superior. V25x60: arriba 3#8, abajo 4#4.
-          DES: mín(13.5; 6·1.27 = 7.62; 15) → @7.5
-          DMO: mín(13.5; 8·1.27 = 10.16; 22.8; 30) → @10
-        Con la #8 de arriba las dos daban 13.5 → @12.5."""
-        viga = {"seccion": "V25x60", "L": 6.0, "As_top_m2": 15e-4,
-                "As_bot_m2": 1e-4, "Av_m2m": 0.0}
+        de las dos caras, no el de la superior. V25x70: arriba 3#8, abajo 4#5.
+          DES: mín(16; 6·1.59 = 9.54; 15) → @7.5
+          DMO: mín(16; 8·1.59 = 12.72; 22.8; 30) → @12.5
+        Con la #8 de arriba las dos daban @15."""
+        viga = {"seccion": "V25x70", "L": 6.0, "As_top_m2": 15e-4,
+                "As_bot_m2": 7.9e-4, "Av_m2m": 0.0}
         sin_nivel = despiece.procesar_vigas([viga])[0]
         self.assertIn("(#8)", sin_nivel["sup_propuesta"])
-        self.assertIn("(#4)", sin_nivel["inf_propuesta"])
+        self.assertIn("(#5)", sin_nivel["inf_propuesta"])
         self.assertIn("@7.5 en 2h", sin_nivel["estribos"])
-        for nivel, esperado in (("DES", "@7.5 en 2h"), ("DMO", "@10 en 2h")):
+        for nivel, esperado in (("DES", "@7.5 en 2h"), ("DMO", "@12.5 en 2h")):
             f = despiece.procesar_vigas([viga], nivel=nivel)[0]
             self.assertIn(esperado, f["estribos"], msg=nivel)
 
@@ -915,10 +975,10 @@ class TestProcesarVigas(unittest.TestCase):
 
     def test_cada_rama_tiene_barra_arriba_y_abajo(self):
         """C.2.2: el gancho suplementario abraza una barra en cada extremo. V25x60:
-        abajo 4 #4, que piden 3 ramas. Arriba bastaban 2 #8 para los 10 cm², pero
+        abajo 4 #5, que piden 3 ramas. Arriba bastaban 2 #8 para los 10 cm², pero
         la rama del medio no tenía de dónde agarrarse → 3 #7."""
-        f = self._una(seccion="V25x60", As_top_m2=10e-4, As_bot_m2=1e-4)
-        self.assertEqual(f["inf_propuesta"], '4Ø1/2" (#4)')
+        f = self._una(seccion="V25x60", As_top_m2=10e-4, As_bot_m2=7.9e-4)
+        self.assertEqual(f["inf_propuesta"], '4Ø5/8" (#5)')
         self.assertEqual(f["n_ramas_conf"], 3)
         self.assertEqual(f["sup_propuesta"], '3Ø7/8" (#7)')
 

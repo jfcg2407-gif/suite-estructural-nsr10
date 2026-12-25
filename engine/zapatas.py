@@ -521,7 +521,7 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     d_v = _d_util(h_v, 2.54)
     As_sup = _as_flexion(Mu_v, b_v * 100, d_v, fc, fy)
     As_min_v = (14 / fy) * b_v * 100 * d_v            # C.10.5 (14/fy)
-    As_inf = max(As_min_v, As_sup / 3)
+    As_inf = max(As_min_v, As_sup / 2)                # C.21.5.2.2 (la hoja: un tercio)
     prop_sup, prop_inf = barras_viga(max(As_sup, As_min_v), As_inf, b_v * 100, n_max=24)
     cabe_v = prop_sup["cabe"] and prop_inf["cabe"]
     mem.append(f"RNU = {RNU:.2f} Tn → WNU = {WNU:.1f} Tn/m · Xo = {Xo:.2f} m "
