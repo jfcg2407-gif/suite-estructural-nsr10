@@ -30,6 +30,9 @@ CALIBRACIÓN
 UNIDADES (las de obra): longitudes en m, cargas en Tn, cohesión y presiones en
 Tn/m², peso específico en Tn/m³.
 
+CARGAS: la capacidad del pilote se revisa con las de SERVICIO (C.15.2.2) y el
+concreto del cabezal con las MAYORADAS (C.15.2.1).
+
 Módulo PURO.
 """
 from __future__ import annotations
@@ -40,6 +43,7 @@ from engine import flexion
 
 GAMMA_CONCRETO = 2.4          # Tn/m³
 from engine.flexion import PHI_CORTE, RHO_TEMP  # fuente única  # noqa: F401
+from engine.zapatas import _vp_con_momento      # C.11.11.7, la misma de las zapatas
 
 FS_FRICCION = 2.0             # factores usuales; se dejan parametrizados
 FS_PUNTA = 3.0
@@ -141,7 +145,7 @@ def eficiencia_grupo(m: int, n: int, s: float, D: float) -> dict:
 
     return {"m": m, "n": n, "n_pilotes": m * n, "s_sobre_D": razon,
             "theta_grados": theta, "eficiencia": eta,
-            "separacion_suficiente": razon >= SEP_MIN_DIAMETROS}
+            "separacion_suficiente": m * n == 1 or razon >= SEP_MIN_DIAMETROS}
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -154,25 +158,40 @@ def reparto_cargas(P: float, Mx: float, My: float,
 
         Qi = P/n + Mx·yi/Σy² + My·xi/Σx²
 
-    Las posiciones van respecto del centroide del grupo. Si alguna carga sale
-    negativa el pilote está traccionado: no es necesariamente un error, pero
-    hay que diseñarlo para eso y se marca.
+    Las posiciones van respecto del punto donde cae la carga. Si no es el centroide
+    de los pilotes, o la planta no es simétrica, se usa la fórmula completa, con la
+    excentricidad y Σxy.
+
+    Con todos los pilotes en una línea, el momento que la hace girar no lo toma
+    nadie: ValueError. Si alguna carga sale negativa el pilote está traccionado: no
+    es necesariamente un error, pero hay que diseñarlo para eso y se marca.
     """
     n = len(posiciones)
     if n == 0:
         raise ValueError("hace falta al menos un pilote")
 
-    sum_x2 = sum(x * x for x, _ in posiciones)
-    sum_y2 = sum(y * y for _, y in posiciones)
+    xc = sum(x for x, _ in posiciones) / n
+    yc = sum(y for _, y in posiciones) / n
+    respecto = [(x - xc, y - yc) for x, y in posiciones]
+    mx, my = Mx - P * yc, My - P * xc                 # en el centroide
+    sum_x2 = sum(x * x for x, _ in respecto)
+    sum_y2 = sum(y * y for _, y in respecto)
+    sum_xy = sum(x * y for x, y in respecto)
+    total, det = sum_x2 + sum_y2, sum_x2 * sum_y2 - sum_xy ** 2
+    if det > 1e-9 * total ** 2:
+        gx = (my * sum_y2 - mx * sum_xy) / det        # cuánto sube la carga por metro
+        gy = (mx * sum_x2 - my * sum_xy) / det
+    else:                                             # en una línea, o uno solo
+        ux = math.sqrt(sum_x2 / total) if total else 0.0
+        uy = math.copysign(math.sqrt(sum_y2 / total), sum_xy) if total else 0.0
+        a_lo_largo = my * ux + mx * uy
+        suelto = math.hypot(my - a_lo_largo * ux, mx - a_lo_largo * uy)
+        if suelto > 1e-9 * (abs(P) * (1.0 + math.sqrt(total)) + abs(Mx) + abs(My)):
+            raise ValueError(f"Hay un momento de {suelto:.2f} Tn·m que ningún pilote toma: están "
+                             "todos en una línea. Agregá otra fila o pasalo a una viga de amarre.")
+        gx, gy = (a_lo_largo * u / total if total else 0.0 for u in (ux, uy))
 
-    cargas = []
-    for x, y in posiciones:
-        q = P / n
-        if sum_y2 > 0:
-            q += Mx * y / sum_y2
-        if sum_x2 > 0:
-            q += My * x / sum_x2
-        cargas.append(q)
+    cargas = [P / n + gx * x + gy * y for x, y in respecto]
 
     traccionados = [i for i, q in enumerate(cargas) if q < 0]
     return {"cargas": cargas, "n": n, "Q_max": max(cargas), "Q_min": min(cargas),
@@ -189,35 +208,93 @@ def malla_rectangular(m: int, n: int, s: float) -> list[tuple[float, float]]:
     return [(i * s - x0, j * s - y0) for i in range(m) for j in range(n)]
 
 
-def punzonamiento_cabezal(Q_max: float, D: float, h_cabezal: float,
-                          fc: float, recubrimiento: float = 0.075) -> dict:
-    """Punzonamiento de UN pilote contra el cabezal.
+# Distancia mínima del BORDE del pilote al borde del cabezal. Es lo que hace
+# falta para anclar el acero y para absorber el desvío de hincado, que en obra
+# nunca es cero.
+BORDE_LIBRE_MIN = 0.15          # m
+RECUBRIMIENTO = 0.075           # m, contra suelo
+DB_PARRILLA = 2.54              # cm, una #8: con barras más delgadas d es algo mayor
+D_MIN_CABEZAL = 0.30            # m sobre el refuerzo de abajo — C.15.7
+FACTOR_MAYORADO = 1.6           # cubre 1.4D y 1.2D + 1.6L con cualquier mezcla (C.9.2.1)
 
-        bo = π(D + d)        perímetro crítico a d/2 de la cara del pilote
-        φVc = φ·1.06·√f'c·bo·d
 
-    Es el chequeo que decide el espesor del cabezal. Si no cumple, engrosar —
-    no sirve poner más acero.
-    """
-    d = h_cabezal - recubrimiento
+def _d_cabezal(h: float, recubrimiento: float, db_cm: float) -> float:
+    """Peralte [m] de la capa de ARRIBA de la parrilla, el menor de los dos."""
+    d = h - recubrimiento - 1.5 * db_cm / 100.0
     if d <= 0:
         raise ValueError("el recubrimiento se come todo el canto")
-    d_cm = d * 100.0
-    bo_cm = math.pi * (D + d) * 100.0
-    Vc = flexion.vc_punzonamiento(bo_cm, d_cm, fc)        # Tn
+    return d
+
+
+def _afuera(distancia: float, D: float) -> float:
+    """Parte de la reacción de un pilote que hace cortante en una sección (C.15.5.4):
+    toda con el centro D/2 o más hacia afuera, nada D/2 o más hacia adentro y, en el
+    medio, en línea recta. `distancia` es positiva hacia afuera."""
+    return min(1.0, max(0.0, distancia / D + 0.5))
+
+
+def capacidad_concreto_pilote(Q: float, Qu: float, D: float, fc: float,
+                              con_sismo: bool = False) -> dict:
+    """Límite del concreto del pilote — C.15.11.3, ecuaciones C.15-2 a C.15-5.
+
+        servicio:  Q ≤ 0.25·f'c·Ag     (0.33 si `Q` incluye el sismo)
+        mayorada:  Qu ≤ 0.35·f'c·Ag
+    """
+    if D <= 0 or fc <= 0:
+        raise ValueError("D y f'c deben ser > 0")
+    Ag = math.pi * (D * 100.0) ** 2 / 4.0                       # cm²
+    limite = (0.33 if con_sismo else 0.25) * fc * Ag / 1000.0
+    limite_u = 0.35 * fc * Ag / 1000.0
+    return {"Ag_cm2": Ag, "fc": fc, "Q": Q, "Q_limite": limite, "Qu": Qu,
+            "Qu_limite": limite_u, "cumple": Q <= limite and Qu <= limite_u}
+
+
+def punzonamiento_cabezal(Q_max: float, D: float, h_cabezal: float,
+                          fc: float, recubrimiento: float = RECUBRIMIENTO,
+                          borde_x: float | None = None,
+                          borde_y: float | None = None,
+                          db_cm: float = DB_PARRILLA) -> dict:
+    """Punzonamiento de UN pilote contra el cabezal, con `Q_max` mayorada.
+
+    El perímetro crítico va a d/2 del pilote y es el que dé menos resistencia
+    (C.11.11.1.2): el círculo completo, o abierto hacia los bordes vecinos.
+
+        interior  π(D + d)                 αs = 40
+        borde     π(D + d)/2 + 2·borde     αs = 30
+        esquina   π(D + d)/4 + los dos     αs = 20
+
+    `borde_x`, `borde_y`: del centro del pilote al borde del cabezal que tiene al
+    lado en cada dirección [m]; None = lejos. Es el chequeo que decide el espesor
+    del cabezal: si no cumple, engrosar, no sirve poner más acero.
+    """
+    d = _d_cabezal(h_cabezal, recubrimiento, db_cm)
+    giro = math.pi * (D + d)
+    opciones = [("interior", giro)]
+    opciones += [("borde", giro / 2 + 2 * b) for b in (borde_x, borde_y) if b is not None]
+    if borde_x is not None and borde_y is not None:
+        opciones.append(("esquina", giro / 4 + borde_x + borde_y))
+    Vc, bo, lugar = min((flexion.vc_punzonamiento(bo * 100.0, d * 100.0, fc,
+                                                  alfa_s=flexion.ALFA_S[lugar]), bo, lugar)
+                        for lugar, bo in opciones)
     phiVc = PHI_CORTE * Vc
-    return {"d": d, "bo": bo_cm / 100.0, "Vc": Vc, "phiVc": phiVc,
-            "Vu": Q_max, "cumple": Q_max <= phiVc,
-            "aprovechamiento": Q_max / phiVc if phiVc else float("inf")}
+    return {"aplica": True, "d": d, "bo": bo, "lugar": lugar, "Vc": Vc, "phiVc": phiVc,
+            "coef": Vc / (math.sqrt(fc) * bo * d * 10.0),
+            "Vu": Q_max, "cumple": Q_max <= phiVc, "aprovechamiento": Q_max / phiVc}
 
 
 def punzonamiento_columna(P: float, c_columna: float, h_cabezal: float,
                           fc: float, posiciones: list, cargas: list,
-                          recubrimiento: float = 0.075) -> dict:
-    """Punzonamiento de la COLUMNA contra el cabezal — C.11.11.
+                          recubrimiento: float = RECUBRIMIENTO, *, D: float,
+                          Mx: float = 0.0, My: float = 0.0,
+                          cabezal: tuple[float, float] | None = None,
+                          db_cm: float = DB_PARRILLA) -> dict:
+    """Punzonamiento de la COLUMNA contra el cabezal — C.11.11. Cargas mayoradas.
 
         bo = 4(c + d)        perímetro crítico a d/2 de la cara de la columna
         Vu = P − Σ(reacciones de los pilotes DENTRO del perímetro)
+
+    Al Vu se le suma lo que baja como cortante el momento de la columna, `Mx` y `My`
+    (C.11.11.7), igual que en las zapatas.
 
     Este chequeo faltaba. `verificar_cabezal` verificaba el punzonamiento del
     PILOTE contra el cabezal y decía «chequeo completo», pero el modo en que la
@@ -225,18 +302,26 @@ def punzonamiento_columna(P: float, c_columna: float, h_cabezal: float,
     cabezal de pocos pilotes bien separados suele ser el que GOBIERNA el
     espesor, porque casi toda la carga queda fuera del perímetro crítico.
 
-    Un pilote cuenta como «dentro» si su CENTRO cae dentro del perímetro: es la
-    simplificación usual, y va del lado seguro cuando el pilote queda a caballo
-    (se descuenta su reacción entera y el Vu resultante es menor... por eso el
-    resultado se compara además contra el caso sin descuento en las pruebas).
+    Un pilote a caballo del perímetro cuenta en parte (C.15.5.4.3). Descontarlo
+    entero porque su centro cae adentro no es del lado seguro.
+
+    `cabezal` = (Bx, By): si el perímetro no entra, no aplica y manda el corte de
+    lado a lado (`cortante_una_direccion`).
     """
-    d = h_cabezal - recubrimiento
-    if d <= 0 or c_columna <= 0:
-        return {"aplica": False}
+    if c_columna <= 0:
+        return {"aplica": False, "motivo": "no se dio el lado de la columna"}
+    d = _d_cabezal(h_cabezal, recubrimiento, db_cm)
     lado = c_columna + d                       # lado del perímetro crítico (m)
-    dentro = sum(q for (x, y), q in zip(posiciones, cargas)
-                 if abs(x) <= lado / 2.0 and abs(y) <= lado / 2.0)
-    Vu = max(P - dentro, 0.0)
+    if cabezal and lado > min(cabezal):
+        return {"aplica": False, "d": d, "lado_critico": lado,
+                "motivo": f"el perímetro ({lado:.2f} m de lado) se sale del cabezal: "
+                          "manda el cortante de lado a lado"}
+    dentro = 0.0
+    for (x, y), q in zip(posiciones, cargas):
+        dx, dy = abs(x) - lado / 2.0, abs(y) - lado / 2.0
+        a_la_seccion = math.hypot(dx, dy) if dx > 0 and dy > 0 else max(dx, dy)
+        dentro += q * (1.0 - _afuera(a_la_seccion, D))
+    Vu = _vp_con_momento(max(P - dentro, 0.0), Mx, My, c_columna, c_columna, d * 100.0)
     bo_cm = 4.0 * lado * 100.0
     Vc = flexion.vc_punzonamiento(bo_cm, d * 100.0, fc,
                                   c_columna * 100.0, c_columna * 100.0)
@@ -244,80 +329,101 @@ def punzonamiento_columna(P: float, c_columna: float, h_cabezal: float,
     return {"aplica": True, "d": d, "bo": bo_cm / 100.0, "lado_critico": lado,
             "Q_dentro": round(dentro, 3), "Vu": round(Vu, 3),
             "Vc": Vc, "phiVc": phiVc, "cumple": Vu <= phiVc,
+            "coef": Vc * 1000.0 / (math.sqrt(fc) * bo_cm * d * 100.0),
             "aprovechamiento": Vu / phiVc if phiVc else float("inf")}
 
 
 def verificar_cabezal(P: float, Mx: float, My: float, m: int, n: int,
                       s: float, D: float, h_cabezal: float, fc: float,
                       Q_adm_pilote: float, c_columna: float = 0.0,
-                      fy: float = 4200.0) -> dict:
-    """Chequeo completo del grupo y del cabezal.
+                      fy: float = 4200.0,
+                      ultimas: tuple[float, float, float] | None = None,
+                      fc_pilote: float | None = None, con_sismo: bool = False,
+                      db_cm: float = DB_PARRILLA) -> dict:
+    """Chequeo del grupo y del cabezal, con cada cosa por separado.
 
-    Devuelve el reparto, la eficiencia del grupo, los DOS punzonamientos —el
-    del pilote más cargado contra el cabezal y el de la columna contra el
-    cabezal— y el veredicto de cada cosa por separado, para poder ver QUÉ falla
-    y no solo que algo falla.
+    Args:
+        P, Mx, My: cargas de SERVICIO en la base de la columna. Con ellas, más el peso
+                   del cabezal, se revisa el pilote (C.15.2.2). No incluyen el suelo
+                   que haya encima del cabezal.
+        ultimas:   (Pu, Mux, Muy) MAYORADAS, para el concreto (C.15.2.1). Sin ellas se
+                   toma 1.6 veces las de servicio, que cubre cualquier mezcla de carga
+                   muerta y viva; con las de verdad el cabezal suele salir más bajo.
+        c_columna: lado de la columna [m]. Sin él no hay sección crítica.
+        fc_pilote: f'c del pilote [kg/cm²]; None = el del cabezal.
+        con_sismo: si las de servicio incluyen el sismo (0.33·f'c·Ag en C.15.11.3).
+        db_cm:     la barra más gruesa de la parrilla [cm].
+
+    `no_cumple` es la lista de lo que falla y `falta`, la de lo que no se pudo revisar.
+    `cumple_todo` es True, False o, si nada falla pero falta algo, None.
     """
+    con_columna = bool(c_columna and c_columna > 0)
+    supuestas = ultimas is None
+    if supuestas:
+        ultimas = tuple(FACTOR_MAYORADO * x for x in (P, Mx, My))
     pos = malla_rectangular(m, n, s)
-    rep = reparto_cargas(P, Mx, My, pos)
+    rep, rep_u = reparto_cargas(P, Mx, My, pos), reparto_cargas(*ultimas, pos)
     ef = eficiencia_grupo(m, n, s, D)
-    pun = punzonamiento_cabezal(rep["Q_max"], D, h_cabezal, fc)
-    pun_col = punzonamiento_columna(P, c_columna, h_cabezal, fc,
-                                    pos, rep["cargas"])
-
-    Q_adm_efectiva = Q_adm_pilote * ef["eficiencia"]
-    capacidad_ok = rep["Q_max"] <= Q_adm_efectiva
-
     geom = borde_minimo(m, n, s, D)
+    d = _d_cabezal(h_cabezal, RECUBRIMIENTO, db_cm)
+
+    peso = GAMMA_CONCRETO * geom["area"] * h_cabezal / (m * n)      # del cabezal, por pilote
+    Q_max = rep["Q_max"] + peso
+    Q_adm_efectiva = Q_adm_pilote * ef["eficiencia"]
+    pilote = capacidad_concreto_pilote(Q_max, rep_u["Q_max"] + 1.2 * peso, D,
+                                       fc_pilote or fc, con_sismo)
+    if m * n == 1:
+        pun = {"aplica": False, "d": d, "cumple": True, "motivo": "la columna queda encima del pilote"}
+    else:                               # el más cargado siempre es uno de esquina
+        borde = D / 2.0 + geom["borde_libre"]
+        pun = punzonamiento_cabezal(rep_u["Q_max"], D, h_cabezal, fc,
+                                    borde_x=borde, borde_y=borde, db_cm=db_cm)
+    pun_col = punzonamiento_columna(ultimas[0], c_columna, h_cabezal, fc, pos, rep_u["cargas"],
+                                    D=D, Mx=ultimas[1], My=ultimas[2],
+                                    cabezal=(geom["Bx"], geom["By"]), db_cm=db_cm)
+
     resultado = {
-        "posiciones": pos, "reparto": rep, "grupo": ef, "punzonamiento": pun,
+        "posiciones": pos, "reparto": rep, "reparto_mayorado": rep_u, "ultimas": ultimas,
+        "ultimas_supuestas": supuestas,
+        "grupo": ef, "pilote": pilote, "punzonamiento": pun,
         "punzonamiento_columna": pun_col,
+        "altura": {"d": d, "minimo": D_MIN_CABEZAL, "cumple": d >= D_MIN_CABEZAL},
         "geometria": geom,
         "Q_adm_pilote": Q_adm_pilote, "Q_adm_efectiva": Q_adm_efectiva,
-        "capacidad": {"Q_max": rep["Q_max"], "Q_adm_efectiva": Q_adm_efectiva,
-                      "cumple": capacidad_ok},
+        "capacidad": {"Q_max": Q_max, "peso_propio": peso, "Q_adm_efectiva": Q_adm_efectiva,
+                      "cumple": Q_max <= Q_adm_efectiva},
     }
+    revisado = {
+        "capacidad del suelo": resultado["capacidad"]["cumple"],
+        "concreto del pilote (C.15.11.3)": pilote["cumple"],
+        "separación entre pilotes": ef["separacion_suficiente"],
+        "pilotes a tracción": not (rep["hay_traccion"] or rep_u["hay_traccion"]),
+        "altura sobre el refuerzo (C.15.7)": resultado["altura"]["cumple"],
+        "punzonamiento del pilote": pun["cumple"],
+        "punzonamiento de la columna": pun_col.get("cumple", True),
+    }
+    if con_columna:
+        for eje, ancho in (("x", geom["By"]), ("y", geom["Bx"])):
+            mo = momento_cara_columna(pos, rep_u["cargas"], c_columna, eje=eje)
+            fl = acero_cabezal(mo["Mu"], ancho, h_cabezal, fc, fy, db_cm=db_cm)
+            co = cortante_una_direccion(pos, rep_u["cargas"], c_columna, d, ancho, fc,
+                                        eje=eje, D=D)
+            resultado[f"momento_{eje}"], resultado[f"flexion_{eje}"] = mo, fl
+            resultado[f"cortante_{eje}"] = co
+            revisado[f"cortante en {eje}"] = co["cumple"]
+            revisado[f"flexión en {eje}"] = fl["cuantia"]["seccion_suficiente"]
 
-    # Flexión y cortante solo si se dio el lado de la columna: sin eso no hay
-    # sección crítica que definir.
-    if c_columna and c_columna > 0:
-        d = pun["d"]
-        mx = momento_cara_columna(pos, rep["cargas"], c_columna, eje="x")
-        my = momento_cara_columna(pos, rep["cargas"], c_columna, eje="y")
-        resultado["flexion_x"] = acero_cabezal(mx["Mu"], geom["By"], h_cabezal,
-                                                fc, fy)
-        resultado["flexion_y"] = acero_cabezal(my["Mu"], geom["Bx"], h_cabezal,
-                                                fc, fy)
-        resultado["momento_x"], resultado["momento_y"] = mx, my
-        resultado["cortante_x"] = cortante_una_direccion(
-            pos, rep["cargas"], c_columna, d, geom["By"], fc, eje="x")
-        resultado["cortante_y"] = cortante_una_direccion(
-            pos, rep["cargas"], c_columna, d, geom["Bx"], fc, eje="y")
-        cortante_ok = (resultado["cortante_x"]["cumple"]
-                       and resultado["cortante_y"]["cumple"])
-        secciones_ok = (resultado["flexion_x"]["cuantia"]["seccion_suficiente"]
-                        and resultado["flexion_y"]["cuantia"]["seccion_suficiente"])
-    else:
-        cortante_ok = secciones_ok = True
-
-    resultado["cumple_todo"] = (capacidad_ok and pun["cumple"]
-                                and pun_col.get("cumple", True)
-                                and ef["separacion_suficiente"]
-                                and not rep["hay_traccion"]
-                                and cortante_ok and secciones_ok)
+    resultado["no_cumple"] = [k for k, ok in revisado.items() if not ok]
+    resultado["falta"] = [] if con_columna else ["punzonamiento de la columna",
+                                                 "cortante en una dirección", "flexión"]
+    resultado["cumple_todo"] = (False if resultado["no_cumple"]
+                                else None if resultado["falta"] else True)
     return resultado
 
 
 # ══════════════════════════════════════════════════════════════════════════════
 # FLEXIÓN, CORTANTE Y GEOMETRÍA DEL CABEZAL
 # ══════════════════════════════════════════════════════════════════════════════
-
-# Distancia mínima del BORDE del pilote al borde del cabezal. Es lo que hace
-# falta para anclar el acero y para absorber el desvío de hincado, que en obra
-# nunca es cero.
-BORDE_LIBRE_MIN = 0.15          # m
-RECUBRIMIENTO = 0.075           # m, contra suelo
-
 
 def momento_cara_columna(posiciones: list[tuple[float, float]],
                          cargas: list[float], c_columna: float,
@@ -328,7 +434,10 @@ def momento_cara_columna(posiciones: list[tuple[float, float]],
     aportan los pilotes que quedan MÁS ALLÁ de esa cara: los de adentro
     descargan directo por la biela y no flectan el cabezal.
 
-        Mu = Σ Qi · (|xi| − c/2)      para los pilotes con |xi| > c/2
+        Mu = Σ Qi · (|xi| − c/2)      para los pilotes con |xi| > c/2, de UN lado
+
+    Una sección toma las fuerzas de un solo lado (C.15.4.1): se calculan los dos y
+    queda el mayor.
 
     Args:
         c_columna: lado de la columna en la dirección analizada [m]
@@ -342,13 +451,13 @@ def momento_cara_columna(posiciones: list[tuple[float, float]],
     idx = 0 if eje == "x" else 1
     cara = c_columna / 2.0
 
-    M = 0.0
-    aportan = []
-    for (pos, q) in zip(posiciones, cargas):
-        brazo = abs(pos[idx]) - cara
-        if brazo > 0 and q > 0:
-            M += q * brazo
-            aportan.append({"pos": pos, "Q": q, "brazo": brazo})
+    lados = []
+    for signo in (1.0, -1.0):
+        aportan = [{"pos": pos, "Q": q, "brazo": signo * pos[idx] - cara}
+                   for pos, q in zip(posiciones, cargas)
+                   if signo * pos[idx] > cara and q > 0]
+        lados.append((sum(p["Q"] * p["brazo"] for p in aportan), aportan))
+    M, aportan = max(lados, key=lambda lado: lado[0])
 
     return {"Mu": M, "cara": cara, "eje": eje, "pilotes_que_aportan": aportan,
             "n_aportan": len(aportan)}
@@ -357,40 +466,47 @@ def momento_cara_columna(posiciones: list[tuple[float, float]],
 def cortante_una_direccion(posiciones: list[tuple[float, float]],
                            cargas: list[float], c_columna: float,
                            d: float, B_cabezal: float, fc: float,
-                           eje: str = "x") -> dict:
-    """Cortante en una dirección, en la sección a 'd' de la cara de la columna.
+                           eje: str = "x", *, D: float) -> dict:
+    """Cortante de lado a lado del cabezal, sin estribos y con el lado más cargado.
 
-    Aportan los pilotes cuyo centro queda más allá de esa sección. Un pilote
-    justo sobre la sección crítica se cuenta completo: es la hipótesis
-    conservadora y evita discutir repartos parciales.
+    En la sección a 'd' de la cara de la columna (C.15.5.2) cada pilote aporta lo que
+    dice C.15.5.4 según dónde caiga su centro; `D` es el diámetro del pilote.
+
+    En un cabezal alto esa sección queda más allá de los pilotes y el cortante da
+    cero. criterio: CR15.5.4 pide entonces un límite en la cara de la columna y no da
+    el número; se toma el doble de φVc con la reacción entera, que es donde queda la
+    interpolación cuando el centro del pilote cae justo en la sección.
     """
     if d <= 0:
         raise ValueError("d debe ser > 0")
     idx = 0 if eje == "x" else 1
-    seccion = c_columna / 2.0 + d
+    cara = c_columna / 2.0
+    seccion = cara + d
 
-    Vu = sum(q for pos, q in zip(posiciones, cargas)
-             if abs(pos[idx]) >= seccion and q > 0)
+    def V(desde):
+        return max(sum(q * _afuera(signo * pos[idx] - desde, D)
+                       for pos, q in zip(posiciones, cargas) if q > 0)
+                   for signo in (1.0, -1.0))
+
+    Vu, Vu_cara = V(seccion), V(cara)
     phiVc = PHI_CORTE * flexion.vc_unidireccional(B_cabezal * 100.0,
                                                   d * 100.0, fc)
-
+    uso = max(Vu / phiVc, Vu_cara / (2.0 * phiVc))
     return {"Vu": Vu, "phiVc": phiVc, "seccion_critica": seccion,
-            "cumple": Vu <= phiVc,
-            "aprovechamiento": (Vu / phiVc) if phiVc else float("inf")}
+            "Vu_cara": Vu_cara, "phiVc_cara": 2.0 * phiVc,
+            "cumple": uso <= 1.0, "aprovechamiento": uso}
 
 
 def acero_cabezal(Mu: float, B_cabezal: float, h_cabezal: float,
                   fc: float, fy: float,
-                  recubrimiento: float = RECUBRIMIENTO) -> dict:
+                  recubrimiento: float = RECUBRIMIENTO,
+                  db_cm: float = DB_PARRILLA) -> dict:
     """Acero de flexión del cabezal en una dirección, con mínimo por retracción.
 
     El As sale para el ancho COMPLETO del cabezal, no por metro: el cabezal es
     una pieza, no una franja continua como la zapata corrida de un muro.
     """
-    d = h_cabezal - recubrimiento
-    if d <= 0:
-        raise ValueError("el recubrimiento se come todo el canto")
-
+    d = _d_cabezal(h_cabezal, recubrimiento, db_cm)
     b_cm, d_cm = B_cabezal * 100.0, d * 100.0
     As = flexion.as_flexion(Mu, b_cm, d_cm, fc, fy)
     As_min = RHO_TEMP * b_cm * h_cabezal * 100.0
@@ -717,7 +833,7 @@ def bloque_traccion_grupo(m: int, n: int, s: float, D: float,
     return {"Bx": Bx, "By": By, "perimetro": perimetro,
             "suma_su_dl": suma_su_dl, "friccion_bloque": perimetro * suma_su_dl,
             "W_bloque_suelo": W_bloque, "W_cabezal": W_cabezal,
-            "Qu_bloque": Qu, "Q_adm_bloque": Qu / fs}
+            "Qu_bloque": Qu, "Q_adm_bloque": Qu / fs, "fs": fs}
 
 
 def verificar_traccion(reparto: dict, Qs_compresion: float, D: float,

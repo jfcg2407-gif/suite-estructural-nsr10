@@ -247,16 +247,72 @@ class TestMemoriaCabezal(unittest.TestCase):
         self.assertIn("Q máxima", txt)
 
     def test_punzonamiento_con_formula(self):
+        """El coeficiente impreso es el que se usó: 0.33 MPa son 1.054 en kg/cm²."""
         txt = memoria_cabezal(self._base())
-        self.assertIn("π(D + d)", txt)
-        self.assertIn("φ·1.06·√f'c·bo·d", txt)
+        self.assertIn("π(D + d)/4 + los dos bordes", txt)
+        self.assertIn("φ·1.054·√f'c·bo·d", txt)
+        ancho = memoria_cabezal(self._base(D=1.5, s=4.0, h_cabezal=0.42, P=100.0))
+        self.assertIn("φ·1.035·√f'c·bo·d", ancho)         # manda αs = 20 (C.11.11.2.1)
+
+    def test_imprime_todo_lo_que_decide(self):
+        """Con todo en «CUMPLE» salía «NO CUMPLE» al final: el punzonamiento de la
+        columna, la altura y el concreto del pilote no se imprimían."""
+        txt = memoria_cabezal(self._base(P=240.0, c_columna=0.5))
+        for parte in ("C.15.11.3", "0.25·f'c·Ag", "0.35·f'c·Ag", "C.15.7", "4(c + d)", "C.11.11.7",
+                      "a d de la cara", "en la cara (CR15.5.4)", "Qu [Tn]"):
+            self.assertIn(parte, txt)
+        self.assertEqual(txt.count("φ·1.054·√f'c·bo·d"), 2)          # pilote y columna
+        self.assertNotIn("NO CUMPLE", txt)
+        self.assertIn("Cabezal y grupo: CUMPLE", txt)
+
+    def test_el_veredicto_dice_por_que(self):
+        for kw, motivos in ((dict(P=400.0, c_columna=0.4), ["punzonamiento de la columna", "cortante en x"]),
+                            (dict(P=20.0, h_cabezal=0.35, c_columna=0.4), ["altura sobre el refuerzo (C.15.7)"]),
+                            (dict(P=240.0, c_columna=0.5, Q_adm_pilote=50.0), ["capacidad del suelo"])):
+            r = self._base(**kw)
+            txt = memoria_cabezal(r)
+            veredicto = txt[txt.index("VEREDICTO"):txt.index("NO CUBRE")]
+            self.assertIn("NO CUMPLE", veredicto)
+            for m in motivos:
+                self.assertIn("· " + m, veredicto, msg=str(kw))
+            # y cada renglón que falla está arriba con su «NO CUMPLE»
+            self.assertGreaterEqual(txt[:txt.index("VEREDICTO")].count("NO CUMPLE"), len(r["no_cumple"]))
+
+    def test_sin_columna_no_dice_que_cumple(self):
+        """Decía «CUMPLE» y no listaba lo que faltó."""
+        txt = memoria_cabezal(self._base(P=240.0))
+        self.assertIn("Cabezal y grupo: SIN VEREDICTO", txt)
+        alcance = txt[txt.index("NO CUBRE"):]
+        for f in ("punzonamiento de la columna", "cortante en una dirección", "flexión",
+                  "anclaje de la parrilla (C.15.6)"):
+            self.assertIn("· " + f, alcance)
+
+    def test_dice_de_donde_salen_las_mayoradas(self):
+        self.assertIn("1.6 × servicio", memoria_cabezal(self._base(P=240.0)))
+        con = memoria_cabezal(self._base(P=240.0, ultimas=(320.0, 0.0, 12.5)))
+        self.assertNotIn("1.6 × servicio", con)
+        self.assertIn("Pu = 320.00", con)
+        self.assertIn("Muy = 12.50", con)
+
+    def test_la_flexion_que_no_cabe_se_dice(self):
+        txt = memoria_cabezal(self._base(s=6.0, h_cabezal=0.5, c_columna=0.5))
+        self.assertIn("la sección no alcanza", txt)
+
+    def test_cabezal_de_una_fila_y_de_un_pilote(self):
+        fila = memoria_cabezal(self._base(m=2, n=1, P=100.0, c_columna=0.4))
+        self.assertIn("se sale del cabezal", fila)
+        uno = memoria_cabezal(self._base(m=1, n=1, P=60.0, c_columna=0.4))
+        self.assertIn("la columna queda encima del pilote", uno)
+        self.assertIn("Cabezal y grupo: CUMPLE", uno)
 
     def test_marca_los_pilotes_traccionados(self):
         r = verificar_cabezal(P=20.0, Mx=0.0, My=200.0, m=2, n=1, s=2.0,
                               D=0.5, h_cabezal=0.9, fc=210.0,
                               Q_adm_pilote=150.0)
         txt = memoria_cabezal(r)
-        self.assertIn("tracción", txt)
+        self.assertEqual(txt.count("← tracción"), 1)
+        # también si solo aparece con las mayoradas (0.9D + E)
+        self.assertEqual(memoria_cabezal(self._base(ultimas=(60.0, 0.0, 200.0))).count("← tracción"), 2)
 
     def test_avisa_si_hay_traccion_sin_verificar(self):
         """El aviso que evita que la memoria se lea como completa cuando no
@@ -280,6 +336,7 @@ class TestMemoriaCabezal(unittest.TestCase):
         txt = memoria_cabezal(r, traccion=tr)
         self.assertNotIn("ATENCIÓN", txt)
         self.assertIn("ARRANCAMIENTO", txt)
+        self.assertIn("(perímetro·Σ(su·ΔL) + W_suelo + W_cabezal)/2.0", txt)      # faltaba el FS
         self.assertIn("modo crítico", txt)
 
     def test_con_capacidad_muestra_los_estratos(self):
@@ -290,6 +347,14 @@ class TestMemoriaCabezal(unittest.TestCase):
         self.assertIn("CAPACIDAD DE UN PILOTE", txt)
         self.assertIn("Qs fricción", txt)
         self.assertIn("Qp punta", txt)
+
+    def test_avisa_si_la_capacidad_no_es_la_que_se_uso(self):
+        """Imprimía 6.94 Tn en la sección 2 y revisaba contra 150 en la 4."""
+        cap = capacidad_pilote([{"c": 1.3, "espesor": 2.0}, {"c": 3.125, "espesor": 1.0}],
+                               D=0.5, su_punta=5.0)
+        self.assertIn("NO es la que se usó", memoria_cabezal(self._base(), capacidad=cap))
+        igual = self._base(Q_adm_pilote=cap["Q_adm"], P=8.0)
+        self.assertNotIn("NO es la que se usó", memoria_cabezal(igual, capacidad=cap))
 
 
 class TestRobustez(unittest.TestCase):

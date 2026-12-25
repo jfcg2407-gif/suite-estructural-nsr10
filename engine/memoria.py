@@ -347,38 +347,59 @@ def memoria_cabezal(resultado: dict, capacidad: dict | None = None,
         L.append(_dato("Qu último", capacidad.get("Qu", 0.0), "Tn"))
         L.append(_dato("Q admisible", capacidad.get("Q_adm", 0.0), "Tn",
                        "FS distintos para fricción y punta"))
+        if abs(capacidad.get("Q_adm", 0.0) - resultado["Q_adm_pilote"]) > 0.005:
+            L.append("  ATENCIÓN: NO es la que se usó para revisar, "
+                     f"{resultado['Q_adm_pilote']:,.2f} Tn.")
 
-    rep = resultado["reparto"]
+    rep, rep_u = resultado["reparto"], resultado["reparto_mayorado"]
     L += _seccion("3. reparto de cargas (cabezal rígido)")
     L.append("  Qi = P/n + Mx·yi/Σy² + My·xi/Σx²")
     L.append("")
-    L.append(f"  {'pilote':<10}{'x [m]':>10}{'y [m]':>10}{'Q [Tn]':>14}")
+    L.append(f"  {'pilote':<10}{'x [m]':>10}{'y [m]':>10}{'Q [Tn]':>14}{'Qu [Tn]':>14}")
     L.append("  " + "─" * (ANCHO - 4))
-    for i, ((x, y), q) in enumerate(zip(resultado["posiciones"],
-                                        rep["cargas"]), 1):
-        marca = "  ← tracción" if q < 0 else ""
-        L.append(f"  {i:<10}{x:>10,.2f}{y:>10,.2f}{q:>14,.3f}{marca}")
+    for i, ((x, y), q, qu) in enumerate(zip(resultado["posiciones"], rep["cargas"],
+                                            rep_u["cargas"]), 1):
+        marca = "  ← tracción" if min(q, qu) < 0 else ""
+        L.append(f"  {i:<10}{x:>10,.2f}{y:>10,.2f}{q:>14,.3f}{qu:>14,.3f}{marca}")
     L.append("  " + "─" * (ANCHO - 4))
-    L.append(_dato("Q máxima", rep["Q_max"], "Tn"))
-    L.append(_dato("Q mínima", rep["Q_min"], "Tn"))
+    L.append(_dato("Q máxima", rep["Q_max"], "Tn", "servicio"))
+    L.append(_dato("Q mínima", rep["Q_min"], "Tn", "servicio"))
+    L.append(_dato("Qu máxima", rep_u["Q_max"], "Tn", "mayorada"))
+    Pu, Mux, Muy = resultado["ultimas"]
+    L.append(f"  Mayoradas: Pu = {Pu:,.2f} Tn, Mux = {Mux:,.2f} y Muy = {Muy:,.2f} Tn·m"
+             + (" (1.6 × servicio)" if resultado["ultimas_supuestas"] else ""))
 
-    cap = resultado["capacidad"]
-    L += _seccion("4. verificación de capacidad")
-    L.append(f"  {'Q máx por pilote':<34}{cap['Q_max']:>12,.3f} Tn"
-             f"   ≤ {cap['Q_adm_efectiva']:>8,.3f}   "
-             f"{'CUMPLE' if cap['cumple'] else 'NO CUMPLE'}")
+    cap, pil = resultado["capacidad"], resultado["pilote"]
+    L += _seccion("4. verificación del pilote")
     L.append(_dato("Q adm × eficiencia", cap["Q_adm_efectiva"], "Tn",
                    f"= {resultado['Q_adm_pilote']:,.2f} × {gr['eficiencia']:,.3f}"))
+    L.append(_tope("Q máx + peso del cabezal", cap["Q_max"], cap["Q_adm_efectiva"],
+                   cap["cumple"], "Tn"))
+    L.append(f"  Concreto del pilote, f'c = {pil['fc']:g} kg/cm² (C.15.11.3):")
+    coef = pil["Q_limite"] / (pil["fc"] * pil["Ag_cm2"] / 1000.0)
+    L.append(_tope(f"  servicio, {coef:.2f}·f'c·Ag", pil["Q"], pil["Q_limite"],
+                   pil["Q"] <= pil["Q_limite"], "Tn"))
+    L.append(_tope("  mayorada, 0.35·f'c·Ag", pil["Qu"], pil["Qu_limite"],
+                   pil["Qu"] <= pil["Qu_limite"], "Tn"))
 
-    pun = resultado["punzonamiento"]
-    L += _seccion("5. punzonamiento del cabezal")
-    L.append(_dato("d útil", pun["d"], "m"))
-    L.append(_dato("bo perímetro crítico", pun["bo"], "m", "= π(D + d)"))
-    L.append(_dato("φVc", pun["phiVc"], "Tn", "= φ·1.06·√f'c·bo·d"))
-    L.append(f"  {'Vu = Q máx':<34}{pun['Vu']:>12,.3f} Tn"
-             f"   ≤ {pun['phiVc']:>8,.3f}   "
-             f"{'CUMPLE' if pun['cumple'] else 'NO CUMPLE'}")
-    L.append(_dato("aprovechamiento", pun["aprovechamiento"], "—"))
+    pun, pco, alt = (resultado[k] for k in ("punzonamiento", "punzonamiento_columna", "altura"))
+    L += _seccion("5. altura y punzonamiento del cabezal")
+    L.append(_veredicto("altura d sobre el refuerzo", alt["d"], alt["minimo"], alt["cumple"], "m")
+             + "  (C.15.7)")
+    for quien, p, bo, vu in (
+            ("pilote", pun, {"interior": "π(D + d)", "borde": "π(D + d)/2 + 2·borde",
+                             "esquina": "π(D + d)/4 + los dos bordes"}.get(pun.get("lugar")),
+             "Vu = Qu máxima"),
+            ("columna", pco, "4(c + d)", "Vu con su momento (C.11.11.7)")):
+        L += ["", f"  {quien.upper()}" + (f" ({p['lugar']})" if "lugar" in p else "")]
+        if not p["aplica"]:
+            L += textwrap.wrap(p["motivo"], ANCHO - 4, initial_indent="  No aplica: ",
+                               subsequent_indent="  ")
+            continue
+        L.append(_dato("bo perímetro crítico", p["bo"], "m", f"= {bo}"))
+        L.append(_dato("φVc", p["phiVc"], "Tn", f"= φ·{p['coef']:.3f}·√f'c·bo·d"))
+        L.append(_tope(vu, p["Vu"], p["phiVc"], p["cumple"], "Tn"))
+        L.append(_dato("aprovechamiento", p["aprovechamiento"], "—"))
 
     if "flexion_x" in resultado:
         L += _seccion("6. flexión y cortante del cabezal")
@@ -389,11 +410,14 @@ def memoria_cabezal(resultado: dict, capacidad: dict | None = None,
             L.append(f"  DIRECCIÓN {eje.upper()}")
             L.append(_dato("Mu en cara de columna", mo["Mu"], "Tn·m",
                            f"{mo['n_aportan']} pilote(s) fuera de la cara"))
+            alcanza = fl["cuantia"]["seccion_suficiente"]
             L.append(_dato("As requerido", fl["As_req_cm2"], "cm²",
+                           "NO CUMPLE: la sección no alcanza" if not alcanza else
                            "manda el mínimo" if fl["manda_minimo"] else ""))
-            L.append(f"  {'cortante 1 dirección':<34}"
-                     f"{'CUMPLE' if co['cumple'] else 'NO CUMPLE':>12}"
-                     f"   Vu={co['Vu']:,.2f} ≤ φVc={co['phiVc']:,.2f}")
+            L.append(_tope("Vu a d de la cara", co["Vu"], co["phiVc"],
+                           co["Vu"] <= co["phiVc"], "Tn"))
+            L.append(_tope("Vu en la cara (CR15.5.4)", co["Vu_cara"], co["phiVc_cara"],
+                           co["Vu_cara"] <= co["phiVc_cara"], "Tn"))
             L.append("")
 
     if traccion and traccion.get("aplica"):
@@ -405,27 +429,30 @@ def memoria_cabezal(resultado: dict, capacidad: dict | None = None,
         L.append(_dato("T total del grupo", traccion["T_total"], "Tn"))
         L.append(_dato("Q adm individual", ind["Q_adm_traccion"], "Tn",
                        f"= ({ind['factor']}·Qs + W)/{ind['fs']}"))
-        L.append(_dato("Q adm bloque", blo["Q_adm_bloque"], "Tn",
-                       "perímetro·Σ(su·ΔL) + W_suelo + W_cabezal"))
+        L.append(_dato("Q adm bloque", blo["Q_adm_bloque"], "Tn"))
+        L.append(f"    = (perímetro·Σ(su·ΔL) + W_suelo + W_cabezal)/{blo['fs']}")
         L.append(_dato("modo crítico", traccion["modo_critico"]))
         L.append(f"  {'tracción':<34}"
                  f"{'CUMPLE' if traccion['cumple'] else 'NO CUMPLE':>12}")
 
     L += _seccion("veredicto")
-    L.append(f"  Cabezal y grupo: "
-             f"{'CUMPLE' if resultado['cumple_todo'] else 'NO CUMPLE'}")
+    L.append("  Cabezal y grupo: " + {True: "CUMPLE", False: "NO CUMPLE:", None:
+             "SIN VEREDICTO, falta lo que dice el alcance"}[resultado["cumple_todo"]])
+    L += [f"  · {motivo}" for motivo in resultado["no_cumple"]]
     if rep["hay_traccion"] and not traccion:
         L.append("  ATENCIÓN: hay pilotes traccionados y NO se verificó el")
         L.append("  arrancamiento. Falta ese chequeo.")
 
     L += _seccion("alcance — lo que esta memoria NO cubre")
-    faltantes = []
+    faltantes = [f"{f} (no se dio el lado de la columna)" for f in resultado["falta"]]
     if not capacidad:
         faltantes.append("capacidad geotécnica del pilote")
     if not traccion and rep["hay_traccion"]:
         faltantes.append("arrancamiento de los pilotes traccionados")
     faltantes += ["asentamiento del grupo", "carga lateral y momento en el pilote",
-                  "refuerzo longitudinal del pilote", "efecto de fricción negativa"]
+                  "refuerzo longitudinal del pilote", "efecto de fricción negativa",
+                  "anclaje de la parrilla (C.15.6) y paso de la carga de la columna (C.15.8)",
+                  "peso del suelo encima del cabezal, si no viene en P"]
     for f in faltantes:
         L.append(f"  · {f}")
 

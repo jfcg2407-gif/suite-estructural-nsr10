@@ -159,6 +159,51 @@ class TestMallaYReparto(unittest.TestCase):
         with self.assertRaises(ValueError):
             reparto_cargas(P=10.0, Mx=0.0, My=0.0, posiciones=[])
 
+    def test_el_reparto_equilibra_en_cualquier_planta(self):
+        """Las cargas de los pilotes tienen que dar P, Mx y My. Con plantas sin
+        simetría o con la columna fuera del centro no los daban."""
+        plantas = {
+            "malla": malla_rectangular(3, 2, 1.5),
+            "triángulo": [(0.0, 0.866), (-0.75, -0.433), (0.75, -0.433)],
+            "L": [(0.0, 0.0), (1.5, 0.0), (3.0, 0.0), (0.0, 1.5), (0.0, 3.0)],
+            "corrida": [(x + 0.4, y - 0.2) for x, y in malla_rectangular(2, 2, 1.5)],
+            "en diagonal": [(-1.0, -1.0), (0.0, 0.0), (1.0, 1.0)],
+            "la otra diagonal": [(-1.0, 1.0), (0.0, 0.0), (1.0, -1.0)],
+        }
+        for nombre, pos in plantas.items():
+            for P, Mx, My in ((100.0, 0.0, 0.0), (100.0, 12.0, 0.0), (100.0, 0.0, -7.0), (80.0, 9.0, 9.0),
+                              (80.0, 9.0, -9.0)):
+                if (nombre, Mx) in (("en diagonal", -My), ("la otra diagonal", My)) and Mx \
+                        or "diagonal" in nombre and abs(Mx) != abs(My):
+                    continue
+                q = reparto_cargas(P, Mx, My, pos)["cargas"]
+                self.assertAlmostEqual(sum(q), P, places=9, msg=nombre)
+                self.assertAlmostEqual(sum(a * y for a, (_, y) in zip(q, pos)), Mx, places=9, msg=nombre)
+                self.assertAlmostEqual(sum(a * x for a, (x, _) in zip(q, pos)), My, places=9, msg=nombre)
+        # y varían en línea recta: el del medio lleva el promedio de los otros dos
+        q = reparto_cargas(100.0, 5.0, 8.0, plantas["L"])["cargas"]
+        self.assertAlmostEqual(q[1], (q[0] + q[2]) / 2, places=9)
+        self.assertAlmostEqual(q[3], (q[0] + q[4]) / 2, places=9)
+
+    def test_un_momento_que_ningun_pilote_toma_se_rechaza(self):
+        """Con los pilotes en una línea, el momento que la hace girar se perdía sin
+        aviso: 1×3 con My = 100 daba 100 Tn en cada uno y «cumple»."""
+        linea = malla_rectangular(1, 3, 1.5)                                # x = 0
+        diagonal = [(-1.0, -1.0), (0.0, 0.0), (1.0, 1.0)]
+        for Mx, My, pos in ((0.0, 100.0, linea), (100.0, 0.0, malla_rectangular(3, 1, 1.5)),
+                            (50.0, 0.0, diagonal), (0.0, 1.0, [(0.0, 0.0)]), (1.0, 0.0, [(0.0, 0.0)])):
+            with self.assertRaises(ValueError, msg=str(pos)) as e:
+                reparto_cargas(300.0, Mx, My, pos)
+            self.assertIn("momento", str(e.exception))
+        self.assertEqual(reparto_cargas(300.0, 0.0, 0.0, linea)["cargas"], [100.0] * 3)
+        self.assertEqual(reparto_cargas(300.0, 0.0, 0.0, [(0.0, 0.0)])["cargas"], [300.0])
+        # el que va a lo largo de la línea sí: ±Mx/3.0
+        for q, esperado in zip(reparto_cargas(300.0, 60.0, 0.0, linea)["cargas"], (80.0, 100.0, 120.0)):
+            self.assertAlmostEqual(q, esperado, places=9)
+        with self.assertRaises(ValueError):
+            verificar_cabezal(P=100.0, Mx=0.0, My=5.0, m=1, n=2, s=1.5, D=0.5, h_cabezal=0.9,
+                              fc=210.0, Q_adm_pilote=150.0, c_columna=0.4)
+
 
 class TestPunzonamiento(unittest.TestCase):
 
@@ -176,14 +221,15 @@ class TestPunzonamiento(unittest.TestCase):
 class TestVerificacionCompleta(unittest.TestCase):
 
     def _correr(self, **extra):
-        base = dict(P=400.0, Mx=0.0, My=0.0, m=2, n=2, s=1.5, D=0.5,
-                    h_cabezal=0.9, fc=210.0, Q_adm_pilote=150.0)
+        base = dict(P=240.0, Mx=0.0, My=0.0, m=2, n=2, s=1.5, D=0.5,
+                    h_cabezal=0.9, fc=210.0, Q_adm_pilote=150.0, c_columna=0.5)
         base.update(extra)
         return verificar_cabezal(**base)
 
     def test_caso_holgado_cumple(self):
         r = self._correr()
         self.assertTrue(r["cumple_todo"])
+        self.assertEqual((r["no_cumple"], r["falta"]), ([], []))
         self.assertTrue(r["capacidad"]["cumple"])
         self.assertTrue(r["punzonamiento"]["cumple"])
 
@@ -216,9 +262,19 @@ class TestMomentoCaraColumna(unittest.TestCase):
     def test_solo_aportan_los_pilotes_de_afuera(self):
         pos = malla_rectangular(2, 1, s=2.0)          # x = ±1.0
         r = momento_cara_columna(pos, [50.0, 50.0], c_columna=0.5, eje="x")
-        self.assertEqual(r["n_aportan"], 2)
-        # brazo = 1.0 − 0.25 = 0.75  →  Mu = 2 · 50 · 0.75
-        self.assertAlmostEqual(r["Mu"], 75.0, places=9)
+        self.assertEqual(r["n_aportan"], 1)
+        # brazo = 1.0 − 0.25 = 0.75  →  Mu = 50 · 0.75, el de UN lado (C.15.4.1)
+        self.assertAlmostEqual(r["Mu"], 37.5, places=9)
+
+    def test_gobierna_el_lado_mas_cargado(self):
+        """Sumaba los dos lados: 100 · 0.75 en vez de 80 · 0.75."""
+        pos = malla_rectangular(2, 2, s=2.0)          # (-1,-1) (-1,1) (1,-1) (1,1)
+        for cargas, esperado in (([10.0, 10.0, 40.0, 40.0], 60.0), ([40.0, 40.0, 10.0, 10.0], 60.0)):
+            r = momento_cara_columna(pos, cargas, c_columna=0.5, eje="x")
+            self.assertAlmostEqual(r["Mu"], esperado, places=9)
+            self.assertEqual({p["Q"] for p in r["pilotes_que_aportan"]}, {40.0})
+        self.assertAlmostEqual(momento_cara_columna(pos, [10.0, 10.0, 40.0, 40.0], 0.5, "y")["Mu"],
+                               37.5, places=9)
 
     def test_columna_que_cubre_los_pilotes_no_genera_momento(self):
         pos = malla_rectangular(2, 1, s=2.0)
@@ -249,20 +305,48 @@ class TestCortanteUnaDireccion(unittest.TestCase):
         pos = malla_rectangular(2, 1, s=2.0)          # x = ±1.0
         # sección a c/2 + d = 0.25 + 1.0 = 1.25 > 1.0 → ningún pilote afuera
         r = cortante_una_direccion(pos, [50.0, 50.0], c_columna=0.5, d=1.0,
-                                   B_cabezal=2.5, fc=210.0, eje="x")
+                                   B_cabezal=2.5, fc=210.0, eje="x", D=0.5)
         self.assertEqual(r["Vu"], 0.0)
         self.assertTrue(r["cumple"])
 
     def test_pilote_afuera_aporta(self):
         pos = malla_rectangular(2, 1, s=4.0)          # x = ±2.0
         r = cortante_una_direccion(pos, [50.0, 50.0], c_columna=0.5, d=0.5,
-                                   B_cabezal=2.5, fc=210.0, eje="x")
-        self.assertEqual(r["Vu"], 100.0)
+                                   B_cabezal=2.5, fc=210.0, eje="x", D=0.5)
+        self.assertEqual(r["Vu"], 50.0)               # un solo lado: sumaba los dos
+        self.assertAlmostEqual(r["aprovechamiento"], 50.0 / r["phiVc"], places=12)
+
+    def test_pilote_a_caballo_se_interpola(self):
+        """C.15.5.4.3. Sección a 0.20 + 0.825 = 1.025 m: el pilote en 1.00 daba cero."""
+        def Vu(x, D=0.5, cargas=(100.0, 100.0)):
+            return cortante_una_direccion([(x, 0.0), (-x, 0.0)], list(cargas), 0.4, 0.825, 2.5, 210.0, D=D)["Vu"]
+        self.assertAlmostEqual(Vu(1.0), 45.0, places=9)        # (1.0 − 1.025 + 0.25) / 0.5
+        self.assertAlmostEqual(Vu(1.025), 50.0, places=9)      # en la sección, la mitad
+        self.assertAlmostEqual(Vu(1.275), 100.0, places=9)     # a D/2 hacia afuera, toda
+        self.assertAlmostEqual(Vu(0.775), 0.0, places=9)       # a D/2 hacia adentro, nada
+        self.assertAlmostEqual(Vu(1.5), 100.0, places=9)
+        self.assertAlmostEqual(Vu(0.5), 0.0, places=9)
+        self.assertAlmostEqual(Vu(1.0, D=1.0), 47.5, places=9)
+        self.assertAlmostEqual(Vu(1.0, cargas=(20.0, 80.0)), 36.0, places=9)
+
+    def test_con_los_pilotes_dentro_de_d_queda_el_tope_en_la_cara(self):
+        """Un cabezal alto deja la sección a d más allá de los pilotes: Vu = 0 y
+        cualquier carga pasaba. CR15.5.4 pide un límite en la cara de la columna."""
+        pos = malla_rectangular(2, 2, s=1.5)
+        def r(q):
+            return cortante_una_direccion(pos, [q] * 4, 0.4, 0.7869, 2.30, 210.0, D=0.5)
+        self.assertAlmostEqual(r(100.0)["Vu"], 5.24, places=2)              # 200 · 0.0262
+        self.assertAlmostEqual(r(100.0)["phiVc"], 106.784, places=2)
+        self.assertAlmostEqual(r(100.0)["Vu_cara"], 200.0, places=9)
+        self.assertAlmostEqual(r(100.0)["phiVc_cara"], 213.568, places=2)
+        self.assertTrue(r(106.7)["cumple"])
+        self.assertFalse(r(106.9)["cumple"])
+        self.assertAlmostEqual(r(106.784)["aprovechamiento"], 1.0, places=4)
 
     def test_d_invalido(self):
         with self.assertRaises(ValueError):
             cortante_una_direccion([(0.0, 0.0)], [10.0], 0.5, d=0.0,
-                                   B_cabezal=2.0, fc=210.0)
+                                   B_cabezal=2.0, fc=210.0, D=0.5)
 
 
 class TestAceroCabezal(unittest.TestCase):
@@ -313,7 +397,7 @@ class TestCabezalCompleto(unittest.TestCase):
     """Con c_columna se activan flexión y cortante; sin él, solo capacidad."""
 
     def _correr(self, **extra):
-        base = dict(P=400.0, Mx=0.0, My=0.0, m=2, n=2, s=1.5, D=0.5,
+        base = dict(P=240.0, Mx=0.0, My=0.0, m=2, n=2, s=1.5, D=0.5,
                     h_cabezal=0.9, fc=210.0, Q_adm_pilote=150.0)
         base.update(extra)
         return verificar_cabezal(**base)
@@ -321,7 +405,15 @@ class TestCabezalCompleto(unittest.TestCase):
     def test_sin_columna_no_calcula_flexion(self):
         r = self._correr()
         self.assertNotIn("flexion_x", r)
-        self.assertTrue(r["cumple_todo"])
+
+    def test_sin_columna_no_hay_veredicto(self):
+        """Decía «cumple» sin mirar flexión, cortante ni punzonamiento de la columna."""
+        r = self._correr()
+        self.assertIsNone(r["cumple_todo"])
+        self.assertEqual(r["no_cumple"], [])
+        self.assertEqual(r["falta"], ["punzonamiento de la columna", "cortante en una dirección", "flexión"])
+        # si algo de lo que sí se miró falla, no cumple
+        self.assertIs(self._correr(Q_adm_pilote=50.0)["cumple_todo"], False)
 
     def test_con_columna_calcula_todo(self):
         r = self._correr(c_columna=0.5)
@@ -332,7 +424,11 @@ class TestCabezalCompleto(unittest.TestCase):
     def test_geometria_da_el_ancho_para_la_flexion(self):
         r = self._correr(c_columna=0.5)
         self.assertGreater(r["geometria"]["Bx"], 0.0)
-        self.assertAlmostEqual(r["flexion_x"]["d"], 0.9 - 0.075, places=9)
+        # recubrimiento y barra y media de #8: la capa de arriba de la parrilla
+        self.assertAlmostEqual(r["flexion_x"]["d"], 0.9 - 0.075 - 1.5 * 0.0254, places=9)
+        fina = self._correr(c_columna=0.5, db_cm=1.59)
+        for k in ("flexion_x", "flexion_y", "punzonamiento", "punzonamiento_columna", "altura"):
+            self.assertAlmostEqual(fina[k]["d"], 0.9 - 0.075 - 1.5 * 0.0159, places=9, msg=k)
 
     def test_cabezal_delgado_falla_punzonamiento(self):
         r = self._correr(h_cabezal=0.35, c_columna=0.5)
@@ -599,10 +695,6 @@ class TestVerificarTraccion(unittest.TestCase):
         self.assertAlmostEqual(r["T_total"], esperado, places=9)
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
-
-
 class TestPunzonamientoDeLaColumna(unittest.TestCase):
     """El modo de falla que faltaba: la COLUMNA atravesando el cabezal.
 
@@ -632,6 +724,7 @@ class TestPunzonamientoDeLaColumna(unittest.TestCase):
         """`c_columna` es opcional: sin ella no se puede chequear y se dice."""
         pc = self._r(c_columna=0.0)["punzonamiento_columna"]
         self.assertFalse(pc["aplica"])
+        self.assertIn("no se dio el lado de la columna", pc["motivo"])
 
     def test_gobierna_sobre_el_del_pilote(self):
         for kw in ({}, {"s": 2.0}, {"m": 3, "n": 3, "s": 1.8, "h_cabezal": 1.1,
@@ -670,6 +763,164 @@ class TestPunzonamientoDeLaColumna(unittest.TestCase):
     def test_columna_alargada_baja_la_capacidad(self):
         """Usa las tres expresiones de C.11.11.2.1, así que βc importa."""
         cuadrada = CP.punzonamiento_columna(400.0, 0.40, 0.9, 210.0,
-                                            [(0.0, 0.0)], [400.0])
+                                            [(0.0, 0.0)], [400.0], D=0.5)
         self.assertTrue(cuadrada["aplica"])
         self.assertGreater(cuadrada["phiVc"], 0.0)
+
+    def test_pilote_a_caballo_del_perimetro_se_interpola(self):
+        """C.15.5.4.3. Descontaba la reacción entera de un pilote con el centro
+        apenas adentro. Con 2×2 a 1.50 y c = 0.40, el perímetro está a 0.593 y el
+        pilote a (0.157, 0.157) de su esquina: cuenta el 94.3 %."""
+        pc = self._r()["punzonamiento_columna"]
+        self.assertAlmostEqual(pc["Vu"], 640.0 * 0.94279, places=2)
+        self.assertAlmostEqual(pc["phiVc"], 427.876, places=2)
+        # de frente a una cara, la distancia es la de esa cara
+        solo = lambda x: CP.punzonamiento_columna(
+            200.0, 0.40, 0.90, 210.0, [(x, 0.0), (-x, 0.0)], [100.0, 100.0], D=0.5)["Vu"]
+        self.assertAlmostEqual(solo(0.59345), 100.0, places=2)         # en la sección, la mitad
+        self.assertAlmostEqual(solo(0.59345 + 0.125), 150.0, places=2)
+        self.assertAlmostEqual(solo(0.30), 0.0, places=9)
+        self.assertAlmostEqual(solo(0.90), 200.0, places=9)
+
+    def test_suma_el_momento_de_la_columna(self):
+        """C.11.11.7, como en las zapatas: 0.911 Tn más por cada Tn·m."""
+        sin = self._r()["punzonamiento_columna"]["Vu"]
+        for kw in ({"Mx": 25.0}, {"My": 25.0}, {"Mx": 12.5, "My": -12.5}):
+            con = self._r(**kw)["punzonamiento_columna"]["Vu"]
+            self.assertAlmostEqual(con - sin, 1.6 * 25.0 * 0.910936, places=2, msg=str(kw))
+
+    def test_si_el_perimetro_se_sale_del_cabezal_no_aplica(self):
+        """Un cabezal de una fila mide 0.80 de ancho y el perímetro cerrado, 1.19:
+        contaba 4.75 m de concreto y hay 1.60."""
+        r = self._r(m=2, n=1, P=100.0)
+        pc = r["punzonamiento_columna"]
+        self.assertFalse(pc["aplica"])
+        self.assertIn("se sale del cabezal", pc["motivo"])
+        self.assertEqual(r["falta"], [])              # lo cubre el corte de lado a lado
+        self.assertIn("cortante_x", r)
+
+
+class TestNormaDelCabezal(unittest.TestCase):
+    """Lo que `verificar_cabezal` no miraba o miraba con otra carga."""
+
+    BASE = dict(P=240.0, Mx=0.0, My=0.0, m=2, n=2, s=1.5, D=0.5, h_cabezal=0.9,
+                fc=210.0, Q_adm_pilote=150.0, c_columna=0.5)
+
+    def _r(self, **kw):
+        return verificar_cabezal(**{**self.BASE, **kw})
+
+    def test_la_resistencia_va_con_cargas_mayoradas(self):
+        """C.15.2.1. Usaba las de servicio. Sin las mayoradas, 1.6 veces, que cubre
+        1.4D y 1.2D + 1.6L con cualquier mezcla."""
+        r = self._r(My=20.0)
+        self.assertEqual(r["ultimas"], (384.0, 0.0, 32.0))
+        # 384/4 + 32·0.75/(4·0.75²)
+        self.assertAlmostEqual(r["reparto_mayorado"]["Q_max"], 96.0 + 32.0 / 3.0, places=9)
+        self.assertAlmostEqual(r["punzonamiento"]["Vu"], 96.0 + 32.0 / 3.0, places=9)
+        self.assertAlmostEqual(r["cortante_x"]["Vu_cara"], 2 * (96.0 + 32.0 / 3.0), places=9)
+        self.assertAlmostEqual(r["momento_x"]["Mu"], 2 * (96.0 + 32.0 / 3.0) * 0.5, places=9)
+        dadas = self._r(ultimas=(320.0, 0.0, 40.0))
+        self.assertAlmostEqual(dadas["punzonamiento"]["Vu"], 80.0 + 40.0 / 3.0, places=9)
+        self.assertEqual(dadas["ultimas"], (320.0, 0.0, 40.0))
+
+    def test_la_capacidad_del_suelo_va_con_las_de_servicio(self):
+        r = self._r(ultimas=(320.0, 0.0, 0.0))
+        self.assertAlmostEqual(r["reparto"]["Q_max"], 60.0, places=9)
+        # más el cabezal: 2.4 · 2.30² · 0.90 / 4
+        self.assertAlmostEqual(r["capacidad"]["peso_propio"], 2.8566, places=9)
+        self.assertAlmostEqual(r["capacidad"]["Q_max"], 62.8566, places=9)
+        eta = r["grupo"]["eficiencia"]
+        self.assertIs(self._r(Q_adm_pilote=62.86 / eta)["capacidad"]["cumple"], True)
+        self.assertIs(self._r(Q_adm_pilote=62.85 / eta)["capacidad"]["cumple"], False)
+
+    def test_el_concreto_del_pilote_tambien_tiene_limite(self):
+        """C.15.11.3: D + L ≤ 0.25·f'c·Ag y 1.2D + 1.6L ≤ 0.35·f'c·Ag. Un pilote de
+        0.50 con f'c 210 no pasa de 103.1 Tn aunque el suelo dé más."""
+        def pilote(Q, **kw):                          # Q de servicio por pilote, con el cabezal
+            return self._r(P=4 * (Q - 2.8566), Q_adm_pilote=900.0, **kw)["pilote"]
+        self.assertAlmostEqual(pilote(100.0)["Q_limite"], 103.0835, places=3)
+        self.assertAlmostEqual(pilote(100.0)["Qu_limite"], 144.3169, places=3)
+        ok = dict(ultimas=(0.0, 0.0, 0.0))
+        self.assertTrue(pilote(103.0, **ok)["cumple"])
+        self.assertFalse(pilote(103.2, **ok)["cumple"])
+        self.assertTrue(pilote(136.0, con_sismo=True, **ok)["cumple"])         # 0.33 con sismo
+        self.assertFalse(pilote(136.2, con_sismo=True, **ok)["cumple"])
+        self.assertTrue(pilote(110.0, fc_pilote=280.0, **ok)["cumple"])        # su propio f'c
+        # mayorada, con 1.2 veces el cabezal: 4·(144.3169 − 3.4279) = 563.556
+        self.assertTrue(pilote(60.0, ultimas=(563.5, 0.0, 0.0))["cumple"])
+        self.assertFalse(pilote(60.0, ultimas=(563.6, 0.0, 0.0))["cumple"])
+        r = self._r(P=420.0, Q_adm_pilote=900.0, h_cabezal=1.5)
+        self.assertIn("concreto del pilote", " ".join(r["no_cumple"]))
+        self.assertIs(r["cumple_todo"], False)
+
+    def test_pilote_de_esquina_y_de_borde(self):
+        """C.11.11.1.2: el perímetro es el MENOR a d/2 del pilote. El de esquina tiene
+        1.81 m de concreto y contaba 4.04."""
+        def p(**kw):
+            return punzonamiento_cabezal(100.0, 0.5, 0.9, 210.0, **kw)
+        for kw, bo, phiVc, lugar in (({}, 4.04292, 364.367, "interior"),
+                                     ({"borde_x": 0.4}, 2.82146, 254.283, "borde"),
+                                     ({"borde_y": 0.4}, 2.82146, 254.283, "borde"),
+                                     ({"borde_x": 0.4, "borde_y": 0.4}, 1.81073, 163.191, "esquina"),
+                                     ({"borde_x": 0.4, "borde_y": 3.0}, 2.82146, 254.283, "borde"),
+                                     ({"borde_x": 3.0, "borde_y": 3.0}, 4.04292, 364.367, "interior")):
+            r = p(**kw)
+            self.assertAlmostEqual(r["bo"], bo, places=4, msg=str(kw))
+            self.assertAlmostEqual(r["phiVc"], phiVc, places=2, msg=str(kw))
+            self.assertEqual(r["lugar"], lugar, msg=str(kw))
+        r = self._r()["punzonamiento"]
+        self.assertEqual(r["lugar"], "esquina")
+        self.assertAlmostEqual(r["bo"], 1.81073, places=4)          # borde a 0.25 + 0.15
+        # muy ancho y muy bajo: manda αs, 20 en la esquina (con 40 daría 66.891)
+        ancho = punzonamiento_cabezal(100.0, 1.5, 0.30, 210.0, borde_x=0.9, borde_y=0.9)
+        self.assertAlmostEqual(ancho["phiVc"], 53.773, places=2)
+
+    def test_altura_minima_sobre_el_refuerzo(self):
+        """C.15.7: 300 mm. Con 25 cm de alto decía que cumplía."""
+        poca = dict(P=20.0, ultimas=(0.0, 0.0, 0.0))
+        r = self._r(h_cabezal=0.25, **poca)
+        self.assertIs(r["cumple_todo"], False)
+        self.assertEqual(r["no_cumple"], ["altura sobre el refuerzo (C.15.7)"])
+        self.assertTrue(self._r(h_cabezal=0.4132, **poca)["cumple_todo"])       # 0.30 + 0.1131
+        self.assertFalse(self._r(h_cabezal=0.4130, **poca)["cumple_todo"])
+
+    def test_limite_del_concreto_del_pilote_a_mano(self):
+        r = CP.capacidad_concreto_pilote(100.0, 140.0, D=0.5, fc=210.0)
+        self.assertAlmostEqual(r["Ag_cm2"], 1963.495, places=3)
+        self.assertTrue(r["cumple"])
+        for D, fc in ((0.0, 210.0), (0.5, 0.0)):
+            with self.assertRaises(ValueError):
+                CP.capacidad_concreto_pilote(1.0, 1.0, D=D, fc=fc)
+
+    def test_un_solo_pilote(self):
+        """La columna queda encima: no hay punzonamiento, ni separación que mirar."""
+        r = self._r(m=1, n=1, P=60.0, s=0.5)
+        self.assertTrue(r["cumple_todo"], msg=r["no_cumple"])
+        self.assertFalse(r["punzonamiento"]["aplica"])
+        self.assertEqual(r["cortante_x"]["Vu_cara"], 0.0)
+
+    def test_dice_que_es_lo_que_no_cumple(self):
+        casos = {"capacidad del suelo": dict(Q_adm_pilote=50.0),
+                 "separación entre pilotes": dict(s=1.0),
+                 "pilotes a tracción": dict(P=60.0, My=200.0),
+                 "punzonamiento de la columna": dict(ultimas=(480.0, 0.0, 0.0), c_columna=0.3),
+                 "punzonamiento del pilote": dict(ultimas=(660.0, 0.0, 0.0)),
+                 "cortante en x": dict(ultimas=(430.0, 0.0, 0.0)),
+                 "cortante en y": dict(ultimas=(430.0, 0.0, 0.0))}
+        casos["flexión en x"] = casos["flexión en y"] = dict(s=6.0, h_cabezal=0.5, P=400.0)
+        for nombre, kw in casos.items():
+            r = self._r(**kw)
+            self.assertIn(nombre, r["no_cumple"], msg=nombre)
+            self.assertIs(r["cumple_todo"], False, msg=nombre)
+        # tracción solo con las mayoradas (0.9D + E)
+        self.assertIn("pilotes a tracción", self._r(ultimas=(60.0, 0.0, 200.0))["no_cumple"])
+        # o solo con las de servicio
+        self.assertIn("pilotes a tracción",
+                      self._r(P=60.0, My=200.0, ultimas=(300.0, 0.0, 0.0))["no_cumple"])
+
+    def test_cada_direccion_con_su_ancho(self):
+        """3×2 a 1.50: mide 3.80 en x y 2.30 en y. Lo que flexiona en x tiene 2.30 de ancho."""
+        r = self._r(m=3, n=2, P=360.0)
+        self.assertAlmostEqual(r["flexion_x"]["As_min_cm2"], 0.0018 * 230 * 90, places=6)
+        self.assertAlmostEqual(r["flexion_y"]["As_min_cm2"], 0.0018 * 380 * 90, places=6)
+        self.assertAlmostEqual(r["cortante_y"]["phiVc"] / r["cortante_x"]["phiVc"], 380 / 230, places=9)
