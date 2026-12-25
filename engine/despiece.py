@@ -12,6 +12,7 @@ Cuantías NSR-10:
   Vigas (C.10.5):      As_min = max(0.25·√f'c/fy, 1.4/fy)·b·d  (≈0.0033·b·d con
                        f'c=21, fy=414)
         (C.21.5.2.1 y C.21.3.4.3): ρ ≤ 2.5 % arriba y abajo
+        (C.10.3.5): εt ≥ 0.004, contando el acero de las dos caras
         (C.21.5.2.2 y C.21.3.4.4): abajo, al menos la mitad de lo de arriba en DES
                        y un tercio en DMO
 
@@ -24,7 +25,7 @@ import re
 from engine import secciones as SEC
 from engine.cortante_viga import (ancho_minimo, luz_libre_minima, s_max_av_min,
                                   s_max_cortante, s_max_zona_confinada, vs_maximo)
-from engine.flexion import RHO_MAX_VIGA
+from engine.flexion import KGCM2_POR_MPA, RHO_MAX_VIGA, chequeo_cuantia
 
 # (nombre, área cm²) — orden preferido para proponer
 BARRAS = [
@@ -501,8 +502,8 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
     del `ancho_minimo` de su nivel, lo mismo en `cumple_ancho`. Son mínimos de vigas de
     pórtico: no aplican a viguetas ni a vigas que no resisten sismo.
     Si el acero de una cara no entra en una capa (C.7.6.1) sale `cabe` en False y
-    estado «error». Si las barras de una cara pasan de `RHO_MAX_VIGA`, lo mismo en
-    `cumple_cuantia`."""
+    estado «error». Si las barras de una cara pasan de `RHO_MAX_VIGA`, o son tantas que
+    no llegan a εt = 0.004 (`flexion.chequeo_cuantia`), lo mismo en `cumple_cuantia`."""
     out = []
     for v in vigas:
         b, h = _dims_cm(v.get("seccion", ""))
@@ -520,8 +521,12 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
         luz = float(v.get("L", 5.0))
         cumple_luz = luz >= luz_libre_minima(d * 10.0, nivel) / 1000.0 - 1e-9
         cumple_ancho = b * 10.0 >= ancho_minimo(h * 10.0, nivel) - 1e-6
-        As_mayor = max(cara["As_prop_cm2"] for cara in (sup, inf))
-        cumple_cuantia = As_mayor <= RHO_MAX_VIGA * b * d + 1e-6
+        cumple_cuantia = all(
+            traccion["As_prop_cm2"] <= RHO_MAX_VIGA * b * d + 1e-6
+            and chequeo_cuantia(traccion["As_prop_cm2"], b, d, fc * KGCM2_POR_MPA,
+                                fy * KGCM2_POR_MPA, comp["As_prop_cm2"],
+                                h - d)["seccion_suficiente"]
+            for traccion, comp in ((sup, inf), (inf, sup)))
         est = estribos_viga(float(v.get("Av_m2m", 0)), b, h, db_min, luz,
                             nivel=nivel, fc=fc, fyt=fy, n_cara=max(sup["n"], inf["n"]))
         if not (est["cumple_cortante"] and cumple_luz and cumple_ancho and cumple_cuantia):

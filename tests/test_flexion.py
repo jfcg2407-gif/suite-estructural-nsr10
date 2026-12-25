@@ -166,6 +166,34 @@ class TestCuantias(unittest.TestCase):
         self.assertGreater(apretada["rho"], apretada["rho_max"])
 
 
+class TestChequeoConLasDosCaras(unittest.TestCase):
+    """C.10.3.5.1: el acero de la cara comprimida deja poner más a tracción."""
+
+    def test_cuenta_a_mano(self):
+        """30x50, d = 44 y d' = 6 cm, f'c 210 y fy 4200. Con εt = 0.004, c = 3/7·44 =
+        18.86 cm y a = 16.03: el concreto da 0.85·210·30·16.03 = 85 833 kg. Arriba, el
+        acero se acorta 0.003·12.86/18.86 y trabaja a 4173 − 178.5 = 3994 kg/cm² (se
+        descuenta el concreto que reemplaza). Con 5.1 cm²: 106 203/4200 = 25.29 cm²."""
+        def chequeo(As, **otra):
+            return flexion.chequeo_cuantia(As, 30.0, 44.0, 210.0, 4200.0, **otra)
+        dos = dict(As_comp_cm2=5.1, d_comp_cm=6.0)
+        self.assertAlmostEqual(chequeo(1.0)["As_max_cm2"], 85833 / 4200, places=2)
+        self.assertAlmostEqual(chequeo(1.0, **dos)["As_max_cm2"], 25.29, places=2)
+        self.assertFalse(chequeo(25.2)["seccion_suficiente"])
+        self.assertTrue(chequeo(25.2, **dos)["seccion_suficiente"])
+        self.assertFalse(chequeo(25.4, **dos)["seccion_suficiente"])
+
+    def test_si_queda_bajo_el_eje_neutro_no_ayuda(self):
+        """40x18, d = 12: c = 5.14 y a = 4.37 cm; el concreto da 31 212 kg. El otro acero,
+        a 6 cm, está a tracción con 6120·0.857/5.14 = 1020 kg/cm² y no reemplaza concreto
+        comprimido: 5 cm² restan 5100 kg y caben (31 212 − 5100)/4200 = 6.22 cm²."""
+        sola = flexion.chequeo_cuantia(5.0, 40.0, 12.0, 210.0, 4200.0)["As_max_cm2"]
+        con = flexion.chequeo_cuantia(5.0, 40.0, 12.0, 210.0, 4200.0,
+                                      As_comp_cm2=5.0, d_comp_cm=6.0)["As_max_cm2"]
+        self.assertAlmostEqual(sola, 31212 / 4200, places=2)
+        self.assertAlmostEqual(con, (31212 - 5100) / 4200, places=2)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

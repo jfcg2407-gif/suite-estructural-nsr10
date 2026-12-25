@@ -122,7 +122,8 @@ def as_flexion(Mu_Tnm: float, b_cm: float, d_cm: float, fc: float, fy: float,
 # en unidades de obra se DERIVAN con el factor exacto √10.1972; escribirlos ya
 # redondeados —0.53 por 0.5429, 1.06 por 1.0538— hace que la misma regla dé
 # hasta 2.4 % distinto según por qué módulo se entre.
-_K = math.sqrt(10.19716213)
+KGCM2_POR_MPA = 10.19716213
+_K = math.sqrt(KGCM2_POR_MPA)
 K_VC_UNI = _K * 0.17      # C.11.2.1.1 — Vc de una dirección (≈0.5429)
 K_VC_PUN = _K * 0.33      # C.11.11.2.1(c) — tercera expresión (≈1.0538)
 K_VS_MAX = _K * 0.66      # C.11.4.7.9 — tope de Vs (≈2.1076)
@@ -193,7 +194,8 @@ def rho_eps_t(eps_t: float, fc: float, fy: float) -> float:
 
 
 def chequeo_cuantia(As_cm2: float, b_cm: float, d_cm: float,
-                    fc: float, fy: float) -> dict:
+                    fc: float, fy: float, As_comp_cm2: float = 0.0,
+                    d_comp_cm: float = 0.0) -> dict:
     """¿La sección alcanza? — NSR-10 C.10.3.5: εt ≥ 0.004.
 
     Antes esto comparaba contra ρmáx = 0.75·ρb, que es el criterio del
@@ -202,6 +204,10 @@ def chequeo_cuantia(As_cm2: float, b_cm: float, d_cm: float,
     cae en εt = 0.00380, así que aprobaba secciones con εt entre 0.0038 y 0.004
     que la norma rechaza (≈3 % de holgura en ρ).
 
+    Con acero también en la cara comprimida (`As_comp_cm2`, a `d_comp_cm` del borde)
+    entra más a tracción (C.10.3.5.1): lo que ese acero toma con εt = 0.004, menos el
+    concreto que reemplaza. Lo cuentan `As_max_cm2` y `seccion_suficiente`.
+
     Se conserva `rho_max` en la salida porque es la referencia con la que mucha
     gente todavía lee un diseño, pero el veredicto lo da C.10.3.5.
     """
@@ -209,6 +215,13 @@ def chequeo_cuantia(As_cm2: float, b_cm: float, d_cm: float,
     rho = As_cm2 / area if area > 0 else float("inf")
     rmax = rho_max(fc, fy)
     r_norma = rho_eps_t(EPS_T_MIN, fc, fy)
+    c = d_cm * ECU / (ECU + EPS_T_MIN)                  # eje neutro con εt = 0.004
+    fs_comp = 0.0
+    if As_comp_cm2 > 0 and c > 0:
+        fs_comp = max(-fy, min(fy, ES_ACERO * ECU * (c - d_comp_cm) / c))
+        if beta1(fc) * c > d_comp_cm:
+            fs_comp -= 0.85 * fc
+    As_max = r_norma * area + As_comp_cm2 * fs_comp / fy
     return {"rho": rho, "rho_max": rmax, "rho_c1035": r_norma,
-            "seccion_suficiente": rho <= r_norma,
-            "As_max_cm2": r_norma * area}
+            "seccion_suficiente": area > 0 and rho <= As_max / area,
+            "As_max_cm2": As_max}

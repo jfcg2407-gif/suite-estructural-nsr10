@@ -343,6 +343,46 @@ def _mn(As_t, As_c, b, h, fc=21.0, fy=414.0):
     return (Cc * (d - 0.85 * c / 2) + Cs * (d - 6.0)) / 1000.0
 
 
+class TestDeformacionMinimaViga(unittest.TestCase):
+    """C.10.3.5: el acero a tracción llega al menos a εt = 0.004. En vigas bajas falla
+    antes de llegar al 2.5 % de cuantía."""
+
+    def _una(self, nivel):
+        viga = {"seccion": "V40x30", "L": 6.0, "As_top_m2": 22e-4}
+        return despiece.procesar_vigas([viga], nivel=nivel)[0]
+
+    def test_a_mano(self):
+        """V40x30, d = 24: con εt = 0.004, c = 10.29 cm y el concreto da 0.85·21·40·8.74
+        = 624 kN. Los 6 #7 de arriba halan 23.22·414 = 961 kN. En DMO van 6 #4 abajo,
+        que ayudan con 7.74·232 = 180 kN y no alcanzan; en DES, 4 #7, con 359, sí."""
+        f = self._una("DMO")
+        self.assertEqual((f["sup_propuesta"], f["inf_propuesta"]),
+                         ('6Ø7/8" (#7)', '6Ø1/2" (#4)'))
+        self.assertFalse(f["cumple_cuantia"])
+        self.assertEqual(f["estado"], "error")
+        f = self._una("DES")
+        self.assertEqual((f["sup_propuesta"], f["inf_propuesta"]),
+                         ('6Ø7/8" (#7)', '4Ø7/8" (#7)'))
+        self.assertTrue(f["cumple_cuantia"])
+        self.assertEqual(f["estado"], "ok")
+
+    def test_al_borde(self):
+        """V35x35, d = 29: el concreto da 660 kN y los 4 #4 de arriba, 5.16·292 = 151. Los 5
+        #7 de abajo halan 19.35·414 = 801 kN: alcanza por el 1 %. V40x40, d = 34: 884 y
+        11.36·335 = 381 dan 1265 kN, y los 6 #8 de arriba halan 30.6·414 = 1267: no."""
+        for nivel, seccion, cara, As, barras in (
+                ("DES", "V35x35", "As_bot_m2", 18, ('4Ø1/2" (#4)', '5Ø7/8" (#7)', "ok")),
+                ("DMO", "V40x40", "As_top_m2", 26, ('6Ø1" (#8)', '4Ø3/4" (#6)', "error"))):
+            viga = {"seccion": seccion, "L": 6.0, cara: As / 1e4}
+            f = despiece.procesar_vigas([viga], nivel=nivel)[0]
+            self.assertEqual((f["sup_propuesta"], f["inf_propuesta"], f["estado"]), barras)
+
+    def test_tambien_con_el_acero_abajo(self):
+        viga = {"seccion": "V40x30", "L": 6.0, "As_bot_m2": 22e-4}
+        f = despiece.procesar_vigas([viga], nivel="DMO")[0]
+        self.assertFalse(f["cumple_cuantia"])
+
+
 class TestResistenciaMinimaViga(unittest.TestCase):
     """C.21.5.2.2 (DES, Decreto 092 de 2011) y C.21.3.4.4 (DMO). En la cara del nudo, la
     resistencia a momento positivo es al menos la mitad de la negativa (un tercio en DMO)
@@ -365,10 +405,10 @@ class TestResistenciaMinimaViga(unittest.TestCase):
                              ('4Ø1" (#8)', abajo, "ok"), msg=nivel)
 
     def test_ninguna_cara_baja_del_cuarto_de_la_otra(self):
-        """V25x35 con 3 #8 abajo: arriba iba el mínimo, 2 #4, el 17 %."""
-        f = self._una("DES", "V25x35", 0, 14)
+        """V35x45 con 5 #8 abajo: arriba iba el mínimo, 4 #4, el 20 %."""
+        f = self._una("DES", "V35x45", 0, 22)
         self.assertEqual((f["sup_propuesta"], f["inf_propuesta"], f["estado"]),
-                         ('3Ø1/2" (#4)', '3Ø1" (#8)', "ok"))
+                         ('5Ø1/2" (#4)', '5Ø1" (#8)', "ok"))
 
     def test_si_ya_alcanza_quedan_las_mismas_barras(self):
         """V40x35: abajo 5.97 cm² con 8.52 arriba, el 70 %. No hay nada que cambiar."""
@@ -981,10 +1021,11 @@ class TestProcesarVigas(unittest.TestCase):
     def test_la_cuantia_no_pasa_del_dos_y_medio_por_ciento(self):
         """C.21.5.2.1 (DES) y C.21.3.4.3 (DMO): ρ ≤ 0.025 arriba y abajo. A una V25x30
         solo le entran 3 #8 para 14 cm²: 15.3 en 25×24 son 2.55 %, y salía «ok». Con 5 cm
-        más de altura las mismas barras son 2.11 %."""
+        más de altura las mismas barras son 2.11 %. Los 12 cm² de la otra cara la dejan en
+        εt = 0.0049: es la cuantía la que no cumple."""
         for nivel, cara in itertools.product(("DES", "DMO"), ("As_top_m2", "As_bot_m2")):
             for seccion, cumple in (("V25x30", False), ("V25x35", True)):
-                viga = {"seccion": seccion, "L": 6.0, "As_top_m2": 4e-4, "As_bot_m2": 4e-4}
+                viga = {"seccion": seccion, "L": 6.0, "As_top_m2": 12e-4, "As_bot_m2": 12e-4}
                 f = despiece.procesar_vigas([{**viga, cara: 14e-4}], nivel=nivel)[0]
                 caso = (seccion, nivel, cara, f["sup_propuesta"], f["inf_propuesta"])
                 self.assertIn('3Ø1" (#8)', caso, msg=caso)
