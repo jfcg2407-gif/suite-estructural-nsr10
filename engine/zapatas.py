@@ -43,6 +43,11 @@ H_MIN_CONECTADA, H_MAX_CONECTADA = 0.40, 1.20
 
 _NO_FLEXION = "⚠ NO CUMPLE flexión (εt ≥ 0.004, C.10.3.5) con"
 
+# Lado hasta el que el tanteo agranda una zapata con momento. Tampoco es de la norma.
+LADO_MAX = 6.0
+_NO_PRESION = (f"NO CUMPLE presión: con un lado de {LADO_MAX:g} m todavía pasa de la admisible "
+               f"o se despega. Revisar tipología (combinada, losa o pilotes).")
+
 
 def _ceil5(v: float, minimo: float = 0.0) -> float:
     return round(max(minimo, math.ceil(round(v, 6) / 0.05) * 0.05), 2)
@@ -316,7 +321,7 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
     if Mx or My:                                # crecer RECTANGULAR por presión biaxial:
         guard = 0                               # alarga la dirección con peor excentricidad
         ok, chk = _acepta(Bx, By)
-        while not ok and Bx < 6.0 and By < 6.0 and guard < 220:
+        while not ok and Bx < LADO_MAX and By < LADO_MAX and guard < 220:
             if chk["ex"] / Bx >= chk["ey"] / By:   # más excentricidad relativa en X → alarga X
                 Bx = round(Bx + 0.05, 2)
             else:
@@ -351,6 +356,9 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
             f"σmin = {pb['smin']:.1f} Tn/m² "
             f"({'sin despegue ✓' if pb['sin_despegue'] else '⚠ DESPEGUE: agranda'})"
             f" · Wnu ×{k_mom:.2f} por momento")
+    cumple_presion = _acepta(Bx, By)[0]
+    if not cumple_presion:
+        mem.append(f"⚠ {_NO_PRESION}")
 
     # Peralte: crece hasta pasar punzonamiento y corte unidireccional (ambas dir.). La
     # flexión no hace falta en el bucle: centrada, el punzonamiento siempre pide más
@@ -422,7 +430,7 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
             "barras_y": prop_y["texto"],
             "smax": round(smax_dis, 3), "smin": pb["smin"], "ex": pb["ex"],
             "ey": pb["ey"], "sin_despegue": pb["sin_despegue"],
-            "contacto": round(contacto, 3),
+            "contacto": round(contacto, 3), "cumple_presion": cumple_presion,
             "cumple_cortante": cumple_cortante, "cumple_flexion": cumple_flexion,
             "memoria": mem, "combo": combo}
 
@@ -456,6 +464,10 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     si se despegaría (σmin<0). La VIGA de conexión NO cambia (método validado
     contra la hoja); el momento de columna es un chequeo conservador sobre las
     zapatas. Con M=0 el resultado es idéntico al validado.
+
+    De la zapata exterior, S1 va a lo largo de la viga, desde el lindero, y T1 a lo largo
+    del lindero. `eje_t1` = eje global de la viga, 'x' o 'y': dice cuál de los dos lados
+    toma cada momento.
     """
     mem: list[str] = []
     cd, cl = combo
@@ -486,34 +498,30 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     RN = _RN(S1)
     Az1 = RN / sn
     T1 = _ceil5(Az1 / S1)
-    # T1 corre a lo largo de la VIGA de conexión. presion_biaxial asume Bx∥X, By∥Y
-    # (aparea ex=|My|/P con la 1ª dim, ey=|Mx|/P con la 2ª). Si la viga va en Y
-    # (T1∥Y), pasar los momentos globales tal cual cruza los ejes → subestima el
-    # despegue. Se intercambian M1x↔M1y para que el momento correcto quede con T1.
+    # S1 va a lo largo de la viga: el brazo de RN es L − (S1/2 − t1/2). El momento que
+    # la despega en esa dirección es My si la viga va en X, y Mx si va en Y.
     _m1x, _m1y = (M1x, M1y) if eje_t1 == "x" else (M1y, M1x)
-    pb1 = presion_biaxial(RN, _m1x, _m1y, T1, S1)
+    pb1 = presion_biaxial(RN, _m1x, _m1y, S1, T1)
 
     def _ok1(rn, t1v, s1v):                      # ¿cumple la zapata exterior?
         if permite_despegue:                     # sismo: despegue parcial admitido
-            pe = presion_biaxial_efectiva(rn, _m1x, _m1y, t1v, s1v)
+            pe = presion_biaxial_efectiva(rn, _m1x, _m1y, s1v, t1v)
             return pe["smax"] <= sn_chk and pe["contacto"] >= contacto_min
-        p = presion_biaxial(rn, _m1x, _m1y, t1v, s1v)
+        p = presion_biaxial(rn, _m1x, _m1y, s1v, t1v)
         return p["smax"] <= sn_chk and p["sin_despegue"]
 
     if M1x or M1y:        # el momento de columna puede despegar: agranda la dimensión
-        _g = 0           # que GOBIERNA (T1 alivia _m1y/ex; S1 alivia _m1x/ey).
-        while not _ok1(RN, T1, S1) and max(T1, S1) < 6.0 and _g < 400:
-            rx = abs(_m1y) / RN / T1 if RN else 0.0    # término ex/T1
-            ry = abs(_m1x) / RN / S1 if RN else 0.0    # término ey/S1
-            if ry >= rx:
+        _g = 0           # que GOBIERNA (S1 alivia _m1y; T1 alivia _m1x).
+        while not _ok1(RN, T1, S1) and max(T1, S1) < LADO_MAX and _g < 400:
+            if abs(_m1y) / S1 >= abs(_m1x) / T1:
                 S1 = round(S1 + 0.05, 2)
                 RN = _RN(S1)                           # S1 cambia el brazo → RN
             else:
                 T1 = round(T1 + 0.05, 2)
-            pb1 = presion_biaxial(RN, _m1x, _m1y, T1, S1)
+            pb1 = presion_biaxial(RN, _m1x, _m1y, S1, T1)
             _g += 1
         Az1 = RN / sn
-    pe1 = (presion_biaxial_efectiva(RN, _m1x, _m1y, T1, S1)
+    pe1 = (presion_biaxial_efectiva(RN, _m1x, _m1y, S1, T1)
            if (permite_despegue and (M1x or M1y)) else None)
     smax1 = pe1["smax"] if pe1 else pb1["smax"]
     contacto1 = pe1["contacto"] if pe1 else (1.0 if pb1["sin_despegue"] else 0.0)
@@ -528,6 +536,9 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
         mem.append(f"Z.ext biaxial (M col {M1x:g}/{M1y:g} Tn·m): σmax="
                    f"{pb1['smax']:.1f}/{sn:.1f} "
                    f"{'sin despegue ✓' if pb1['sin_despegue'] else '⚠ DESPEGUE'}")
+    presion_1 = _ok1(RN, T1, S1)
+    if not presion_1:
+        mem.append(f"⚠ Z.ext {_NO_PRESION}")
 
     # ── 3. Viga: diseño con últimas ──────────────────────────────────────────
     RNU = (P1u * L + wvu * Lv ** 2 / 2) / brazo
@@ -612,7 +623,7 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
 
     if M2x or M2y:                          # agranda B2 si el momento de columna despega
         _g2 = 0
-        while not _ok2(B2) and B2 < 6.0 and _g2 < 200:
+        while not _ok2(B2) and B2 < LADO_MAX and _g2 < 200:
             B2 = round(B2 + 0.05, 2)
             pb2 = presion_biaxial(P2ef, M2x, M2y, B2, B2)
             _g2 += 1
@@ -655,6 +666,9 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
                f"{'≤' if chk2['Vup'] <= chk2['phiVcp'] else '>'} "
                f"φVc {chk2['phiVcp']:.1f} Tn) · "
                f"As = {As2:.1f} → {prop2['texto']} (ambos sentidos)")
+    presion_2 = _ok2(B2)
+    if not presion_2:
+        mem.append(f"⚠ Z.int {_NO_PRESION}")
     if not cumple_h2:
         mem.append(f"⚠ Z.int NO CUMPLE cortante con h = {H_MAX_CONECTADA*100:.0f} cm "
                    f"(tope del dimensionador) — revisar tipología.")
@@ -664,6 +678,7 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     return {
         "tipo": "conectada", "sigma_n": round(sn, 2), "combo": combo,
         "sin_despegue": pb1["sin_despegue"] and pb2["sin_despegue"],
+        "cumple_presion": presion_1 and presion_2,
         "cumple_cortante": cumple_h1 and cumple_h2 and est_v["seccion_ok"],
         "cumple_flexion": flexion_v and flexion_1 and flexion_2,
         "viga": {"b": b_v, "h": h_v, "Mu": round(Mu_v, 2), "Xo": round(Xo, 3),
@@ -677,13 +692,13 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
                      "RNU": round(RNU, 2), "Az_req": round(Az1, 3),
                      "Mu": round(Mu1, 2), "As": As1,
                      "barras": prop1["texto"], "barras_transv": prop1t["texto"],
-                     "sin_despegue": pb1["sin_despegue"],
+                     "sin_despegue": pb1["sin_despegue"], "cumple_presion": presion_1,
                      "cumple_cortante": cumple_h1, "cumple_flexion": flexion_1,
                      "contacto": round(contacto1, 3)},
         "interior": {"B": B2, "h": h2, "P2ef": round(P2ef, 2),
                      "P2uef": round(P2uef, 2), "Az_req": round(Az2, 3),
                      "Mu": round(Mu2, 2), "As": As2, "barras": prop2["texto"],
-                     "sin_despegue": pb2["sin_despegue"],
+                     "sin_despegue": pb2["sin_despegue"], "cumple_presion": presion_2,
                      "cumple_cortante": cumple_h2, "cumple_flexion": flexion_2,
                      "contacto": round(contacto2, 3)},
         "memoria": mem,
@@ -726,7 +741,7 @@ def zapata_esquinera(PD: float, PL: float,
     """
     _sis = dict(factor_sismo=factor_sismo, permite_despegue=permite_despegue,
                 contacto_min=contacto_min)
-    # pata X: la viga corre en X (T1∥X → eje_t1='x'); pata Y: viga en Y (eje_t1='y')
+    # pata X: la viga corre en X; pata Y: en Y
     rx = zapata_conectada(PD, PL, PDx, PLx, L=Lx, t1=t_esq, t2=t_x,
                           sigma_t=sigma_t, hf=hf, gamma_m=gamma_m,
                           fc=fc, fy=fy, combo=combo, s_piso=s_piso,
@@ -736,11 +751,17 @@ def zapata_esquinera(PD: float, PL: float,
                           fc=fc, fy=fy, combo=combo, s_piso=s_piso,
                           M1x=Mex, M1y=Mey, M2x=Myx, M2y=Myy, eje_t1="y", **_sis)
     ex, ey = rx["exterior"], ry["exterior"]
-    # Rectángulo envolvente: en X manda el volado de la viga X (T1x) y el ancho
-    # perpendicular del volado Y (S1y); en Y, simétrico.
-    Lx_z = _ceil5(max(ex["T1"], ey["S1"]), 0.80)
-    Ly_z = _ceil5(max(ey["T1"], ex["S1"]), 0.80)
+    # Rectángulo envolvente. S1 va a lo largo de su viga y T1, perpendicular: la pata X
+    # pide S1 en X y T1 en Y; la pata Y, al revés.
+    Lx_z = _ceil5(max(ex["S1"], ey["T1"]), 0.80)
+    Ly_z = _ceil5(max(ex["T1"], ey["S1"]), 0.80)
     h_z = max(ex["h"], ey["h"])
+    # El acero principal de cada pata va en la dirección de su T1. Las barras en X se
+    # reparten en todo el lado Y (y viceversa), con el mínimo de ese ancho (C.7.12.2.1).
+    barras_x = _barras_texto(max(ey["As"], RHO_TEMP * Ly_z * 100 * h_z * 100),
+                             n_min=4, ancho=Ly_z)["texto"]
+    barras_y = _barras_texto(max(ex["As"], RHO_TEMP * Lx_z * 100 * h_z * 100),
+                             n_min=4, ancho=Lx_z)["texto"]
 
     mem: list[str] = [
         "ESQUINERA (doble excéntrica): columna en esquina → DOS vigas de "
@@ -752,23 +773,24 @@ def zapata_esquinera(PD: float, PL: float,
         f"Dirección X (L={Lx:g} m): viga {rx['viga']['b']*100:.0f}×"
         f"{rx['viga']['h']*100:.0f} cm sup {rx['viga']['barras_sup']}"
         f"{'' if rx['viga']['cabe'] else _NO_CABE} · "
-        f"volado ext {ex['T1']:.2f}×{ex['S1']:.2f} m · "
+        f"zapata ext {ex['S1']:.2f}×{ex['T1']:.2f} m (X×Y) · "
         f"vecina int {rx['interior']['B']:.2f}×{rx['interior']['B']:.2f} m",
         f"Dirección Y (L={Ly:g} m): viga {ry['viga']['b']*100:.0f}×"
         f"{ry['viga']['h']*100:.0f} cm sup {ry['viga']['barras_sup']}"
         f"{'' if ry['viga']['cabe'] else _NO_CABE} · "
-        f"volado ext {ey['T1']:.2f}×{ey['S1']:.2f} m · "
+        f"zapata ext {ey['T1']:.2f}×{ey['S1']:.2f} m (X×Y) · "
         f"vecina int {ry['interior']['B']:.2f}×{ry['interior']['B']:.2f} m",
         f"ZAPATA ESQUINERA (envolvente) = {Lx_z:.2f}×{Ly_z:.2f} m · "
-        f"h = {h_z*100:.0f} cm · acero X {ex['barras']} · Y {ey['barras']}",
+        f"h = {h_z*100:.0f} cm · acero X {barras_x} · Y {barras_y}",
     ]
     return {
         "tipo": "esquinera", "sigma_n": rx["sigma_n"], "combo": combo,
         "sin_despegue": rx["sin_despegue"] and ry["sin_despegue"],
+        "cumple_presion": rx["cumple_presion"] and ry["cumple_presion"],
         "cumple_cortante": rx["cumple_cortante"] and ry["cumple_cortante"],
         "cumple_flexion": rx["cumple_flexion"] and ry["cumple_flexion"],
         "esquinera": {"Lx": Lx_z, "Ly": Ly_z, "h": h_z,
-                      "barras_x": ex["barras"], "barras_y": ey["barras"],
+                      "barras_x": barras_x, "barras_y": barras_y,
                       "RN_x": ex["RN"], "RN_y": ey["RN"]},
         "viga_x": rx["viga"], "viga_y": ry["viga"],
         "interior_x": rx["interior"], "interior_y": ry["interior"],

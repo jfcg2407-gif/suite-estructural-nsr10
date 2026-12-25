@@ -152,10 +152,10 @@ class TestModoNSR10(unittest.TestCase):
 
     def test_momento_S1_crece_S1_y_no_despega(self):
         # Bug end-to-end (2026-06-16): el lazo de la zapata exterior solo crecía T1,
-        # así que un momento en la dirección de S1 (M1x) la despegaba para siempre
-        # (topaba en T1=6 m). Ahora crece la dimensión que gobierna (S1) y resuelve.
+        # así que un momento en la dirección de S1 (M1y, con la viga en X) la despegaba
+        # para siempre (topaba en T1=6 m). Ahora crece la dimensión que gobierna.
         r = zapata_conectada(PD1=8, PL1=2, PD2=15, PL2=5, L=4.0, t1=0.4, t2=0.4,
-                             sigma_t=2.0, hf=1.2, gamma_m=1.8, M1x=3.0, M1y=0.0)
+                             sigma_t=2.0, hf=1.2, gamma_m=1.8, M1x=0.0, M1y=3.0)
         self.assertTrue(r["sin_despegue"])              # ya NO se despega
         self.assertGreater(r["exterior"]["S1"], 0.65)   # creció S1 (no solo T1)
         self.assertLess(r["exterior"]["T1"], 6.0)       # no quedó topada en 6 m
@@ -311,15 +311,93 @@ class TestEjeVigaConexion(unittest.TestCase):
         self.assertEqual(r_def["exterior"]["T1"], r_x["exterior"]["T1"])
         self.assertEqual(r_def["exterior"]["S1"], r_x["exterior"]["S1"])
 
-    def test_viga_en_Y_crece_S1_no_T1(self):
-        # My (ecc. en X global) con viga en Y (T1∥Y): debe aliviarse por S1 (dim
-        # en X), NO por T1. Con eje_t1='x' se aliviaría por T1 (el bug).
-        rx = zapata_conectada(**self.BASE, M1x=0, M1y=8.0, eje_t1="x")
-        ry = zapata_conectada(**self.BASE, M1x=0, M1y=8.0, eje_t1="y")
-        # x agranda T1; y agranda S1 → footings distintos
-        self.assertNotEqual((rx["exterior"]["T1"], rx["exterior"]["S1"]),
-                            (ry["exterior"]["T1"], ry["exterior"]["S1"]))
-        self.assertGreater(ry["exterior"]["S1"], rx["exterior"]["S1"])
+    def test_My_crece_la_dimension_en_X(self):
+        """My da excentricidad en X. S1 va a lo largo de la viga: el brazo de RN es
+        L − (S1/2 − t1/2). Con la viga en X el lado en X es S1; con la viga en Y, T1."""
+        base = zapata_conectada(**self.BASE)["exterior"]
+        rx = zapata_conectada(**self.BASE, M1y=8.0, eje_t1="x")["exterior"]
+        ry = zapata_conectada(**self.BASE, M1y=8.0, eje_t1="y")["exterior"]
+        self.assertGreater(rx["S1"], base["S1"])
+        self.assertEqual(rx["T1"], base["T1"])
+        self.assertGreater(ry["T1"], base["T1"])
+        self.assertEqual(ry["S1"], base["S1"])
+
+    def test_la_presion_real_no_pasa_de_la_admisible(self):
+        """P1 = 40 Tn, M1y = 8 Tn·m, viga en X, calculada con los lados que devuelve."""
+        for eje, Mx, My in itertools.product("xy", (0.0, 4.0, 8.0), (0.0, 4.0, 8.0)):
+            r = zapata_conectada(**self.BASE, M1x=Mx, M1y=My, eje_t1=eje)
+            e = r["exterior"]
+            Bx, By = (e["S1"], e["T1"]) if eje == "x" else (e["T1"], e["S1"])
+            f = 6 * My / e["RN"] / Bx + 6 * Mx / e["RN"] / By
+            self.assertLessEqual(e["RN"] / (Bx * By) * (1 + f), r["sigma_n"] * 1.001)
+            self.assertLessEqual(f, 1.0)
+            e = zapata_conectada(**self.BASE, M1x=3 * Mx, M1y=3 * My, eje_t1=eje,
+                                 factor_sismo=1.33, permite_despegue=True)["exterior"]
+            Bx, By = (e["S1"], e["T1"]) if eje == "x" else (e["T1"], e["S1"])
+            p = presion_biaxial_efectiva(e["RN"], 3 * Mx, 3 * My, Bx, By)
+            self.assertLessEqual(p["smax"], r["sigma_n"] * 1.33 * 1.001)
+            self.assertGreaterEqual(p["contacto"], 0.5)
+
+    def test_avisa_si_no_alcanza_la_presion(self):
+        """P1 = 110 Tn con 22 y 11 Tn·m: para en 6.00 m de lado con 19.6 Tn/m² donde el
+        suelo da 12.4, y no lo decía. La interior y la aislada paran igual."""
+        kw = dict(sigma_t=1.5, hf=1.2, gamma_m=1.8, t1=0.3, t2=0.3)
+        r = zapata_conectada(77, 33, 132, 55, L=3.5, M1x=22.0, M1y=11.0, eje_t1="y", **kw)
+        self.assertIs(r["exterior"]["cumple_presion"], False)
+        self.assertIs(r["interior"]["cumple_presion"], True)
+        self.assertIs(r["cumple_presion"], False)
+        self.assertIn("Z.ext NO CUMPLE presión", " ".join(r["memoria"]))
+        r = zapata_conectada(20, 5, 200, 100, L=5.0, M2x=150.0, **kw)
+        self.assertIs(r["exterior"]["cumple_presion"], True)
+        self.assertIs(r["interior"]["cumple_presion"], False)
+        self.assertIs(r["cumple_presion"], False)
+        self.assertIn("Z.int NO CUMPLE presión", " ".join(r["memoria"]))
+        for vecinas, M in (((200, 100, 5.0, 0.3, 40, 10, 5.0, 0.3), dict(Mxx=150.0)),
+                           ((40, 10, 5.0, 0.3, 200, 100, 5.0, 0.3), dict(Myx=150.0))):
+            z = zapatas.zapata_esquinera(20, 5, *vecinas, 0.3, 1.5, 1.2, 1.8, **M)
+            self.assertIs(z["cumple_presion"], False)
+        a = zapata_aislada(200, 100, Mx=150.0, **kw)
+        self.assertIs(a["cumple_presion"], False)
+        self.assertIn("NO CUMPLE presión", " ".join(a["memoria"]))
+
+    def test_cumple_presion_con_y_sin_despegue(self):
+        kw = dict(sigma_t=2.0, hf=1.5, gamma_m=1.8, t1=0.4, t2=0.4)
+        for sismo in ({}, dict(factor_sismo=1.33, permite_despegue=True)):
+            for M in (0.0, 8.0):
+                r = zapata_conectada(30, 10, 50, 18, L=5.0, M1y=M, M2x=M, **kw, **sismo)
+                a = zapata_aislada(30, 10, Mx=M, **kw, **sismo)
+                self.assertIs(r["cumple_presion"], True)
+                self.assertIs(a["cumple_presion"], True)
+                self.assertNotIn("NO CUMPLE", " ".join(r["memoria"] + a["memoria"]))
+
+    def test_esquinera_contiene_la_zapata_de_cada_viga(self):
+        """La viga en X pide S1 en X y T1 en Y; la viga en Y, al revés. Con luces distintas
+        la envolvente salía girada: 2.35×2.25 donde van 2.25×2.35."""
+        kw = dict(t1=0.4, t2=0.4, sigma_t=2.0, hf=1.5, gamma_m=1.8)
+        a = zapata_conectada(30, 10, 40, 14, L=3.0, **kw)["exterior"]
+        b = zapata_conectada(30, 10, 40, 14, L=6.5, **kw)["exterior"]
+        z = zapatas.zapata_esquinera(PD=30, PL=10, PDx=40, PLx=14, Lx=3.0, t_x=0.4,
+                                     PDy=40, PLy=14, Ly=6.5, t_y=0.4, t_esq=0.4,
+                                     sigma_t=2.0, hf=1.5, gamma_m=1.8)["esquinera"]
+        self.assertNotEqual(a["T1"], b["T1"])
+        self.assertEqual((z["Lx"], z["Ly"]), (2.25, 2.35))
+        self.assertEqual((z["Lx"], z["Ly"]),
+                         (max(a["S1"], b["T1"]), max(a["T1"], b["S1"])))
+
+    def test_el_acero_de_la_esquinera_va_en_su_direccion(self):
+        """El principal de la viga en X va en Y, a lo largo de T1, y cada parrilla cubre
+        al menos 0.0018·b·h del lado completo (C.7.12.2.1). Salían 11.6 donde van 16.9 cm²."""
+        area = {"4": 1.29, "5": 1.99, "6": 2.84, "7": 3.87, "8": 5.10}
+        kw = dict(t1=0.4, t2=0.4, sigma_t=1.0, hf=1.5, gamma_m=1.8)
+        for P, Lx, Ly in itertools.product((30, 60), (3.0, 6.5), (3.0, 6.5)):
+            a, b = (zapata_conectada(P, 10, 80, 14, L=L, **kw)["exterior"] for L in (Lx, Ly))
+            z = zapatas.zapata_esquinera(P, 10, 80, 14, Lx, 0.4, 80, 14, Ly, 0.4, 0.4,
+                                         1.0, 1.5, 1.8)["esquinera"]
+            for barras, As, lado in (("barras_x", b["As"], z["Ly"]),
+                                     ("barras_y", a["As"], z["Lx"])):
+                n, num = re.match(r"(\d+)Ø.*#(\d)", z[barras]).groups()
+                self.assertGreaterEqual(int(n) * area[num] + 0.01,
+                                        max(As, 18 * lado * z["h"]), (P, Lx, Ly, barras))
 
     def test_esquinera_pata_Y_usa_eje_y(self):
         # la pata Y de la esquinera no debe reventar y responde al momento
