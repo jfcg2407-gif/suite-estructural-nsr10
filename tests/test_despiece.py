@@ -880,7 +880,8 @@ class TestProcesarColumnas(unittest.TestCase):
         self.assertAlmostEqual(f["kg_estribos"], 23 * (2.23 + 3 * 0.67) * 0.557, places=1)
 
     def test_la_que_no_confina_sale_en_error(self):
-        col = {"seccion": "C40x40", "L": 3.0, "As_pmm_m2": 20e-4, "Av_m2m": 0.0}
+        """Ni con más barras ni con otras: C30x30 con f'c de 42 MPa."""
+        col = {"seccion": "C30x30", "L": 3.0, "As_pmm_m2": 9e-4, "Av_m2m": 0.0}
         self.assertEqual(despiece.procesar_columnas([col])[0]["estado"], "ok")
         f = despiece.procesar_columnas([col], fc=42.0)[0]
         self.assertFalse(f["cumple_confinamiento"])
@@ -1793,6 +1794,39 @@ class TestVigasContraLaNorma(unittest.TestCase):
                 elif r["cabe"] and r["cumple_cuantia"]:
                     self.assertTrue(malo, msg=caso)
             self.assertGreater(cumplen, 250, msg=nivel)
+
+
+class TestOtrasBarrasSiElEstriboNoCierra(unittest.TestCase):
+    """Con pocas barras gruesas no entran los ganchos que pide el confinamiento y la columna salía
+    en error, aunque con otras barras cerrara."""
+
+    def una(self, seccion, L, As, fc=35.0, nivel="DES", Av=0.0):
+        return despiece.procesar_columnas([{"seccion": seccion, "L": L, "As_pmm_m2": As / 1e4,
+                                            "Av_m2m": Av}], fc=fc, fyt=420.0, nivel=nivel)[0]
+
+    def test_la_de_menos_acero_que_cierra(self):
+        """Las respuestas salen de probar una por una todas las barras, con los dos estribos."""
+        for caso, propuesta, estribo in (
+                (("C30x65", 3.2, 59.2), '16Ø7/8" (#7)', 4), (("C65x35", 3.2, 38.0, 42.0), '14Ø3/4" (#6)', 4),
+                (("C30x65", 2.2, 26.2), '14Ø5/8" (#5)', 4), (("C35x40", 2.7, 6.8, 42.0), '12Ø1/2" (#4)', 4),
+                (("C50x80", 3.2, 37.8, 42.0), '22Ø5/8" (#5)', 3),
+                (("C50x80", 3.2, 30.9, 28.0, "DMO"), '22Ø5/8" (#5)', 3)):
+            r = self.una(*caso)
+            self.assertEqual((r["propuesta"], r["estribo"]), (propuesta, estribo), msg=caso)
+            self.assertNotEqual(r["estado"], "error", msg=caso)
+            self.assertIn(despiece.NOMBRE_ESTRIBO[estribo], r["estribos"])
+            self.assertTrue(r["cabe"] and r["cabe_traslapo"])
+            self.assertGreaterEqual(r["As_prop_cm2"], max(r["As_req_cm2"], r["As_min_cm2"]))
+
+    def test_si_ninguna_cierra_queda_la_de_siempre(self):
+        """En las dos primeras, 16 #7 y 12 #5 cerrarían, pero no se pueden traslapar: una no entra
+        en media altura y la otra no deja lugar entre barras."""
+        for caso, propuesta in ((("C30x65", 2.2, 58.5), '12Ø1" (#8)'),
+                                (("C30x30", 3.2, 20.3, 42.0), '4Ø1" (#8)'),
+                                (("C35x35", 3.2, 11.2, 42.0), '4Ø7/8" (#7)')):
+            r = self.una(*caso)
+            self.assertEqual((r["propuesta"], r["cumple_confinamiento"], r["estado"]),
+                             (propuesta, False, "error"), msg=caso)
 
 
 class TestTraslapoConElFyDeLasBarras(unittest.TestCase):

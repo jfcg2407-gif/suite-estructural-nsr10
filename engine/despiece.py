@@ -557,7 +557,7 @@ def procesar_columnas(columnas: list[dict], fc: float = 21.0,
     Si las barras no entran en el perímetro (`caben_en_columna`) sale `cabe` en False
     y estado «error», aunque la cuantía no llegue al 4 %.
     Los estribos son de Ø3/8" y, donde ese no alcanza ni cada 5 cm, de Ø1/2": sale en
-    `estribo` (3 o 4).
+    `estribo` (3 o 4). Si así tampoco cierran, se busca con más barras o con otras.
     El traslapo (`traslapo_m`, clase B) tiene que entrar en la mitad central de la altura
     (C.21.6.3 y C.21.3.5.3): se prefieren las barras a las que les entra, más juntas si hace
     falta. Si ninguna da, sale `cabe_traslapo` en False y estado «warn»: pide empalme
@@ -585,6 +585,14 @@ def procesar_columnas(columnas: list[dict], fc: float = 21.0,
         n_min = 4 if (max(b, h) - 8) <= 35 else 8
         L = _largo_m(c, 3.0)
         se_traslapan = [x for x in DB_CM if _lap_m(x, fc, fy) <= L / 2]
+
+        def armar(prop, estribo):
+            """(estribos, ¿cierran?) con esas barras."""
+            est = estribos_columna(float(c.get("Av_m2m", 0)), b, h, DB_CM.get(prop["barra"], 1.59),
+                                   L, fc=fc, fyt=fyt, n_long=prop["n"], nivel=nivel,
+                                   traslapo_m=_lap_m(prop["barra"], fc, fy), estribo=estribo)
+            return est, est["cumple_cortante"] and est["cumple_confinamiento"]
+
         for estribo in ESTRIBOS:
             for caben in ({x: n_max for x in se_traslapan},
                           {x: caben_en_columna(b, h, DB_CM[x], True, estribo) for x in se_traslapan},
@@ -593,13 +601,23 @@ def procesar_columnas(columnas: list[dict], fc: float = 21.0,
                                        caben=caben)
                 if prop["cabe"]:
                     break
-            db = DB_CM.get(prop["barra"], 1.59)
-            traslapo = _lap_m(prop["barra"], fc, fy)
-            est = estribos_columna(float(c.get("Av_m2m", 0)), b, h, db, L, fc=fc, fyt=fyt,
-                                   n_long=prop["n"], nivel=nivel, traslapo_m=traslapo,
-                                   estribo=estribo)
-            if est["cumple_cortante"] and est["cumple_confinamiento"]:
+            est, cierra = armar(prop, estribo)
+            if cierra:
                 break
+        if not cierra:      # con más barras entran más ganchos: las de menos acero que cierren
+            for As, n, barra, e in sorted(
+                    (n * area, n, barra, e) for barra, area in BARRAS if barra in se_traslapan
+                    for e in ESTRIBOS
+                    for n in range(n_min, caben_en_columna(b, h, DB_CM[barra], True, e) + 1, 2)
+                    if As_diseno <= n * area):
+                otra = {"texto": f"{n}{barra} (#{NUM_BARRA[barra]})", "n": n, "barra": barra,
+                        "As_prop_cm2": round(As, 2)}
+                est_otra, cierra = armar(otra, e)
+                if cierra:
+                    prop, est, estribo = otra, est_otra, e
+                    break
+        db = DB_CM.get(prop["barra"], 1.59)
+        traslapo = _lap_m(prop["barra"], fc, fy)
         cuantia = prop["As_prop_cm2"] / Ag
         estado = "ok"
         if c.get("error"):
