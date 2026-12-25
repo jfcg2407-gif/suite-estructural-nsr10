@@ -105,6 +105,24 @@ class TestPorticoDES(unittest.TestCase):
             self.assertLessEqual(max(otra["As_x"], otra["As_y"]), z["As_x"] + 1e-9)
 
 
+class TestColumnasDelEjemplo(unittest.TestCase):
+    """C40x40 con 8 #6 y f'c 28: P0 = 0.85·28·(1600 − 22.7)/10 + 42·22.7 = 4708 kN, y el tope de
+    C.10.3.6.2 es 0.65·0.75·P0 = 2295."""
+
+    def test_el_tope_de_carga_axial(self):
+        c = nudos._columna({"seccion": "C40x40", "propuesta": '8Ø3/4" (#6)'}, "x")
+        self.assertTrue(portico_des.resiste(c, 2294, 0))
+        self.assertFalse(portico_des.resiste(c, 2296, 0))
+        self.assertFalse(portico_des.resiste(c, 9999, 0))                    # ni se cae
+        Mn = nudos.momento_nominal(1000 / 0.65, c["franjas"], c["capas"], 28, 420)
+        self.assertTrue(portico_des.resiste(c, 1000, 0.65 * Mn - 0.1))
+        self.assertFalse(portico_des.resiste(c, 1000, 0.65 * Mn + 0.1))
+
+    def test_una_carga_que_ninguna_aguanta(self):
+        fila = portico_des.columnas_que_alcanzan(40, 2.7, [(9999.0, 10.0)])
+        self.assertEqual(fila["estado"], "error")
+
+
 class TestMuroEnVoladizo(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

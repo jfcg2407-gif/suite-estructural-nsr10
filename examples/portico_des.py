@@ -106,14 +106,21 @@ def acero_cm2(M_kNm, b, h):
     return as_flexion(M_kNm / G, 100 * b, 100 * h - 6, FC * KGCM2_POR_MPA, FY * KGCM2_POR_MPA)
 
 
+def resiste(c, Pu, Mu):
+    """¿La columna aguanta Pu y Mu juntos, con φ = 0.65? La carga axial tiene su tope (C.10.3.6.2)."""
+    As = sum(As for _, As in c["capas"])
+    P0 = (0.85 * FC * (c["Ag_cm2"] - As) + FY * As) / 10                                  # kN
+    return Pu <= 0.65 * 0.75 * P0 and Mu <= 0.65 * nudos.momento_nominal(
+        Pu / 0.65, c["franjas"], c["capas"], FC, FY)
+
+
 def columnas_que_alcanzan(lado_cm, L, cargas):
-    """Fila de `procesar_columnas` con el menos acero para las (Pu, Mu) de `cargas`, con φ = 0.65."""
+    """Fila de `procesar_columnas` con el menos acero que resiste las (Pu, Mu) de `cargas`."""
     for cuantia in np.arange(0.010, 0.0401, 0.0025):
         fila = despiece.procesar_columnas([{"seccion": f"C{lado_cm}x{lado_cm}", "L": L,
                                             "As_pmm_m2": cuantia * lado_cm**2 / 1e4}], fc=FC, fyt=FY)[0]
         c = nudos._columna(fila, "x")
-        if all(0.65 * nudos.momento_nominal(Pu / 0.65, c["franjas"], c["capas"], FC, FY) >= Mu
-               for Pu, Mu in cargas):
+        if all(resiste(c, Pu, Mu) for Pu, Mu in cargas):
             return fila
     return {**fila, "estado": "error"}
 
