@@ -704,6 +704,70 @@ class TestSolapesZapatas(unittest.TestCase):
         from engine.zapatas import solapes_zapatas
         self.assertEqual(solapes_zapatas(self._pr(3.0)), [["1", "2"]])   # 3.0 > 2 → un grupo
 
+    @staticmethod
+    def _planta(nudos, *zapatas):
+        """`nudos`: {nudo: (x, y)}; cada zapata, (tipo, nudos, resultado). Columnas de 0.40."""
+        from engine.zapatas import solapes_zapatas
+        return solapes_zapatas({"cimentacion": {
+            "reacciones": [{"nudo": n, "x": x, "y": y} for n, (x, y) in nudos.items()],
+            "zapatas": [{"tipo": t, "nudos": list(nn), "resultado": r}
+                        for t, nn, r in zapatas]}})
+
+    def test_la_exterior_va_larga_por_el_lindero(self):
+        """T1 = 3.00 va a lo largo del lindero y S1 = 1.20 a lo largo de la viga: la zapata
+        ocupa 1.50 a cada lado de la columna y solo 1.00 hacia adentro."""
+        con = ("conectada", "12", {"exterior": {"T1": 3.0, "S1": 1.2}, "interior": {"B": 1.0}})
+        ais = ("aislada", "3", {"B": 1.0})
+        for ux, uy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            with self.subTest(viga=(ux, uy)):
+                def planta(largo, lado):
+                    return self._planta({"1": (0, 0), "2": (5 * ux, 5 * uy),
+                                         "3": (largo * ux - lado * uy, largo * uy + lado * ux)},
+                                        con, ais)
+                self.assertEqual(planta(0.0, 1.8), [["1", "3"]])   # 1.30 < 1.50
+                self.assertEqual(planta(0.0, -1.8), [["1", "3"]])
+                self.assertEqual(planta(1.2, 0.0), [["1", "3"]])   # 0.70 < 1.00
+                self.assertEqual(planta(1.5, 0.0), [])             # 1.00: se tocan apenas
+                self.assertEqual(planta(-1.0, 0.0), [])            # del otro lado del lindero
+
+    def test_la_esquinera_tambien_ocupa_lugar(self):
+        """Lx = 3.00 y Ly = 1.50, desde la esquina hacia las dos vecinas: 2.80 y 1.30."""
+        esq = ("esquinera", "123", {"esquinera": {"Lx": 3.0, "Ly": 1.5},
+                                    "interior_x": {"B": 1.0}, "interior_y": {"B": 1.0}})
+        ais = ("aislada", "4", {"B": 1.0})
+        for sx, sy in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
+            with self.subTest(hacia=(sx, sy)):
+                def planta(x, y):
+                    return self._planta({"1": (0, 0), "2": (5 * sx, 0), "3": (0, 5 * sy),
+                                         "4": (x * sx, y * sy)}, esq, ais)
+                self.assertEqual(planta(3.0, 1.0), [["1", "4"]])   # 2.50 < 2.80
+                self.assertEqual(planta(1.0, 2.2), [])             # 1.70 > 1.30
+                self.assertEqual(planta(1.0, -1.0), [])            # fuera del lote
+
+    def test_la_esquinera_se_monta_sobre_su_vecina(self):
+        esq = ("esquinera", "123", {"esquinera": {"Lx": 2.9, "Ly": 1.5},
+                                    "interior_x": {"B": 3.0}, "interior_y": {"B": 1.0}})
+        self.assertEqual(self._planta({"1": (0, 0), "2": (3.2, 0), "3": (0, 5)}, esq),
+                         [["1", "2"]])
+
+    def test_una_interior_con_dos_vigas_va_con_la_zapata_mayor(self):
+        """La columna 2 sujeta las vigas de la 1 y de la 4: sale con 1.00 de una y 3.00 de otra."""
+        def con(n, b):
+            return ("conectada", n, {"exterior": {"T1": 1.0, "S1": 1.0}, "interior": {"B": b}})
+        nudos = {"1": (0, 0), "2": (5, 0), "4": (10, 0), "3": (5, 1.8)}
+        ais = ("aislada", "3", {"B": 1.0})
+        for a, b in ((1.0, 3.0), (3.0, 1.0)):
+            with self.subTest(a=a, b=b):
+                self.assertEqual(self._planta(nudos, con("12", a), con("42", b), ais),
+                                 [["2", "3"]])
+
+    def test_la_zapata_propia_manda_sobre_la_de_la_viga(self):
+        """La 2 tiene su aislada de 1.00: no cuenta la de 3.00 que le puso la conectada."""
+        con = ("conectada", "12", {"exterior": {"T1": 1.0, "S1": 1.0}, "interior": {"B": 3.0}})
+        nudos = {"1": (0, 0), "2": (5, 0), "3": (5, 1.8)}
+        self.assertEqual(self._planta(nudos, con, ("aislada", "2", {"B": 1.0}),
+                                      ("aislada", "3", {"B": 1.0})), [])
+
 
 class TestAmarre(unittest.TestCase):
     """Malla de amarre: ata columnas adyacentes (grilla) que no tengan viga de conexión."""

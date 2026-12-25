@@ -963,7 +963,8 @@ def solapes_zapatas(proyecto, tol=0.15):
     deben ir como zapata COMBINADA / mat (no aisladas). El plano 2D dibuja las zapatas como las
     diseñó la suite y NO atrapa este choque; este chequeo sí (lo destapa el modelo 3D). PURO.
     Devuelve clusters de nudos solapados [['A','B','C'], ...] (vacío si ninguno).
-    La huella replica la de bim.modelo.extraer_cimentacion (dado centrado; medianero excéntrico)."""
+    La aislada y la interior van centradas en su columna; la exterior de la conectada y la
+    esquinera, corridas desde el lindero hacia sus vecinas."""
     import re as _re
     cim = (proyecto.get("cimentacion") or {})
     coords = {str(r.get("nudo")): (float(r.get("x", 0.0)), float(r.get("y", 0.0)))
@@ -972,12 +973,17 @@ def solapes_zapatas(proyecto, tol=0.15):
                                     or {}).get("col", "C40x40"))     # lado de columna
     t_col = (int(_mc.group(1)) / 100.0) if _mc else 0.40
     huellas = {}                                  # nodo -> (cx, cy, Bx, By)
+    propios = set()                               # nodos con zapata propia, no la de una viga
 
     def _set(nodo, cx, cy, Bx, By, propio):
         if not (nodo and Bx and By):
             return
-        if nodo in huellas and not propio:        # ya tiene dado PROPIO → no lo pisa el ajeno
-            return
+        if propio:
+            propios.add(nodo)
+        elif nodo in huellas:                     # manda la propia; entre dos vigas, la mayor
+            _, _, bx0, by0 = huellas[nodo]
+            if nodo in propios or float(Bx) * float(By) <= bx0 * by0:
+                return
         huellas[nodo] = (cx, cy, float(Bx), float(By))
 
     def _cent(nodo, Bx, By, propio):              # dado centrado en el nudo
@@ -985,19 +991,24 @@ def solapes_zapatas(proyecto, tol=0.15):
         if c:
             _set(nodo, c[0], c[1], Bx, By, propio)
 
-    def _med(n_ext, n_int, T1, S1):               # dado medianero EXCÉNTRICO (corrido al interior)
-        ce, ci = coords.get(n_ext or ""), coords.get(n_int or "")
-        if not (ce and T1 and S1):
+    def _lindero(nodo, vecina_x, vecina_y, Bx, By):
+        """La columna queda en el borde y la zapata se corre hacia la vecina de cada dirección;
+        sin vecina, centrada."""
+        c = coords.get(nodo)
+        if not (c and Bx and By):
             return
-        if not ci:
-            _set(n_ext, ce[0], ce[1], T1, S1, True)
-            return
-        ux, uy = ci[0] - ce[0], ci[1] - ce[1]
-        e = (T1 - t_col) / 2.0                     # cara de la columna al filo (no el centro)
-        if abs(ux) >= abs(uy):
-            _set(n_ext, ce[0] + (1.0 if ux >= 0 else -1.0) * e, ce[1], T1, S1, True)
+        centro = []
+        for i, (vecina, lado) in enumerate(((vecina_x, Bx), (vecina_y, By))):
+            v = coords.get(vecina)
+            centro.append(c[i] + (math.copysign((lado - t_col) / 2, v[i] - c[i]) if v else 0.0))
+        _set(nodo, *centro, Bx, By, True)
+
+    def _med(n_ext, n_int, T1, S1):               # S1 a lo largo de la viga, T1 del lindero
+        ce, ci = coords.get(n_ext), coords.get(n_int)
+        if ce and ci and abs(ci[1] - ce[1]) > abs(ci[0] - ce[0]):     # viga en Y
+            _lindero(n_ext, None, n_int, T1, S1)
         else:
-            _set(n_ext, ce[0], ce[1] + (1.0 if uy >= 0 else -1.0) * e, S1, T1, True)
+            _lindero(n_ext, n_int, None, S1, T1)
 
     def _C(nud, i):
         return str(nud[i]) if i < len(nud) else None
@@ -1012,6 +1023,9 @@ def solapes_zapatas(proyecto, tol=0.15):
         elif t == "conectada":
             ext = r.get("exterior", {})
             _med(_C(nud, 0), _C(nud, 1), ext.get("T1"), ext.get("S1"))
+        elif t == "esquinera":
+            esq = r.get("esquinera", {})
+            _lindero(_C(nud, 0), _C(nud, 1), _C(nud, 2), esq.get("Lx"), esq.get("Ly"))
     for z in zaps:                                # 2ª pasada: dados interiores (si el nudo no tiene)
         r = z.get("resultado") or {}
         t = z.get("tipo", "aislada")
