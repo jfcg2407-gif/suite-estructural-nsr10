@@ -138,6 +138,8 @@ def estribos_viga(Av_m2m: float, b_cm: float, h_cm: float,
     Av_m2m = área de cortante requerida por metro (de ETABS, 2 ramas).
     `cumple_cortante` es False si el Ø3/8" a 5 cm no alcanza o si Vs pasa de
     0.66·√f'c·bw·d (C.11.4.7.9): ahí la que no alcanza es la sección.
+    `cumple_confinamiento` es False si en 2h harían falta a menos de 5 cm: pasa con
+    menos de 26 cm de alto, por el d/4.
     """
     d = h_cm - 6.0
     fyt = min(fyt, 420.0)
@@ -175,6 +177,7 @@ def estribos_viga(Av_m2m: float, b_cm: float, h_cm: float,
     return {
         "texto": f'Ø3/8" (#3): 1@5, @{s_zona:g} en 2h={2*h_cm:g} cm, resto @{s_resto:g} cm{rama_txt}',
         "s_conf_cm": s_zona, "s_resto_cm": s_resto,
+        "cumple_confinamiento": s_zona <= s_conf + 1e-9,
         "n_ramas": n_ramas, "n_ramas_conf": n_ramas_conf,
         "s_req_cortante_cm": round(s_cort, 2),
         "cumple_cortante": cumple_cortante,
@@ -405,6 +408,9 @@ def barras_viga(As_sup_cm2: float, As_inf_cm2: float, b_cm: float,
     """
     en_la_cara, en_todas = fracciones_momento(nivel)
     areas = (As_sup_cm2, As_inf_cm2)
+    if math.inf in areas:
+        # El momento no cabe: ninguna barra lo cubre y el bucle de abajo no terminaría
+        return tuple(proponer_barras(As, n_max=n_max, b_cm=b_cm) for As in areas)
     while True:
         props = [proponer_barras(As, n_min=2, n_max=n_max, b_cm=b_cm) for As in areas]
         ramas = ramas_viga(b_cm, max(p["n"] for p in props))[0]
@@ -550,6 +556,8 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
     menos de 4·d sale `cumple_luz` en False y estado «error» (C.21.5.1.2). Con menos
     del `ancho_minimo` de su nivel, lo mismo en `cumple_ancho`. Son mínimos de vigas de
     pórtico: no aplican a viguetas ni a vigas que no resisten sismo.
+    Lo mismo con una viga de menos de 26 cm de alto en `cumple_confinamiento`: en 2h
+    irían a menos de 5 cm (`estribos_viga`).
     Si el acero de una cara no entra en una capa (C.7.6.1) sale `cabe` en False y
     estado «error». Si las barras de una cara pasan de `RHO_MAX_VIGA`, o son tantas que
     no llegan a εt = 0.004 (`flexion.chequeo_cuantia`), lo mismo en `cumple_cuantia`."""
@@ -557,7 +565,7 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
     out = []
     for v in vigas:
         b, h = _dims_cm(v.get("seccion", ""))
-        d = max(h - 6.0, 0.8 * h)                   # peralte efectivo aprox (cm)
+        d = h - 6.0                                 # peralte efectivo: el mismo de los estribos
         As_min = max(0.25 * math.sqrt(fc) / fy, 1.4 / fy) * b * d   # cm²
         As_sup, As_inf = (float(v.get(k, 0)) * 1e4 for k in ("As_top_m2", "As_bot_m2"))
         # Si no entran en una capa, proponer_barras usa barras MÁS grandes.
@@ -575,7 +583,8 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
                                              fy * KGCM2_POR_MPA)
         est = estribos_viga(float(v.get("Av_m2m", 0)), b, h, db_min, luz,
                             nivel=nivel, fc=fc, fyt=fy, n_cara=max(sup["n"], inf["n"]))
-        if not (est["cumple_cortante"] and cumple_luz and cumple_ancho and cumple_cuantia):
+        if not (est["cumple_cortante"] and est["cumple_confinamiento"] and cumple_luz
+                and cumple_ancho and cumple_cuantia):
             estado = "error"     # ver nota en procesar_columnas
         out.append({
             **v,
@@ -592,6 +601,7 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
             "n_ramas": est["n_ramas"],
             "n_ramas_conf": est["n_ramas_conf"],
             "cumple_cortante": est["cumple_cortante"],
+            "cumple_confinamiento": est["cumple_confinamiento"],
             "cumple_luz": cumple_luz,
             "cumple_ancho": cumple_ancho,
             "cumple_cuantia": cumple_cuantia,

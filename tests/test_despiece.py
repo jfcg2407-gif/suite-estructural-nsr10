@@ -19,6 +19,7 @@ import math
 import random
 import re
 import sys
+import threading
 import unittest
 from pathlib import Path
 
@@ -929,7 +930,7 @@ class TestProcesarVigas(unittest.TestCase):
         el 1.4/fy ≈ 0.00338."""
         f = self._una()
         b, h = 30.0, 50.0
-        d = max(h - 6.0, 0.8 * h)
+        d = h - 6.0
         esperado = max(0.25 * math.sqrt(21.0) / 414.0, 1.4 / 414.0) * b * d
         self.assertAlmostEqual(f["As_min_cm2"], round(esperado, 2), places=2)
 
@@ -1518,6 +1519,142 @@ class TestColumnasContraLaNorma(unittest.TestCase):
         for f, elementos in ((despiece.procesar_columnas, columna), (despiece.procesar_vigas, viga)):
             self.assertEqual(f(elementos, nivel="DMI"), f(elementos, nivel=" dmo "))
             self.assertNotEqual(f(elementos, nivel="DMI"), f(elementos, nivel="des"))
+
+
+class TestMomentoQueNoCabe(unittest.TestCase):
+    """`flexion.as_flexion` devuelve infinito cuando el momento no cabe en la sección.
+    Antes, `barras_viga` no terminaba con infinito: su bucle subía las áreas al máximo de los
+    mínimos y max(∞; x) sigue siendo ∞. Ahora la cara sale con `cabe` en False."""
+
+    def _correr_con_limite(self, fn, segundos=3):
+        """Corre `fn` en un hilo: si no termina en `segundos`, la prueba falla y no se cuelga."""
+        salida = {}
+        hilo = threading.Thread(target=lambda: salida.update(v=fn()), daemon=True)
+        hilo.start()
+        hilo.join(segundos)
+        self.assertFalse(hilo.is_alive(), "procesar_vigas no termina con As infinito")
+        return salida["v"]
+
+    def test_as_infinito_arriba_sale_en_error(self):
+        f = self._correr_con_limite(lambda: despiece.procesar_vigas(
+            [{"seccion": "V30x50", "L": 6.0, "As_top_m2": math.inf, "As_bot_m2": 6e-4,
+              "Av_m2m": 0.0006}])[0])
+        self.assertFalse(f["cabe"])
+        self.assertEqual(f["estado"], "error")
+        self.assertIn("insuficiente", f["sup_propuesta"])
+
+    def test_as_infinito_abajo_sale_en_error(self):
+        f = self._correr_con_limite(lambda: despiece.procesar_vigas(
+            [{"seccion": "V30x50", "L": 6.0, "As_top_m2": 8e-4, "As_bot_m2": math.inf,
+              "Av_m2m": 0.0006}])[0])
+        self.assertFalse(f["cabe"])
+        self.assertEqual(f["estado"], "error")
+
+    def test_las_dos_caras_infinitas(self):
+        f = self._correr_con_limite(lambda: despiece.procesar_vigas(
+            [{"seccion": "V30x50", "L": 6.0, "As_top_m2": math.inf, "As_bot_m2": math.inf,
+              "Av_m2m": 0.0006}])[0])
+        self.assertEqual(f["estado"], "error")
+
+    def test_barras_viga_con_infinito(self):
+        sup, inf = self._correr_con_limite(lambda: despiece.barras_viga(math.inf, 6.0, 30.0, 12))
+        self.assertFalse(sup["cabe"])
+        self.assertEqual(sup["n"], 0)
+        self.assertTrue(inf["cabe"])
+
+
+class TestVigasContraLaNorma(unittest.TestCase):
+    """900 vigas al azar por nivel, de 20 a 70 cm de alto. Como en las columnas, la regla está
+    aparte, en mm y MPa, y mira las barras y los estribos que dicen los textos."""
+
+    AE, DE = 71.0, 9.5
+    BARRA = TestColumnasContraLaNorma.BARRA
+
+    def _no_cumple(self, des, b, h, L, fc, As_req, Av, r):
+        (As, db_s), (Ai, db_i) = ((int(t.split("Ø")[0]) * self.BARRA[int(t[-2])][1],
+                                   self.BARRA[int(t[-2])][0])
+                                  for t in (r["sup_propuesta"], r["inf_propuesta"]))
+        s, resto = (10 * float(x) for x in re.search(
+            r"@([\d.]+) en 2h=[\d.]+ cm, resto @([\d.]+)", r["estribos"]).groups())
+        d, db, raiz = h - 60, min(db_s, db_i), math.sqrt(fc)
+        minimo = max(0.25 * raiz / 420, 1.4 / 420) * b * d                          # C.10.5.1
+        cara, luz = (1 / 2, 1 / 4) if des else (1 / 3, 1 / 5)       # C.21.5.2.2 y C.21.3.4.4
+        s_2h = min(d / 4, 6 * db, 150) if des else min(d / 4, 8 * db, 24 * self.DE, 300)
+        vs = Av * 420 / b                                           # Av en mm² por mm de viga
+        malo = {"acero": As < max(As_req[0], minimo) - 1 or Ai < max(As_req[1], minimo) - 1,
+                "de más": max(As, Ai) > 0.025 * b * d + 1,
+                "caras": Ai < cara * As - 1 or As < luz * Ai - 1,
+                "s en 2h": s > s_2h + 0.1,
+                "s resto": resto > (d / 4 if vs > 0.33 * raiz else d / 2) + 0.1,
+                "Av": r["n_ramas"] * self.AE / max(s, resto)
+                < 0.999 * max(Av, max(0.062 * raiz, 0.35) * b / 420),
+                "Vs": vs > 0.661 * raiz,
+                "forma": b < (max(250, 0.3 * h) if des else 200) or (des and L < 4 * d - 1)}
+        return [k for k, v in malo.items() if v]
+
+    def test_lo_que_sale_ok_cumple_y_lo_que_no_tiene_por_que(self):
+        for nivel in ("DES", "DMO"):
+            azar, cumplen = random.Random(34), 0
+            for _ in range(900):
+                b, h = azar.randrange(20, 65, 5), azar.randrange(20, 71)
+                L, fc = azar.choice((1.8, 4.0, 6.0)), azar.choice((21.0, 28.0, 35.0))
+                As = [azar.choice((0, 0.004, 0.008, 0.012, 0.018)) * b * (h - 6) for _ in "si"]
+                Av = azar.choice((0, 3e-4, 8e-4, 1.5e-3, 3e-3))
+                r = despiece.procesar_vigas(
+                    [{"seccion": f"V{b}x{h}", "L": L, "As_top_m2": As[0] / 1e4,
+                      "As_bot_m2": As[1] / 1e4, "Av_m2m": Av}], fc=fc, fy=420.0, nivel=nivel)[0]
+                caso = (nivel, b, h, L, fc, As, Av, r["sup_propuesta"], r["inf_propuesta"], r["estribos"])
+                malo = self._no_cumple(nivel == "DES", 10 * b, 10 * h, 1000 * L, fc,
+                                       [100 * a for a in As], 1000 * Av, r)
+                if r["estado"] != "error":
+                    self.assertEqual(malo, [], msg=caso)
+                    cumplen += 1
+                elif r["cabe"] and r["cumple_cuantia"]:
+                    self.assertTrue(malo, msg=caso)
+            self.assertGreater(cumplen, 250, msg=nivel)
+
+
+class TestVigaDe25(unittest.TestCase):
+    """Viga de 25 cm de alto. d = h − 6 = 19 cm (un solo d en todo el módulo: el mínimo
+    de flexión, la cuantía y los estribos). Zona confinada de 2h: s ≤ mín(d/4; 6·db; 150 mm)
+    (C.21.5.3.2 en DES; C.21.3.4.6 en DMO). d/4 = 4.75 cm: el piso práctico de 5 cm no
+    llega, y la viga tiene que salir en error, no con un estribo que pasa del máximo."""
+
+    def test_viga_de_25_con_estribo_de_5_sale_en_error(self):
+        f = despiece.procesar_vigas([{"seccion": "V30x25", "L": 6.0, "As_top_m2": 8e-4,
+                                      "As_bot_m2": 6e-4, "Av_m2m": 0.0006}])[0]
+        self.assertFalse(f["cumple_confinamiento"])
+        self.assertEqual(f["estado"], "error")
+
+    def test_la_misma_viga_en_dmo_tambien(self):
+        """DMO, C.21.3.4.6: mín(d/4; 8·db; 24·db del estribo; 300 mm) = 4.75 cm."""
+        self.assertFalse(despiece.estribos_viga(0.0006, 30.0, 25.0, 1.59, 6.0,
+                                                nivel="DMO")["cumple_confinamiento"])
+
+    def test_estribos_viga_lo_dice(self):
+        r = despiece.estribos_viga(0.0006, 30.0, 25.0, 1.59, 6.0)
+        self.assertEqual(r["s_conf_cm"], 5.0)
+        self.assertFalse(r["cumple_confinamiento"])
+
+    def test_viga_de_26_si_cumple(self):
+        """V30x26: d = 20, d/4 = 5 cm justos: cumple y sale ok."""
+        f = despiece.procesar_vigas([{"seccion": "V30x26", "L": 6.0, "As_top_m2": 8e-4,
+                                      "As_bot_m2": 6e-4, "Av_m2m": 0.0006}])[0]
+        self.assertTrue(f["cumple_confinamiento"])
+        self.assertEqual(f["estado"], "ok")
+
+    def test_minimo_de_flexion_con_el_mismo_d(self):
+        """As_min = 1.4/fy · b · d con d = 19 (no 20 de 0.8·h): 0.003382·30·19 = 1.93."""
+        f = despiece.procesar_vigas([{"seccion": "V30x25", "L": 6.0, "As_top_m2": 8e-4,
+                                      "As_bot_m2": 6e-4, "Av_m2m": 0.0}])[0]
+        self.assertEqual(f["As_min_cm2"], 1.93)
+
+    def test_nunca_pasa_de_d_cuartos(self):
+        """Para toda viga DES de 26 a 60 cm que cumple, la separación en 2h no pasa de d/4."""
+        for h in range(26, 61, 2):
+            r = despiece.estribos_viga(0.0006, 30.0, float(h), 1.59, 6.0)
+            if r["cumple_confinamiento"]:
+                self.assertLessEqual(r["s_conf_cm"], (h - 6.0) / 4.0 + 1e-9, msg=f"h={h}")
 
 
 class TestDimensionesColumna(unittest.TestCase):
