@@ -178,6 +178,11 @@ def memoria_muro(resultado: dict, geometria: dict, suelo: dict,
         L.append(_dato("centro yc", c["yc"], "m"))
         L.append(_dato("radio", c["R"], "m"))
         L.append(_dato("círculos evaluados", global_["evaluados"]))
+        if global_["kh"] > 0:
+            L.append(f"  Análisis seudo-estático con kh = {global_['kh']:g} (H.5.2.5).")
+        for aviso in global_["avisos"]:
+            L += textwrap.wrap("ATENCIÓN: " + aviso, ANCHO - 4, initial_indent="  ",
+                               subsequent_indent="  ")
         sc = global_["sobrecarga"]
         L.append("")
         L.append(f"  El muro entra como sobrecarga de {sc['presion']:,.3f} "

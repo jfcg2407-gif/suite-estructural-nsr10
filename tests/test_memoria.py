@@ -212,6 +212,17 @@ class TestAlcanceDeclarado(unittest.TestCase):
         i = txt.index("NO CUBRE")
         self.assertIn("falla profunda", txt[i:])
 
+    def test_los_avisos_de_la_busqueda_se_imprimen(self):
+        g = verificar_estabilidad_global(
+            **GEOM, gamma_relleno=2.03, perfil=[(0.0, 0.0), (8.0, 0.0), (20.0, 6.0), (40.0, 6.0)],
+            estratos=[{"espesor": 20.0, "gamma": 1.9, "c": 2.5, "phi": 24.0}], x_muro=8.0, kh=0.1,
+            x_centros=(14.0, 15.0, 2), y_centros=(12.0, 13.0, 2), radios=(16.0, 17.0, 2))
+        r = verificar(**GEOM, **SUELO, D_empotramiento=1.0)
+        txt = memoria_muro(r, GEOM, SUELO, global_=g)
+        self.assertIn("ATENCIÓN: El crítico quedó en el borde de la malla", txt)
+        self.assertIn("≥   1.05", txt)
+        self.assertIn("kh = 0.1", txt)
+
     def test_con_global_aparece_la_seccion(self):
         txt = _muro(con_global=True)
         self.assertIn("ESTABILIDAD GLOBAL", txt)

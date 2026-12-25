@@ -10,7 +10,7 @@ This repository is the **public, self-contained core** of a larger desktop
 application: the pure NSR-10 calculation modules and their test suite. The full
 app (Streamlit UI, live ETABS COM integration, Revit/BIM export, and client
 projects) is private. Everything here runs standalone with `numpy` and the
-standard library — **806 unit tests, all green**.
+standard library — **827 unit tests, all green**.
 
 > Built solo as an engineering + software portfolio by a civil engineer who
 > codes. Domain: earthquake-resistant design of concrete frames (NSR-10 Title A
@@ -72,7 +72,7 @@ flowchart LR
 | [`engine/zapatas.py`](engine/zapatas.py) | Footing design — isolated, connected, corner, biaxial pressure | C.15 / Title H |
 | [`engine/muro_contencion.py`](engine/muro_contencion.py) | Cantilever retaining wall — Rankine earth pressure, overturning, sliding with shear key, bearing, seismic check by Mononobe-Okabe, and stem / toe / heel reinforcement from the factored soil reactions of every C.9.2.1 combination, seismic included | Title H / C.9.2 / C.14 / C.15 |
 | [`engine/cabezal_pilotes.py`](engine/cabezal_pilotes.py) | Piles and pile cap — α and β skin friction with the code's interface reduction (H.4.7.2), end bearing, mixed stratigraphy with water table, group efficiency, load distribution for any layout, concrete limit of the pile (C.15.11.3), punching (both modes: pile-through-cap and column-through-cap), one-way shear, flexure, and uplift; service loads for the piles and factored loads for the cap | Title H / C.15 |
-| [`engine/estabilidad_global.py`](engine/estabilidad_global.py) | Global (deep-seated) slope failure — method of slices, Fellenius and simplified Bishop, critical-circle search | Title H |
+| [`engine/estabilidad_global.py`](engine/estabilidad_global.py) | Global (deep-seated) slope failure — method of slices, Fellenius and simplified Bishop, critical-circle search, pseudo-static seismic; checked against Taylor (1937) and the ACADS simple slope | Title H |
 | [`engine/flexion.py`](engine/flexion.py) | Single source for flexural steel and shear capacity — the compression-block loop shared by every module | C.10 / C.11 |
 | [`engine/memoria.py`](engine/memoria.py) | Traceable calculation report in plain text — every result with the formula that produced it, and an explicit list of what was **not** verified | — |
 
@@ -127,7 +127,7 @@ python -m unittest discover -s tests -v
 ```
 
 ```
-Ran 806 tests ... OK
+Ran 827 tests ... OK
 ```
 
 ## Tech stack (full application)

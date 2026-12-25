@@ -1017,7 +1017,7 @@ def verificar_estabilidad_global(H: float, t_zapata: float, L_base: float,
                                  q: float = 0.0,
                                  nivel_freatico: float | None = None,
                                  gamma_concreto: float = GAMMA_CONCRETO,
-                                 metodo: str = "bishop") -> dict:
+                                 metodo: str = "bishop", kh: float = 0.0) -> dict:
     """Falla profunda del conjunto muro + talud.
 
     Es el cuarto modo de falla, y el único que los otros tres no ven: la
@@ -1029,7 +1029,10 @@ def verificar_estabilidad_global(H: float, t_zapata: float, L_base: float,
     y su advertencia sobre el doble conteo del relleno.
 
     Args:
-        x_muro:   abscisa del borde de la PUNTA sobre el perfil [m]
+        x_muro:   abscisa del borde izquierdo de la zapata sobre el perfil [m]: la PUNTA, si
+                  el terreno baja hacia la izquierda. Las superficies que salen por debajo
+                  de la zapata no cuentan: el muro las tapa.
+        kh:       coeficiente sísmico del talud (H.5.2.5); con kh > 0 el mínimo es 1.05
         perfil, estratos, x_centros, y_centros, radios: ver estabilidad_global
     """
     sc = sobrecarga_equivalente(H, t_zapata, L_base, a_punta, t_pantalla,
@@ -1039,13 +1042,9 @@ def verificar_estabilidad_global(H: float, t_zapata: float, L_base: float,
         perfil, estratos, x_centros, y_centros, radios, metodo,
         nivel_freatico,
         sobrecargas=[{"x_ini": x_muro, "x_fin": x_muro + L_base,
-                      "q": sc["presion"]}])
+                      "q": sc["presion"]}], kh=kh, no_cortar=(x_muro, x_muro + L_base))
 
     if not r["valido"]:
-        return {"valido": False, "motivo": r.get("motivo", "sin círculos"),
-                "sobrecarga": sc}
+        return {"valido": False, "motivo": r["motivo"], "sobrecarga": sc}
 
-    return {"valido": True, "FS": r["FS"],
-            "minimo": estabilidad_global.FS_GLOBAL_MIN,
-            "cumple": r["cumple"], "circulo": r["circulo"],
-            "evaluados": r["evaluados"], "sobrecarga": sc}
+    return {**r, "sobrecarga": sc, "kh": kh}

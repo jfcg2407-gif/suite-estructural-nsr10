@@ -848,8 +848,8 @@ GEOM_GLOBAL = dict(H=5.0, t_zapata=0.6, L_base=4.1, a_punta=0.9,
                    t_pantalla=0.5, gamma_relleno=2.03)
 PERFIL_TALUD = [(0.0, 0.0), (8.0, 0.0), (20.0, 6.0), (40.0, 6.0)]
 SUELO_TALUD = [{"espesor": 20.0, "gamma": 1.9, "c": 2.5, "phi": 24.0}]
-MALLA = dict(x_centros=(10.0, 20.0, 5), y_centros=(9.0, 18.0, 5),
-             radios=(10.0, 20.0, 5))
+MALLA = dict(x_centros=(10.0, 20.0, 3), y_centros=(9.0, 18.0, 3),
+             radios=(10.0, 20.0, 3))
 
 
 class TestSobrecargaEquivalente(unittest.TestCase):
@@ -895,6 +895,36 @@ class TestEstabilidadGlobalDelMuro(unittest.TestCase):
         self.assertGreater(r["FS"], 0.0)
         self.assertEqual(r["cumple"], r["FS"] >= r["minimo"])
         self.assertIn("xc", r["circulo"])
+
+    def test_la_superficie_no_corta_la_zapata(self):
+        """El modo es que se vaya todo el conjunto: pasa por DEBAJO de la zapata. Con el
+        muro a media ladera el crítico salía por la mitad de la base."""
+        malla = dict(x_centros=(8.0, 20.0, 4), y_centros=(7.0, 18.0, 4), radios=(6.0, 20.0, 4))
+        libre = estabilidad_global.buscar_circulo_critico(PERFIL_TALUD, SUELO_TALUD, **malla)
+        x_muro = libre["critico"]["x_ini"] - 2.0
+        r = verificar_estabilidad_global(**GEOM_GLOBAL, perfil=PERFIL_TALUD, estratos=SUELO_TALUD,
+                                         x_muro=x_muro, **malla)
+        for x in (r["critico"]["x_ini"], r["critico"]["x_fin"]):
+            self.assertFalse(x_muro < x < x_muro + GEOM_GLOBAL["L_base"])
+
+    def test_con_sismo(self):
+        quieto, sismo = (verificar_estabilidad_global(
+            **GEOM_GLOBAL, perfil=PERFIL_TALUD, estratos=SUELO_TALUD, x_muro=8.0, kh=kh, **MALLA)
+            for kh in (0.0, 0.15))
+        self.assertLess(sismo["FS"], quieto["FS"])
+        self.assertEqual((quieto["minimo"], sismo["minimo"]), (1.5, 1.05))
+
+    def test_pasa_los_avisos_de_la_busqueda(self):
+        chica = dict(x_centros=(14.0, 15.0, 2), y_centros=(12.0, 13.0, 2), radios=(16.0, 17.0, 2))
+        r = verificar_estabilidad_global(**GEOM_GLOBAL, perfil=PERFIL_TALUD, estratos=SUELO_TALUD,
+                                         x_muro=8.0, **chica)
+        self.assertTrue(any("borde de la malla" in a for a in r["avisos"]))
+        # y si todos los círculos cortan la zapata, no hay respuesta y se dice por qué
+        chica["radios"] = (12.0, 13.0, 2)
+        r = verificar_estabilidad_global(**GEOM_GLOBAL, perfil=PERFIL_TALUD, estratos=SUELO_TALUD,
+                                         x_muro=8.0, **chica)
+        self.assertFalse(r["valido"])
+        self.assertIn("corta la zapata", r["motivo"])
 
     def test_doble_conteo_cambia_el_fs_de_forma_material(self):
         """La trampa NO es que el FS baje: es que cambia, y el signo depende
