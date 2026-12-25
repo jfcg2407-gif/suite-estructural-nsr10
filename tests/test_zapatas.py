@@ -671,6 +671,107 @@ class TestConectadaMomento(unittest.TestCase):
         self.assertGreaterEqual(con["exterior"]["T1"], base["exterior"]["T1"])
 
 
+class TestLaLosaDeLaExterior(unittest.TestCase):
+    """La zapata del lindero, contra una cuenta aparte en kN, m y MPa. x va desde el lindero a
+    lo largo de la viga (S1); y, a lo largo del lindero (T1), desde el eje de la viga."""
+
+    G = 9.80665
+    SUELO = dict(hf=1.0, gamma_m=1.8, t2=0.4)
+
+    def _cuenta(self, k, r, h):
+        """(demanda, resistencia) de cada corte de la losa con peralte h: a través de T1, a lo
+        largo de la viga y punzonamiento de borde. Las demandas en T1, con la presión lineal
+        que da el momento que carga un lado de T1."""
+        e, v, t = r["exterior"], r["viga"], k["t1"]
+        S, T, d = e["S1"], e["T1"], h - 0.075 - 0.0191 / 2
+        raiz = math.sqrt(k["fc"] / 10.197162)
+        P, Pu = k["PD1"] + k["PL1"], (1.2 * k["PD1"] + 1.6 * k["PL1"]) * self.G
+        w = 1.2 * 2.4 * v["b"] * v["h"] * self.G
+        q0 = e["RNU"] * self.G / (S * T)
+        g = 12 * k.get("M1x", 0) * Pu / P / (S * T ** 3)         # q = q0 + g·y
+        y = min(t / 2 + d, T / 2)
+        corte = {"a través": (S * (q0 * (T / 2 - y) + g * (T ** 2 / 4 - y ** 2) / 2),
+                              0.75 * 0.17 * raiz * S * d * 1000),
+                 "a lo largo": (abs(Pu - (q0 * T - w) * (t + d)) if t + d < S else 0.0,
+                                0.75 * 0.17 * raiz * T * d * 1000)}
+        a, b = min(t + d / 2, S), min(t + d, T)
+        bo = 2 * a * (b < T) + b * (a < S)            # las caras que caen dentro de la zapata
+        vc = min(0.17 * 3, 0.083 * (30 * d / bo + 2), 0.33) * raiz      # C.11.11.2.1
+        corte["punzonamiento"] = (Pu + w * (t + d / 2) - q0 * a * b, 0.75 * vc * bo * d * 1000)
+        return corte
+
+    def _pasa(self, **k):
+        """La zapata pasa los tres cortes y la memoria trae las mismas cifras."""
+        k = dict(self.SUELO, **k)
+        r = zapata_conectada(**k)
+        h = r["exterior"]["h"]
+        self.assertTrue(r["exterior"]["cumple_cortante"] and r["cumple_cortante"])
+        dice = re.findall(r"Vu (\d+\.\d) ≤ φVc (\d+\.\d)",
+                          [m for m in r["memoria"] if m.startswith("Z.ext: volado")][0])
+        for (corte, (Vu, phiVc)), (vu, vc) in zip(self._cuenta(k, r, h).items(), dice,
+                                                  strict=True):
+            self.assertLessEqual(Vu, phiVc * 1.002, msg=(corte, h))
+            self.assertAlmostEqual(float(vc), phiVc / self.G, delta=0.06 + phiVc * 2e-4)
+            if corte != "a través" or not k.get("M1x"):
+                self.assertAlmostEqual(float(vu), Vu / self.G, delta=0.06)
+        return k, r, h
+
+    def _alcanza_justo(self, manda, **k):
+        """Además, con 5 cm menos no pasa el que `manda`."""
+        k, r, h = self._pasa(**k)
+        Vu, phiVc = self._cuenta(k, r, h - 0.05)[manda]
+        self.assertGreater(Vu, phiVc, msg=(manda, h))
+        return r
+
+    BLANDO = dict(PD1=54.0, PL1=36.0, PD2=64.8, PL2=43.2, L=6.0, t1=0.3, sigma_t=1.0, fc=280.0)
+
+    def test_punzonamiento_de_la_columna_del_lindero(self):
+        """C.11.11.1.2: con h = 0.45 bajaban 1173 kN y resistían 773."""
+        self._alcanza_justo("punzonamiento", **self.BLANDO)
+
+    def test_el_momento_de_la_columna_carga_mas_un_lado(self):
+        """Con M1x la presión no es uniforme en T1: la losa se diseñaba con la media. A 0.40
+        llegaban 237 kN al corte y resistían 210."""
+        k = dict(PD1=45.0, PL1=15.0, PD2=90.0, PL2=30.0, L=4.5, t1=0.6, sigma_t=3.0, fc=210.0)
+        r = self._alcanza_justo("a través", **k, M1x=4.8)
+        e = r["exterior"]
+        S, T, lv = e["S1"], e["T1"], (e["T1"] - 0.6) / 2
+        q0, g = e["RNU"] / (S * T), 12 * 4.8 * 78 / 60 / (S * T ** 3)
+        Mu = S * (q0 * lv ** 2 / 2 + g * (0.3 * lv ** 2 / 2 + lv ** 3 / 3))
+        self.assertGreaterEqual(e["Mu"], Mu)
+        self.assertLess(e["Mu"], 1.15 * Mu)
+        d = zapatas._d_util(e["h"])
+        self.assertAlmostEqual(e["As"], max(flexion.as_flexion(e["Mu"], S * 100, d, 210, 4200),
+                                            0.0018 * S * e["h"] * 1e4), delta=0.02)
+
+    def test_corte_a_lo_largo_de_la_viga_si_s1_viene_dado(self):
+        """S1 = 3.00 y T1 angosto: a d de la columna bajan casi 1000 kN. Con la S1 que elige
+        el motor este corte nunca manda."""
+        self._alcanza_justo("a lo largo", PD1=75.0, PL1=25.0, PD2=90.0, PL2=30.0, L=6.0,
+                            t1=0.4, sigma_t=3.0, fc=210.0, S1=3.0)
+
+    def test_columnas_grandes_para_su_zapata(self):
+        """Con 0.60 en una S1 de 0.70, la cara del frente cae fuera de la zapata y quedan dos.
+        Con 1.50 el perímetro es largo y manda el αs = 30 de borde."""
+        k, r, h = self._pasa(PD1=16.0, PL1=7.0, PD2=30.0, PL2=10.0, L=6.0, t1=0.6, sigma_t=3.0,
+                             fc=210.0)
+        self.assertLess(r["exterior"]["S1"], 0.6 + (h - 0.0846) / 2)
+        k, r, h = self._pasa(PD1=60.0, PL1=20.0, PD2=80.0, PL2=30.0, L=8.0, t1=1.5, sigma_t=1.0,
+                             fc=210.0)
+        d = h - 0.0846
+        self.assertLess(30 * d / (4.5 + 2 * d), 1.95)
+
+    def test_si_el_tope_no_alcanza_se_dice(self):
+        with patch.object(zapatas, "H_MAX_CONECTADA", 0.45):
+            r = zapata_conectada(**self.SUELO, **self.BLANDO)
+        self.assertFalse(r["exterior"]["cumple_cortante"] or r["cumple_cortante"])
+        self.assertTrue(r["interior"]["cumple_cortante"] and r["viga"]["cumple_cortante"])
+        texto = " ".join(r["memoria"])
+        self.assertIn("⚠ Z.ext NO CUMPLE cortante", texto)
+        for Vu, signo, phiVc in re.findall(r"Vu (\d+\.\d) ([≤>]) φVc (\d+\.\d)", texto):
+            self.assertEqual(signo, "≤" if float(Vu) <= float(phiVc) else ">")
+
+
 class TestEsquineraMomento(unittest.TestCase):
     KW = dict(PD=40, PL=12, PDx=50, PLx=18, Lx=5.0, t_x=0.40,
               PDy=55, PLy=20, Ly=4.5, t_y=0.40, t_esq=0.40,
@@ -949,7 +1050,7 @@ class TestLaFlexionTambienDecide(unittest.TestCase):
 
     def test_el_peralte_crece_tambien_por_flexion(self):
         """Suelo muy blando: 40 cm pasaban por cortante y no por flexión."""
-        r = zapata_conectada(56.0, 24.0, 80.0, 32.0, L=6.0, t1=0.3, t2=0.3, sigma_t=0.5,
+        r = zapata_conectada(70.0, 30.0, 100.0, 40.0, L=6.0, t1=1.0, t2=0.3, sigma_t=0.5,
                              hf=1.0, gamma_m=1.8)["exterior"]
         self.assertGreater(r["h"], 0.40)
         self.assertTrue(r["cumple_flexion"])

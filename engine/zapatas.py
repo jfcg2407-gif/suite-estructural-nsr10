@@ -602,7 +602,9 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
 
     De la zapata exterior, S1 va a lo largo de la viga, desde el lindero, y T1 a lo largo
     del lindero. `eje_t1` = eje global de la viga, 'x' o 'y': dice cuál de los dos lados
-    toma cada momento.
+    toma cada momento. La viga va fundida con la zapata en todo S1: la columna punzona con
+    su propia carga, y lo que la reacción tiene de más se lo lleva la viga. Si la viga llega
+    al pedestal, por encima de la zapata, todo RNU baja por la columna y hace falta más h.
     """
     mem: list[str] = []
     cd, cl = combo
@@ -678,28 +680,44 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
 
     # ── 4. Zapata exterior: peralte y refuerzo (volado en dirección T1) ─────
     w_T1 = RNU / T1                                   # Tn/m en la franja T1
+    if M1x or M1y:
+        w_T1 *= smax1 * S1 * T1 / RN                  # el momento amplifica la presión
     lv1 = T1 / 2 - t1 / 2
-    def _corte1(h_v: float) -> tuple:
+
+    def _corte1(h_v: float) -> dict:
         d_ = _d_util(h_v)
-        return (d_, w_T1 * max(lv1 - d_ / 100, 0),
-                PHI_CORTE * _vc_uni(S1 * 100, d_, fc))
+        x = t1 + d_ / 100                             # a d de la columna, sobre la viga
+        Vup, phiVcp = _punz_lindero(P1u + wvu * (t1 + d_ / 200), RNU / (S1 * T1), t1, h_v,
+                                    S1, T1, fc)
+        return {"Vut": w_T1 * max(lv1 - d_ / 100, 0),
+                "phiVct": PHI_CORTE * _vc_uni(S1 * 100, d_, fc),
+                "Vul": abs(P1u - (RNU / S1 - wvu) * x) if x < S1 else 0.0,
+                "phiVcl": PHI_CORTE * _vc_uni(T1 * 100, d_, fc),
+                "Vup": Vup, "phiVcp": phiVcp}
+
+    def _pasa1(c: dict) -> bool:
+        return all(c["Vu" + k] <= c["phiVc" + k] for k in "tlp")
 
     Mu1 = w_T1 * lv1 ** 2 / 2
     h1 = H_MIN_CONECTADA
-    while h1 < H_MAX_CONECTADA and (_corte1(h1)[1] > _corte1(h1)[2]
-                                    or not _cabe_flexion(Mu1, S1, h1, fc, fy)):
+    while h1 < H_MAX_CONECTADA and not (_pasa1(_corte1(h1))
+                                        and _cabe_flexion(Mu1, S1, h1, fc, fy)):
         h1 = round(h1 + 0.05, 2)
-    d1, Vud1, phiVc1 = _corte1(h1)       # reevaluado en la h que se devuelve
-    cumple_h1 = Vud1 <= phiVc1
+    chk1, d1 = _corte1(h1), _d_util(h1)  # reevaluado en la h que se devuelve
+    cumple_h1 = _pasa1(chk1)
     flexion_1 = _cabe_flexion(Mu1, S1, h1, fc, fy)
     As1 = max(_as_flexion(Mu1, S1 * 100, d1, fc, fy),
               RHO_TEMP * S1 * 100 * h1 * 100)
     As1t = RHO_TEMP * T1 * 100 * h1 * 100             # transversal (retracción)
     prop1 = _barras_texto(As1, n_min=4, ancho=max(T1, S1))   # se usa en ambos sentidos → la dim mayor manda
     prop1t = _barras_texto(As1t, n_min=4, ancho=min(T1, S1))
-    mem.append(f"Z.ext: volado {lv1:.2f} m → Mu = {Mu1:.1f} Tn·m → h = "
-               f"{h1*100:.0f} cm (Vu {Vud1:.1f} {'≤' if cumple_h1 else '>'} "
-               f"φVc {phiVc1:.1f} Tn) · As = {As1:.1f} → {prop1['texto']} "
+    mem.append(f"Z.ext: volado {lv1:.2f} m → Mu = {Mu1:.1f} Tn·m → h = {h1*100:.0f} cm ("
+               + " · ".join(f"{n}: Vu {chk1['Vu' + k]:.1f} "
+                            f"{'≤' if chk1['Vu' + k] <= chk1['phiVc' + k] else '>'} "
+                            f"φVc {chk1['phiVc' + k]:.1f}"
+                            for n, k in (("corte en T1", "t"), ("en S1", "l"),
+                                         ("punz. de borde", "p")))
+               + f" Tn) · As = {As1:.1f} → {prop1['texto']} "
                f"(long.) + {prop1t['texto']} (transv.)")
     if not cumple_h1:
         mem.append(f"⚠ Z.ext NO CUMPLE cortante con h = {H_MAX_CONECTADA*100:.0f} cm "
