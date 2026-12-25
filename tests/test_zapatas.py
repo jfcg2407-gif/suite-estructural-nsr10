@@ -703,7 +703,11 @@ class TestLaLosaDeLaExterior(unittest.TestCase):
         a, b = min(t + d / 2, S), min(t + d, T)
         bo = 2 * a * (b < T) + b * (a < S)            # las caras que caen dentro de la zapata
         vc = min(0.17 * 3, 0.083 * (30 * d / bo + 2), 0.33) * raiz      # C.11.11.2.1
-        corte["punzonamiento"] = (Pu + w * (t + d / 2) - q0 * a * b, 0.75 * vc * bo * d * 1000)
+        # M1x gira la sección alrededor del eje de la viga (C.11.11.7)
+        J = 2 * a * d * (b / 2) ** 2 + d * b ** 3 / 12 + b * d ** 3 / 12
+        gamma_v = 1 - 1 / (1 + 2 / 3 * math.sqrt(b / a))
+        giro = gamma_v * k.get("M1x", 0) * Pu / P * (b / 2) / J * bo * d
+        corte["punzonamiento"] = (Pu + w * (t + d / 2) - q0 * a * b + giro, 0.75 * vc * bo * d * 1000)
         return corte
 
     def _pasa(self, **k):
@@ -1122,6 +1126,95 @@ class TestFranjaCentral(unittest.TestCase):
         self.assertIn("en la dirección X", texto)
         self.assertIn(f"{2 / (beta + 1) * As:.1f} de {As:.1f} cm² en los {a['Bx']:.2f} m", texto)
         self.assertIn(f"parejo son {a['As_x']:.1f} cm²", texto)
+
+
+class TestPunzonamientoDeBordeConMomento(unittest.TestCase):
+    """C.11.11.7 en las columnas de borde y de esquina. La exterior y la esquinera no
+    sumaban el momento: se suponía que lo repartía la viga, y su torsión no se revisa."""
+
+    def _p(self, V, M_S=0.0, M_T=0.0, S=3.0, T=3.0, **kw):
+        return zapatas._punz_lindero(V, 0.0, 0.4, 50.0, S, T, 210.0, M_S=M_S, M_T=M_T, **kw)
+
+    def test_columna_de_borde_a_mano(self):
+        """0.40 en el borde, d = 0.50: caras de 0.65, 0.65 y 0.90.
+        A lo largo del lindero: γv 0.4396, J 0.1714, c 0.45 → 1.270 Tn por Tn·m.
+        Hacia adentro:          γv 0.3617, J 0.0645, c 0.458 → 2.824."""
+        self.assertAlmostEqual(self._p(100.0)[0], 100.0, places=9)
+        self.assertAlmostEqual(self._p(100.0)[1], 125.98, places=1)
+        self.assertAlmostEqual(self._p(100.0, M_T=20.0)[0], 125.40, places=1)
+        self.assertAlmostEqual(self._p(100.0, M_S=20.0)[0], 156.48, places=1)
+        self.assertAlmostEqual(self._p(100.0, M_S=-20.0, M_T=-20.0)[0], 181.88, places=1)
+
+    def test_columna_de_esquina_a_mano(self):
+        """Dos caras de 0.65: γv 0.4, J 0.03538, centroide a 0.4875 del lindero."""
+        self.assertAlmostEqual(self._p(50.0, esquina=True)[1], 74.44, places=1)
+        self.assertAlmostEqual(self._p(50.0, M_S=10.0, esquina=True)[0], 85.83, places=1)
+        self.assertAlmostEqual(self._p(50.0, M_T=10.0, esquina=True)[0], 85.83, places=1)
+        self.assertAlmostEqual(self._p(50.0, M_S=10.0, M_T=6.0, esquina=True)[0], 92.99, places=1)
+        self.assertAlmostEqual(self._p(50.0, M_S=6.0, M_T=10.0, esquina=True)[0], 92.99, places=1)
+
+    def test_con_poco_cortante_el_momento_va_por_flexion(self):
+        """C.13.5.3.3(a): hacia adentro del lindero, si Vu ≤ 0.75·φVc en el borde o
+        0.5·φVc en la esquina. A lo largo del lindero, no."""
+        self.assertAlmostEqual(self._p(94.0, M_S=20.0)[0], 94.0, places=9)               # 0.746
+        self.assertGreater(self._p(95.0, M_S=20.0)[0], 150.0)                           # 0.754
+        self.assertAlmostEqual(self._p(90.0, M_S=20.0, M_T=20.0)[0], 115.40, places=1)
+        self.assertAlmostEqual(self._p(37.0, M_S=10.0, M_T=6.0, esquina=True)[0], 37.0, places=9)
+        self.assertGreater(self._p(37.5, M_S=10.0, M_T=6.0, esquina=True)[0], 75.0)
+
+    def test_si_una_cara_se_sale_de_la_zapata(self):
+        # sin la de adentro (S = 0.60): dos caras de 0.60; J_T = 0.1215 y J_S = 0.0305
+        V, fiVc = self._p(100.0, M_S=20.0, M_T=20.0, S=0.60)
+        self.assertAlmostEqual(fiVc, 68.72, places=1)
+        self.assertAlmostEqual(V, 161.6, places=0)
+        # solo queda la de adentro, cortada en 0.85: hacia ella no hay brazo, y va por flexión
+        V, fiVc = self._p(100.0, M_S=20.0, T=0.85)
+        self.assertAlmostEqual(V, 100.0, places=9)
+        self.assertAlmostEqual(fiVc, 48.68, places=1)
+
+    def _impreso(self, r, cual):
+        renglon = [m for m in r["memoria"] if f"punz. de {cual} con su momento" in m][0]
+        return float(re.search(r"con su momento: Vu (\d+\.\d)", renglon).group(1))
+
+    def test_cada_momento_llega_a_su_direccion(self):
+        """Lo que imprime la memoria es la cuenta de arriba con las cargas últimas y cada
+        momento en su lado: M1y va a lo largo de la viga si ella va en X."""
+        k = dict(PD1=63.0, PL1=27.0, PD2=63.0, PL2=27.0, L=5.0, t1=0.3, t2=0.3, sigma_t=2.5, hf=1.0, gamma_m=1.8)
+        Pu = 1.2 * 63 + 1.6 * 27
+        for eje, (a_S, a_T) in (("x", ("M1y", "M1x")), ("y", ("M1x", "M1y"))):
+            r = zapatas.zapata_conectada(**k, eje_t1=eje, **{a_S: 14.0, a_T: 5.0})
+            e, v = r["exterior"], r["viga"]
+            d = peraltes(e["h"], e["barras"], e["barras_transv"])[2]
+            V, fiVc = zapatas._punz_lindero(
+                Pu + 1.2 * 2.4 * v["b"] * v["h"] * (0.3 + d / 2), e["RNU"] / e["S1"] / e["T1"], 0.3, d * 100,
+                e["S1"], e["T1"], 210.0, M_S=14.0 * Pu / 90, M_T=5.0 * Pu / 90)
+            self.assertAlmostEqual(self._impreso(r, "borde"), V, delta=0.15, msg=eje)
+            self.assertLessEqual(V, fiVc * 1.001)
+        k = dict(PD=63.0, PL=27.0, PDx=90.0, PLx=40.0, Lx=6.0, t_x=0.4, PDy=90.0, PLy=40.0, Ly=6.0, t_y=0.4,
+                 t_esq=0.4, sigma_t=2.5, hf=1.0, gamma_m=1.8)
+        r = zapatas.zapata_esquinera(**k, Mex=2.0, Mey=9.0)
+        e = r["esquinera"]
+        d = peraltes(e["h"], e["barras_x"], e["barras_y"])[2]
+        w = sum(1.2 * 2.4 * r[v]["b"] * r[v]["h"] for v in ("viga_x", "viga_y"))
+        V, fiVc = zapatas._punz_lindero(Pu + w * (0.4 + d / 2), e["RNU"] / e["Lx"] / e["Ly"], 0.4, d * 100,
+                                        e["Lx"], e["Ly"], 210.0, esquina=True, M_S=9.0 * Pu / 90, M_T=2.0 * Pu / 90)
+        self.assertAlmostEqual(self._impreso(r, "esquina"), V, delta=0.15)
+        self.assertGreater(V, 1.02 * zapatas._punz_lindero(
+            Pu + w * (0.4 + d / 2), e["RNU"] / e["Lx"] / e["Ly"], 0.4, d * 100, e["Lx"], e["Ly"], 210.0, esquina=True)[0])
+
+    def test_la_exterior_y_la_esquinera_engrosan(self):
+        ext = dict(PD1=42.0, PL1=18.0, PD2=42.0, PL2=18.0, L=5.0, t1=0.3, t2=0.3, sigma_t=1.5, hf=1.5, gamma_m=1.8)
+        for kw in ({"M1x": 15.0}, {"M1x": -15.0}, {"M1y": 15.0, "eje_t1": "y"}):
+            r = zapatas.zapata_conectada(**ext, **kw)
+            self.assertTrue(r["exterior"]["cumple_cortante"], msg=kw)
+            self.assertIn("punz. de borde con su momento", " ".join(r["memoria"]))
+            sin = [f"{n}" for n in r["memoria"] if "punz. de borde" in n]
+            self.assertEqual(len(sin), 1)
+        self.assertNotIn("con su momento", " ".join(zapatas.zapata_conectada(**ext)["memoria"]))
+        esq = dict(PD=21.0, PL=9.0, PDx=25.2, PLx=10.8, Lx=6.0, t_x=0.3, PDy=25.2, PLy=10.8, Ly=6.0, t_y=0.3,
+                   t_esq=0.3, sigma_t=1.5, hf=1.5, gamma_m=1.8)
+        self.assertIn("punz. de esquina con su momento", " ".join(zapatas.zapata_esquinera(**esq, Mex=6.0, Mey=6.0)["memoria"]))
+        self.assertNotIn("con su momento", " ".join(zapatas.zapata_esquinera(**esq)["memoria"]))
 
 
 class TestPunzonamientoConMomento(unittest.TestCase):
