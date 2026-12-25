@@ -882,6 +882,95 @@ class TestLasZapatasCabenEntreLasColumnas(unittest.TestCase):
             self.assertEqual((a["Bx"], a["By"]), (1.45, 1.45))
 
 
+class TestElTanteoLlegaHastaElFinal(unittest.TestCase):
+    """Decir «no cumple presión» es decir que ninguna zapata de hasta 6 m pasa. Las tres se
+    rendían antes: la aislada y la exterior, cuando un lado llegaba a 6 m aunque el otro
+    pudiera crecer; la de esquina, en el primer paso que no mejoraba."""
+
+    def presion(self, P, Mx, My, Bx, By):
+        """σmax con toda la zapata comprimida; infinita si se despega."""
+        f = 6 * (abs(My) / P / Bx + abs(Mx) / P / By)
+        return P / (Bx * By) * (1 + f) if f <= 1.0001 else math.inf
+
+    def test_aislada(self):
+        for P, Mx, My, s in ((40.0, 12.0, 24.0, 3.0), (10.0, 1.0, 6.0, 12.0), (20.0, 15.0, 3.0, 6.0)):
+            r = zapata_aislada(0.8 * P, 0.2 * P, s, 1.2, 1.8, 0.3, 0.3, Mx=Mx, My=My)
+            self.assertTrue(r["cumple_presion"], (P, Mx, My, r["Bx"], r["By"]))
+            self.assertLessEqual(max(r["Bx"], r["By"]), 6.0)
+            self.assertLessEqual(self.presion(P, Mx, My, r["Bx"], r["By"]), r["sigma_n"] + 0.01)
+
+    def test_exterior_de_la_conectada(self):
+        """El lado a lo largo de la viga no pasa de la cara de la otra columna (4 m)."""
+        for P, M1x, M1y, s in ((10.0, 9.0, 1.0, 6.0), (20.0, 12.0, 2.0, 6.0), (20.0, 14.0, 9.0, 6.0)):
+            c = zapata_conectada(0.8 * P, 0.2 * P, 5 * P, P, 4.0, 0.3, 0.3, s, 1.2, 1.8,
+                                 M1x=M1x, M1y=M1y)
+            e = c["exterior"]
+            self.assertTrue(e["cumple_presion"], (P, M1x, M1y, e["S1"], e["T1"]))
+            self.assertLessEqual(e["S1"], 4.0)
+            self.assertLessEqual(e["T1"], 6.0)
+            self.assertLessEqual(self.presion(e["RN"], M1x, M1y, e["S1"], e["T1"]), c["sigma_n"] + 0.01)
+
+    def test_esquinera_con_despegue_parcial(self):
+        """Arrancaba en 0.80×0.80, ahí volcaba, y no probaba más. En los dos últimos el primer
+        paso no mejora y hay que seguir."""
+        for P, L, M, s in ((20.0, (7.0, 4.0), (12.0, 12.0), 3.0), (10.0, (7.0, 7.0), (9.0, 0.0), 3.0),
+                           (20.0, (5.0, 4.0), (18.0, 0.0), 3.0), (20.0, (5.0, 5.0), (14.0, 14.0), 12.0),
+                           (20.0, (5.0, 7.0), (24.0, 24.0), 6.0), (20.0, (7.0, 5.0), (18.0, 18.0), 6.0)):
+            r = zapata_esquinera(0.8 * P, 0.2 * P, 6 * P, 2 * P, L[0], 0.4, 6 * P, 2 * P, L[1], 0.4,
+                                 0.4, s, 1.2, 1.8, Mex=M[0], Mey=M[1], factor_sismo=1.33,
+                                 permite_despegue=True)
+            e = r["esquinera"]
+            self.assertTrue(e["cumple_presion"], (P, L, M, e["Lx"], e["Ly"]))
+            self.assertGreaterEqual(e["contacto"], 0.5)
+
+    def test_mejor_suelo_nunca_pide_mas_zapata(self):
+        def aislada(s, M, k):
+            r = zapata_aislada(16, 4, s, 1.2, 1.8, 0.3, 0.3, Mx=M, My=0.6 * M, **k)
+            return r["cumple_presion"], r["Bx"] * r["By"]
+
+        def conectada(s, M, k):
+            r = zapata_conectada(16, 4, 100, 20, 5.0, 0.3, 0.3, s, 1.2, 1.8, M1x=M, M1y=0.6 * M, **k)
+            return r["exterior"]["cumple_presion"], r["exterior"]["S1"] * r["exterior"]["T1"]
+
+        def esquinera(s, M, k):
+            r = zapata_esquinera(16, 4, 100, 20, 5.0, 0.3, 100, 20, 5.0, 0.3, 0.3, s, 1.2, 1.8,
+                                 Mex=M, Mey=0.6 * M, **k)
+            return r["esquinera"]["cumple_presion"], r["esquinera"]["Lx"] * r["esquinera"]["Ly"]
+        for funcion in (aislada, conectada, esquinera):
+            for M in (3.0, 8.0, 12.0):
+                for k in ({}, dict(factor_sismo=1.33, permite_despegue=True)):
+                    paso, area = False, math.inf
+                    for s in (1.0, 1.5, 2.5, 4.0, 8.0, 15.0):
+                        cumple, a = funcion(s, M, k)
+                        caso = (funcion.__name__, M, s, bool(k))
+                        self.assertTrue(cumple or not paso, caso)
+                        if cumple:
+                            self.assertLessEqual(a, 1.03 * area, caso)
+                            paso, area = True, a
+                    self.assertTrue(paso, caso)
+
+    def test_si_ninguna_pasa_llega_al_tope_en_los_dos_lados(self):
+        r = zapata_aislada(8, 2, 3.0, 1.2, 1.8, 0.3, 0.3, Mx=60, My=60)
+        self.assertEqual((r["Bx"], r["By"], r["cumple_presion"]), (6.0, 6.0, False))
+        e = zapata_conectada(8, 2, 100, 20, 4.0, 0.3, 0.3, 3.0, 1.2, 1.8, M1x=60, M1y=60)["exterior"]
+        self.assertEqual((e["S1"], e["T1"], e["cumple_presion"]), (4.0, 6.0, False))
+        e = zapata_esquinera(3, 1, 90, 30, 20.0, 0.4, 95, 32, 20.0, 0.4, 0.4, 2.0, 1.2, 1.8,
+                             Mex=40)["esquinera"]
+        self.assertEqual((e["Lx"], e["Ly"], e["cumple_presion"]), (6.0, 6.0, False))
+
+    def test_la_esquinera_que_no_pasa_entrega_la_que_menos_usa(self):
+        k = dict(PD=120, PL=30, PDx=600, PLx=60, Lx=5.0, t_x=0.4, PDy=600, PLy=60, Ly=5.0, t_y=0.4,
+                 t_esq=0.4, sigma_t=1.0, hf=1.2, gamma_m=1.8)
+        r = zapata_esquinera(**k)
+        e, w = r["esquinera"], [r[v]["b"] * r[v]["h"] * 2.4 for v in ("viga_x", "viga_y")]
+        self.assertFalse(e["cumple_presion"])
+
+        def usa(A, B):
+            return zapatas._equilibrio_esquina(150, A, B, 5.0, 5.0, (0.4, 0.4), *w)[0] / A / B
+        for dA, dB in ((0.05, 0), (0, 0.05), (-0.05, 0), (0, -0.05), (0.3, 0.3), (-0.3, -0.3)):
+            self.assertGreater(usa(e["Lx"] + dA, e["Ly"] + dB), usa(e["Lx"], e["Ly"]))
+
+
 class TestCumpleTodo(unittest.TestCase):
     """Un solo dato para saber si la zapata sirve."""
 

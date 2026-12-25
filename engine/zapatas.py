@@ -483,15 +483,14 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
         return _presion_ok(P, Mx, My, bx, by, sn_chk, permite_despegue, contacto_min)
 
     if Mx or My:                                # crecer RECTANGULAR por presión biaxial:
-        guard = 0                               # alarga la dirección con peor excentricidad
-        ok, chk = _acepta(Bx, By)
-        while not ok and Bx < LADO_MAX and By < LADO_MAX and guard < 220:
-            if chk["ex"] / Bx >= chk["ey"] / By:   # más excentricidad relativa en X → alarga X
+        ok, chk = _acepta(Bx, By)               # alarga la dirección con peor excentricidad
+        while not ok and min(Bx, By) < LADO_MAX:
+            # y si esa ya llegó al tope, la otra
+            if By >= LADO_MAX or Bx < LADO_MAX and chk["ex"] / Bx >= chk["ey"] / By:
                 Bx = round(Bx + 0.05, 2)
             else:
                 By = round(By + 0.05, 2)
             ok, chk = _acepta(Bx, By)
-            guard += 1
         pb = presion_biaxial(P, Mx, My, Bx, By)
     Az_prov = Bx * By
     # presión de diseño del cuerpo: si hay despegue, el PICO real (contacto parcial)
@@ -910,13 +909,16 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
 
         s, rn = S1, _RN(S1)
         t = _ceil5(max(rn / sn / s, l1 + 2 * VUELO_MIN))
-        if M1x or M1y:     # el momento puede despegar: agranda el lado que GOBIERNA
-            while not _ok1(rn, s, t) and max(s, t) < LADO_MAX:
-                if s + 0.05 <= s1_max and abs(_m1y) / s >= abs(_m1x) / t:
+        if M1x or M1y:     # el momento puede despegar: agranda el lado que GOBIERNA y, si
+            while not _ok1(rn, s, t):              # ese ya no puede, el otro
+                crece_s, crece_t = s + 0.05 <= min(s1_max, LADO_MAX) + 1e-9, t < LADO_MAX
+                if crece_s and (not crece_t or abs(_m1y) / s >= abs(_m1x) / t):
                     s = round(s + 0.05, 2)
                     rn = _RN(s)
-                else:
+                elif crece_t:
                     t = round(t + 0.05, 2)
+                else:
+                    break
         return s, t, rn
 
     # ── 2. Viga de conexión con últimas: crece hasta que alcanza ────────────
@@ -1177,8 +1179,10 @@ def zapata_esquinera(PD: float, PL: float,
         uso = R / (A * B) / sn
         if (Mex or Mey) and uso < math.inf:
             _, p = _presion_ok(R, Mex, Mey, A, B, sn_chk, permite_despegue, contacto_min)
+            if permite_despegue and not p["contacto"]:     # vuelca: que siga creciendo
+                return 1e6 * (p["ex"] / A + p["ey"] / B)
             uso = max(uso, p["smax"] / sn_chk,
-                      contacto_min / max(p["contacto"], 1e-9) if permite_despegue
+                      contacto_min / p["contacto"] if permite_despegue
                       else 6 * (p["ex"] / A + p["ey"] / B))
         return uso
 
@@ -1192,14 +1196,19 @@ def zapata_esquinera(PD: float, PL: float,
         raise ValueError(_MUY_JUNTAS)
     while True:
         w = [b * h * GAMMA_CONCRETO for b, h in vigas]
-        uso = _uso(A, B)
+        uso, sin_mejora = _uso(A, B), 0
+        mejor = uso, A, B
         while uso > 1:                    # agranda el lado que más alivia
             lados = [(a, b) for a, b in ((round(A + 0.05, 2), B), (A, round(B + 0.05, 2)))
                      if max(a, b) <= LADO_MAX]
-            mejor = min(((_uso(a, b), a, b) for a, b in lados), default=(math.inf, A, B))
-            if mejor[0] >= uso:           # más zapata es más palanca: ya no alivia
+            # más zapata es más palanca, y puede dejar de aliviar. Espera medio metro: con
+            # despegue parcial la presión no baja parejo y un paso peor no dice nada
+            if not lados or sin_mejora == 10:
+                uso, A, B = mejor
                 break
-            uso, A, B = mejor
+            uso, A, B = min((_uso(a, b), a, b) for a, b in lados)
+            sin_mejora = 0 if uso < mejor[0] else sin_mejora + 1
+            mejor = min(mejor, (uso, A, B))
         R, *H = _equilibrio_esquina(P, A, B, Lx, Ly, t, *w)
         wu = [cd * wi for wi in w]
         Ru, *Hu = _equilibrio_esquina(Pu, A, B, Lx, Ly, t, *wu)
