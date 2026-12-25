@@ -151,6 +151,59 @@ class TestMallaDeArribaDeLaEsquinera(unittest.TestCase):
         self.assertGreater(cumplen, 12)
 
 
+class TestAnclajeDeLaViga(unittest.TestCase):
+    """C.12.1.1: las barras de arriba se desarrollan a los dos lados de donde el momento es mayor, y
+    del lado del lindero no hay más que hasta el borde. No lo decía, y la mitad necesita gancho."""
+
+    def test_a_mano(self):
+        """Pu 60 y RNU 75 en 2.00 m, viga de 40×80 con 0.8 Tn/m: Xo = 60/(37.5 − 0.8) = 1.635, quedan 156
+        cm. La recta, con lo menor entre el costado y la mitad de lo que hay entre barras, y el 1.3 de
+        las de arriba (C.12.2.4(a)); el gancho, 0.24·fy/√f'c·db, sin el 0.7: al costado hay 5 cm y
+        C.12.5.3(a) pide 6.5. En la segunda son siete #8 y manda lo que hay entre ellas."""
+        for RNU, S1, manda in ((75.0, 2.0, "costado"), (66.0, 3.0, "entre barras")):
+            v, memo = zapatas._viga_conexion(60.0, RNU, S1, 0.8, 0.4, 0.4, 0.8, 210.0, 4200.0)
+            n, num = map(int, re.match(r"(\d+)Ø.*#(\d)", v["barras_sup"]).groups())
+            db = {4: 1.27, 5: 1.59, 6: 1.91, 7: 2.22, 8: 2.54}[num]
+            a, costado, entre = v["anclaje"], 4.95 + db / 2, (40 - 9.9 - db) / (n - 1) / 2
+            self.assertEqual(min((costado, "costado"), (entre, "entre barras"))[1], manda)
+            self.assertAlmostEqual(a["hay"], 60 / (RNU / S1 - 0.8) * 100 - 7.5, delta=0.01)
+            fy, raiz = 411.88, math.sqrt(20.594)
+            recta = 1.3 * fy * (1.0 if num > 6 else 0.8) / (1.1 * raiz * min(min(costado, entre) / db, 2.5)) * db
+            self.assertAlmostEqual(a["recta"], recta, delta=0.2)
+            self.assertAlmostEqual(a["gancho"], 0.24 * fy / raiz * db, delta=0.05)
+            self.assertEqual(a["forma"], "rectas" if a["recta"] <= a["hay"] else "con gancho")
+            self.assertIn(f"Barras de arriba hasta el lindero (C.12.1.1): {a['forma']}", " ".join(memo))
+
+    def test_las_tres_formas(self):
+        """La misma viga con la zapata cada vez más corta: el máximo se acerca al lindero."""
+        formas = {}
+        for RNU, S1 in ((75.0, 1.6), (110.0, 0.9), (180.0, 0.9)):               # Xo 1.30, 0.49 y 0.30
+            v, memo = zapatas._viga_conexion(60.0, RNU, S1, 0.8, 0.3, 0.4, 0.8, 210.0, 4200.0)
+            formas[v["anclaje"]["forma"]] = v["cumple_flexion"], memo[-2] + memo[-1]
+        self.assertEqual(list(formas), ["rectas", "con gancho", "no alcanza"])
+        self.assertTrue(formas["no alcanza"][0])                 # más viga no lo arregla: no la hace crecer
+        self.assertIn("⚠ agrandar la zapata o usar barras más delgadas", formas["no alcanza"][1])
+        self.assertNotIn("⚠", formas["con gancho"][1])
+
+    def test_la_que_no_se_puede_anclar_no_cumple(self):
+        """20.6 Tn en una zapata de 0.55 contra el lindero: el máximo queda a 0.51 y dos #7 piden 48
+        cm con gancho; hay 44."""
+        r = zapata_conectada(20.642, 0, 90, 30, L=5.293, t1=0.4975, t2=0.4, sigma_t=4.974, hf=1.5, gamma_m=1.8)
+        self.assertEqual(r["viga"]["anclaje"]["forma"], "no alcanza")
+        self.assertTrue(r["cumple_presion"] and r["cumple_cortante"] and r["cumple_flexion"])
+        self.assertFalse(r["cumple_todo"])
+
+    def test_lo_dicen_la_conectada_y_la_esquinera(self):
+        c = zapata_conectada(**HOJA)
+        e = zapata_esquinera(**TestEsquinera.KW)
+        for v in (c["viga"], e["viga_x"], e["viga_y"]):
+            self.assertIn(v["anclaje"]["forma"], ("rectas", "con gancho"))
+        self.assertEqual(" ".join(c["memoria"]).count("hasta el lindero (C.12.1.1)"), 1)
+        self.assertEqual(" ".join(e["memoria"]).count("hasta el lindero (C.12.1.1)"), 2)
+        for r in (c, e):                                          # y dicen lo que no se mira
+            self.assertIn("dentro de la columna del lindero (C.15.13.2)", " ".join(r["memoria"]))
+
+
 class TestMinimosDeLaViga(unittest.TestCase):
 
     def test_estribo_minimo(self):
@@ -1192,7 +1245,8 @@ class TestCumpleTodo(unittest.TestCase):
     def test_uno_solo_que_falle_alcanza(self):
         pasa = dict(cumple_presion=True, cumple_cortante=True, cumple_flexion=True,
                     cumple_arranques=True, solape=0.0)
-        si, no = dict(cabe=True), dict(cabe=False)
+        ancla, corta = dict(forma="con gancho"), dict(forma="no alcanza")
+        si, no = dict(cabe=True, anclaje=ancla), dict(cabe=False, anclaje=ancla)
         self.assertTrue(zapatas._cumple_todo(pasa, si, si))
         self.assertTrue(zapatas._cumple_todo({**pasa, "cumple_arranques": None}, si, si))
         for falla in (dict(cumple_presion=False), dict(cumple_cortante=False),
@@ -1200,6 +1254,7 @@ class TestCumpleTodo(unittest.TestCase):
             self.assertFalse(zapatas._cumple_todo(dict(pasa, **falla), si, si), msg=falla)
         self.assertFalse(zapatas._cumple_todo(pasa, si, no))
         self.assertFalse(zapatas._cumple_todo(pasa, no, si))
+        self.assertFalse(zapatas._cumple_todo(pasa, si, dict(cabe=True, anclaje=corta)))
 
     def test_la_aislada_que_solo_falla_por_flexion(self):
         capa = zapatas._capa

@@ -23,7 +23,7 @@ import math
 import re
 
 from engine import flexion, secciones
-from engine.despiece import (BARRAS, DB_CM, NUM_BARRA, _n_barras, barras_viga,
+from engine.despiece import (BARRAS, DB_CM, ESTRIBO_DE, NUM_BARRA, _n_barras, barras_viga,
                              cumple_cuantia_viga, ramas_viga)
 
 COMBO_NSR10 = (1.2, 1.6)
@@ -696,7 +696,26 @@ def _dice_viga(momento: bool, Aa: float | None) -> list[str]:
     return (["El momento de la columna del lindero lo aguantan enteros la zapata y la viga: no se "
              "sabe cuál de las dos lo toma."] if momento else []) + (
             ["Sin revisar: la fuerza axial de amarre de la viga (A.3.6.4.2). Falta Aa."]
-            if Aa is None else [])
+            if Aa is None else []) + [
+            "Sin revisar: que las barras de la viga desarrollen fy dentro de la columna del lindero "
+            "(C.15.13.2). Acá se anclan dentro de la zapata (C.21.12.3.1)."]
+
+
+def _anclaje_viga(barras: str, Xo: float, b_v: float, fc: float, fy: float) -> dict:
+    """Las barras de arriba de la viga de conexión, de donde el momento es mayor (a `Xo` metros del
+    lindero) hasta el borde: dentro de la zapata, como deja C.21.12.3.1. Llevan más de 30 cm de
+    concreto debajo (1.3, C.12.2.4(a)), y al costado menos de los 6.5 cm que piden los ganchos
+    para el 0.7 (C.12.5.3(a)). Largos en cm."""
+    m = re.match(r"(\d+)Ø.*#(\d)", barras)
+    if not m:                                             # no hay barras que alcancen
+        return {"forma": "no alcanza", "hay": Xo * 100 - 7.5, "recta": math.inf, "gancho": math.inf}
+    n, db = int(m[1]), _DB_CM[int(m[2])]
+    borde = 4.0 + ESTRIBO_DE + db / 2
+    cb = min(borde, (b_v * 100 - 2 * borde) / max(n - 1, 1) / 2)
+    hay, recta = Xo * 100 - 7.5, 1.3 * flexion.desarrollo_recto(db, fc, fy, cb)
+    gancho = flexion.desarrollo_con_gancho(db, fc, fy) / 0.7
+    return {"forma": "rectas" if recta <= hay else "con gancho" if gancho <= hay else "no alcanza",
+            "hay": hay, "recta": recta, "gancho": gancho}
 
 
 def _viga_conexion(Pu: float, RNU: float, S1: float, wvu: float, t1: float, b_v: float,
@@ -732,6 +751,12 @@ def _viga_conexion(Pu: float, RNU: float, S1: float, wvu: float, t1: float, b_v:
             f"{'' if cabe_v else _NO_CABE}"]
     if not flexion_v:
         memo.append(f"{_NO_FLEXION} esa viga: agrandar la sección.")
+    ancla = _anclaje_viga(prop_sup["texto"], Xo, b_v, fc, fy)
+    memo.append(f"Barras de arriba hasta el lindero (C.12.1.1): " + (
+        "rectas" if ancla["forma"] == "rectas" else
+        f"{ancla['forma']}, desde donde el momento es mayor piden {ancla['recta']:.0f} cm rectas o "
+        f"{ancla['gancho']:.0f} con gancho y hay {max(ancla['hay'], 0):.0f}"
+        + (" ⚠ agrandar la zapata o usar barras más delgadas" if ancla["forma"] == "no alcanza" else "")))
 
     # Cortante en la cara interior de la zapata exterior → DISEÑO de estribos. Más cerca de la
     # columna puede ser mayor, pero ahí lo toma el ancho entero de la zapata (C.11.11.1.1), que
@@ -747,7 +772,8 @@ def _viga_conexion(Pu: float, RNU: float, S1: float, wvu: float, t1: float, b_v:
     return {"b": b_v, "h": h_v, "Mu": round(Mu_v, 2), "Xo": round(Xo, 3),
             "As_sup": As_sup, "barras_sup": prop_sup["texto"],
             "As_inf": round(As_inf, 2), "barras_inf": prop_inf["texto"],
-            "T": T, "cabe": cabe_v, "cumple_flexion": flexion_v,
+            "T": T, "cabe": cabe_v, "anclaje": ancla,
+            "cumple_flexion": flexion_v,
             "cumple_cortante": est_v["seccion_ok"],
             "Vu": round(abs(V2u), 2), "phiVc": round(PHI_CORTE * Vc_v, 2),
             "corte_ok": abs(V2u) <= PHI_CORTE * Vc_v, "barras_transv": est_v["texto"],
@@ -846,10 +872,10 @@ def _zapata_interior(nombre: str, PD2: float, PL2: float, combo: tuple, H_D: flo
 
 def _cumple_todo(r: dict, *vigas) -> bool:
     """Los chequeos de la zapata, que no se monte sobre la vecina y que las barras de cada viga
-    entren en una capa."""
+    entren en una capa y se puedan anclar en el lindero."""
     return (r["cumple_presion"] and r["cumple_cortante"] and r["cumple_flexion"]
             and r["cumple_arranques"] is not False and r["solape"] == 0
-            and all(v["cabe"] for v in vigas))
+            and all(v["cabe"] and v["anclaje"]["forma"] != "no alcanza" for v in vigas))
 
 
 def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
