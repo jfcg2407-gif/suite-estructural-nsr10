@@ -12,8 +12,9 @@ juntan, con las barras que quedaron puestas:
   · Cortante de la columna con los momentos de sus dos extremos: los probables en DES
     (C.21.6.5) y los nominales en DMO (C.21.3.3.2).
 
-Cada llamada mira una dirección. Los estribos del nudo no salen de acá: en DES siguen los de
-la zona ℓo de la columna (C.21.7.3.1) y en DMO van los de C.11.10.
+  · Los estribos de la columna dentro del nudo, y lo que pesan (C.21.7.3 y C.11.10).
+
+Las revisiones miran una dirección por llamada.
 
 Puro. kN, m, kN·m y MPa; secciones y barras en cm, acero en cm².
 """
@@ -24,7 +25,8 @@ import re
 
 from engine.cortante_viga import (PHI_V, PHI_V_FRAGIL, es_nivel_des, raiz_fc_mpa, vn_necesario,
                                   vs_maximo)
-from engine.despiece import BARRAS, DB_CM, ESTRIBOS, NUM_BARRA, _dims_cm, _largo_m
+from engine.despiece import (BARRAS, DB_CM, ESTRIBOS, NOMBRE_ESTRIBO, NUM_BARRA, _dims_cm,
+                             _floor_cm, _largo_m, estribos_columna)
 from engine.flexion import ECU, KGCM2_POR_MPA, beta1, revisar_materiales, revisar_numeros
 
 ES_MPA = 200_000.0         # C.8.5.2
@@ -250,6 +252,41 @@ def revisar_nudo(columna: dict, izq: dict | None, der: dict | None, Pu_kN, Pu_su
                                         for v in (izq, der)) else []
     return r | {"no_cumple": no_cumple, "falta": falta,
                 "cumple_todo": False if no_cumple else None if falta else True}
+
+
+def estribos_nudo(columna: dict, vigas_x, vigas_y=(), *, fc: float, fyt: float,
+                  nivel: str = "DES") -> dict:
+    """Los estribos de la columna en la altura del nudo, que no están en el peso de la columna:
+    ahí el largo es el libre. `vigas_x` y `vigas_y` = las secciones, o las filas de `despiece`,
+    de las vigas que llegan en cada dirección.
+
+    DES (C.21.7.3): siguen los de confinamiento de ℓo. Si llegan vigas por los cuatro lados y
+    cada una mide de ancho tres cuartos de la columna, alcanza con la mitad del Ash y hasta 15 cm
+    de separación, en la altura de la viga más baja.
+    DMO: también siguen los de ℓo. La norma pide menos, el mínimo de la ecuación C.11-13
+    (C.21.3.5.12 y C.11.10.2)."""
+    b, h = _dims_cm(columna.get("seccion", ""))
+    n, num = _leer_barras(columna.get("propuesta"))
+    estribo = int(columna.get("estribo") or 3)
+    en_x, en_y = ([_dims_cm(v.get("seccion", "") if isinstance(v, dict) else v) for v in vigas]
+                  for vigas in (vigas_x, vigas_y))
+    if not en_x + en_y:
+        raise ValueError("Al nudo no le llega ninguna viga.")
+    altos = [alto for _, alto in en_x + en_y]
+    est = estribos_columna(0.0, b, h, BARRA[num][1], 3.0, fc=fc, fyt=fyt, n_long=n, nivel=nivel,
+                           estribo=estribo)
+    s = s_bajo = est["s_conf_cm"]
+    mitad = (es_nivel_des(nivel) and len(en_x) == len(en_y) == 2
+             and all(bv >= 0.75 * h - 1e-9 for bv, _ in en_x)
+             and all(bv >= 0.75 * b - 1e-9 for bv, _ in en_y))
+    if mitad:
+        s_bajo = _floor_cm(min(2 * est["s_ash_cm"], 15.0))
+    juegos = math.ceil(min(altos) / s_bajo) + math.ceil((max(altos) - min(altos)) / s)
+    texto = f"{NOMBRE_ESTRIBO[estribo]}: @{s_bajo:g} en {min(altos):g} cm de nudo"
+    if max(altos) > min(altos):
+        texto += f" y @{s:g} en los otros {max(altos) - min(altos):g}"
+    return {"texto": texto, "s_cm": s_bajo, "mitad": mitad, "juegos": juegos,
+            "kg": round(juegos * est["kg_juego"], 1)}
 
 
 # ── La columna ──────────────────────────────────────────────────────────────

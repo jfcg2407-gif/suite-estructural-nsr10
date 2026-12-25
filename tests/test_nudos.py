@@ -473,6 +473,78 @@ class TestCortanteDeLaColumna(unittest.TestCase):
                 self.cortante(600, L=L)
 
 
+class TestEstribosDelNudo(unittest.TestCase):
+    """C.21.7.3. El peso de los estribos de la columna es el de la altura libre: los del nudo, un
+    20 % más, no estaban en ningún lado.
+
+    C40x40 con 8 #6 y f'c 28, 3×3 ramas de Ø3/8", a mano: núcleo de 32 cm y Ash/(s·bc) =
+    0.3·(1600/1024 − 1)·28/420 = 0.01125, así que s = 3·0.71/(32·0.01125) = 5.92 cm. Un juego son el
+    estribo, 1.43 m, y dos ganchos de 0.47 m: 1.32 kg."""
+
+    def nudo(self, x, y, c=None, **k):
+        return nudos.estribos_nudo(c or col(), x, y, **{"fc": 28, "fyt": 420, **k})
+
+    def test_los_de_lo_seguidos(self):
+        r = self.nudo(["V30x50"], ["V30x50"])
+        self.assertEqual((r["s_cm"], r["juegos"], r["mitad"]), (5.0, 10, False))
+        self.assertAlmostEqual(r["kg"], 10 * (1.43 + 2 * 0.47) * 0.557, delta=0.05)
+        self.assertIn("@5 en 50 cm", r["texto"])
+
+    def test_la_mitad_con_vigas_en_los_cuatro_lados(self):
+        """Dos veces 5.92 son 11.8: cada 10 cm. Con f'c 24, dos veces 6.90: cada 12.5, aunque en ℓo
+        vayan cada 5."""
+        r = self.nudo(["V30x50"] * 2, ["V30x50"] * 2)
+        self.assertEqual((r["s_cm"], r["juegos"], r["mitad"]), (10.0, 5, True))
+        self.assertEqual(self.nudo(["V30x50"] * 2, ["V30x50"] * 2, fc=24)["s_cm"], 12.5)
+
+    def test_los_ganchos_dependen_de_las_barras(self):
+        """Con 4 barras no hay dónde enganchar: un juego es solo el estribo."""
+        self.assertAlmostEqual(self.nudo(["V30x50"], [], col(n=4, num=8))["kg"], 10 * 1.43 * 0.557, delta=0.05)
+
+    def test_cuando_no_alcanza_para_la_mitad(self):
+        """Falta un lado, o una viga no llega a tres cuartos del ancho, o es DMO."""
+        x4 = ["V30x50"] * 2
+        for x, y, k in ((x4, x4[:1], {}), (x4[:1], x4, {}), (["V30x50", "V29x50"], x4, {}),
+                        (x4, ["V30x50", "V29x50"], {}), (x4, x4, {"nivel": "DMO"})):
+            self.assertFalse(self.nudo(x, y, **k)["mitad"])
+        angosta = col("C40x30", 8)                  # las de X tapan el lado de 30 y las de Y, el de 40
+        self.assertTrue(self.nudo(["V25x50"] * 2, x4, angosta)["mitad"])
+        self.assertFalse(self.nudo(x4, ["V25x50"] * 2, angosta)["mitad"])
+
+    def test_no_pasa_de_15_cm(self):
+        """C70x70 con 24 #6 y f'c 21, 4×4 ramas: 0.3·(4900/3844 − 1) = 0.082, así que manda 0.09 y
+        s = 4·0.71/(62·0.0045) = 10.2 cm. Para la mitad serían 20."""
+        x4 = ["V55x50"] * 2
+        self.assertEqual(self.nudo(x4, x4, col("C70x70", 24), fc=21)["s_cm"], 15.0)
+
+    def test_vigas_de_distinta_altura(self):
+        """La mitad va solo en la altura de la más baja (C.21.7.3.2): 4 juegos cada 10 y 4 cada 5."""
+        r = self.nudo(["V30x60"] * 2, ["V30x40"] * 2)
+        self.assertEqual(r["juegos"], 4 + 4)
+        self.assertIn("@10 en 40 cm de nudo y @5 en los otros 20", r["texto"])
+        self.assertEqual(self.nudo(["V30x60"], ["V30x40"])["juegos"], 12)
+
+    def test_en_dmo_los_de_lo(self):
+        c = col()
+        lo = despiece.estribos_columna(0, 40, 40, 1.91, 3.0, fc=28, n_long=8, nivel="DMO")
+        self.assertEqual(self.nudo(["V30x50"], [], c, nivel="DMO")["s_cm"], lo["s_conf_cm"])
+
+    def test_con_estribo_de_media(self):
+        tres, cuatro = (self.nudo(["V30x50"], [], col(estribo=e)) for e in (3, 4))
+        self.assertIn('Ø1/2" (#4)', cuatro["texto"])
+        self.assertGreater(cuatro["s_cm"], tres["s_cm"])
+
+    def test_entran_las_filas_del_despiece_y_su_resumen(self):
+        c = despiece.procesar_columnas([{"seccion": "C40x40", "L": 2.5, "As_pmm_m2": 20e-4}], fc=28)[0]
+        r = self.nudo([viga()], [viga()], c)
+        self.assertEqual(r, self.nudo(["V30x50"], ["V30x50"], c))
+        sin, con = (despiece.resumen_acero([f], [], fc=28, fy=420)["total_kg"]
+                    for f in (c, {**c, "kg_estribos_nudo": r["kg"]}))
+        self.assertAlmostEqual(con - sin, r["kg"], delta=0.11)
+        with self.assertRaisesRegex(ValueError, "ninguna viga"):
+            self.nudo([], [], c)
+
+
 class TestHuecosDeLaTabla(unittest.TestCase):
     """Las filas suelen venir de una tabla: lo que falta llega como NaN."""
     NAN = float("nan")

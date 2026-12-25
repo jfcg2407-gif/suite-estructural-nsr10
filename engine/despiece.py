@@ -325,6 +325,7 @@ def estribos_columna(Av_m2m: float, b_cm: float, h_cm: float,
       alto (C.11.4.5.3).
     `n_long` = nº de barras longitudinales; con él y `db_long_cm` se ajustan las ramas
     (`ramas_columna`).
+    `kg` = los de la altura libre `L_m`; los del nudo salen de `nudos.estribos_nudo`.
     `cumple_confinamiento` es False si el estribo a 5 cm no da el Ash o si las ramas
     quedan a más de 35 cm (C.21.6.4.2 y C.21.3.5.8). `cumple_cortante`, como en
     `estribos_viga`, con el lado menor de ancho: el Av no dice en qué dirección va. El
@@ -392,7 +393,7 @@ def estribos_columna(Av_m2m: float, b_cm: float, h_cm: float,
         "s_ash_cm": round(s_ash, 2), "cumple_confinamiento": cumple_confinamiento,
         "s_req_cortante_cm": round(s_cort, 2),
         "cumple_cortante": cumple_cortante,
-        "kg": round(n_est * long_set * kg_m, 1),
+        "kg": round(n_est * long_set * kg_m, 1), "kg_juego": round(long_set * kg_m, 3),
     }
 
 
@@ -802,6 +803,8 @@ def resumen_acero(cols_proc: list[dict], vigas_proc: list[dict], fc: float = FC_
     calcula el peso de los TRASLAPOS clase B aparte (`kg_traslapos`): columnas
     +1 empalme por piso, vigas +1 empalme por corrida (sup e inf). El total con
     empalmes (cantidad de COMPRA) va en `total_con_traslapos`.
+    Los estribos de los nudos entran si la columna trae `kg_estribos_nudo`, el `kg` de
+    `nudos.estribos_nudo`.
     """
     kg_por_barra: dict[str, float] = {}
     kg_lap = 0.0
@@ -838,7 +841,8 @@ def resumen_acero(cols_proc: list[dict], vigas_proc: list[dict], fc: float = FC_
 
     # Estribos (ya calculados por elemento; no llevan traslapo). Los de viga son todos Ø3/8"
     for num, nombre in NOMBRE_ESTRIBO.items():
-        kg_est = sum(float(e.get("kg_estribos", 0)) for e in cols_proc + vigas_proc
+        kg_est = sum(float(e.get("kg_estribos", 0)) + float(e.get("kg_estribos_nudo", 0))
+                     for e in cols_proc + vigas_proc
                      if e.get("estribo", 3) == num)
         if kg_est > 0:
             kg_por_barra[f"{nombre} estribos"] = kg_est   # sin redondear → cuadra con el BIM al gramo
