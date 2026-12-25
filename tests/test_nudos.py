@@ -473,6 +473,33 @@ class TestCortanteDeLaColumna(unittest.TestCase):
                 self.cortante(600, L=L)
 
 
+class TestHuecosDeLaTabla(unittest.TestCase):
+    """Las filas suelen venir de una tabla: lo que falta llega como NaN."""
+    NAN = float("nan")
+
+    def test_en_las_vigas_es_como_no_tener_el_dato(self):
+        hueco = viga(losa=self.NAN, bf_cm=self.NAN, hf_cm=self.NAN, borde_cm=self.NAN)
+        a, b = (nudos.revisar_nudo(col("C60x60", 16), v, v, 600, 400, fc=21, fy=420)
+                for v in (hueco, viga(losa=None)))
+        self.assertEqual(a, b)
+        self.assertEqual(a["falta"], ["acero de la losa"])
+        with self.assertRaisesRegex(ValueError, "As_losa_cm2 = -3"):
+            nudos.revisar_nudo(col(), viga(losa=-3.0), None, 600, 400, fc=21, fy=420)
+
+    def test_en_los_cortantes_no(self):
+        for k in (dict(Vu_kN=self.NAN), dict(V_omega_kN=self.NAN), dict(M_vigas_kNm=(self.NAN, None)),
+                  dict(M_vigas_kNm=(None, self.NAN))):
+            with self.assertRaisesRegex(ValueError, "hace falta un número"):
+                nudos.cortante_columna(col("C40x40", 12), 2.5, 600, fc=21, fy=420, **k)
+
+    def test_la_gravedad_de_la_viga_des(self):
+        """`Vg_kN` en NaN es no tenerla: va el camino del lado seguro."""
+        fila = {"seccion": "V30x50", "L": 4.0, "As_top_m2": 12e-4, "As_bot_m2": 7e-4, "Av_m2m": 9e-4}
+        sin, hueco = (despiece.procesar_vigas([f], fc=21, fy=420)[0]["Av_diseno_m2m"]
+                      for f in (fila, {**fila, "Vg_kN": self.NAN}))
+        self.assertEqual(sin, hueco)
+
+
 class TestConElDespiece(unittest.TestCase):
     """De punta a punta: las filas de `despiece` entran tal cual."""
 

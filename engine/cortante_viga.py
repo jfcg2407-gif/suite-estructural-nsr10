@@ -22,7 +22,7 @@ Puro. M en kN·m, longitudes en m, f'c/fy en MPa, V en kN.
 """
 import math
 
-from engine.flexion import revisar_materiales
+from engine.flexion import revisar_materiales, revisar_numeros
 
 PHI_V = 0.75
 PHI_V_FRAGIL = 0.60       # C.9.3.4(a): falla por cortante antes que por flexión
@@ -159,15 +159,18 @@ def disenar_cortante(As_sup, As_inf, b_m, h_m, L_m, fc=28.0, fy=420.0,
     """
     es_des = es_nivel_des(nivel)
     factor_fy = 1.25 if es_des else 1.0
+    revisar_numeros({"Vg_kN": Vg_kN, "V2max_kN": V2max_kN or 0.0}, As_sup=As_sup, As_inf=As_inf,
+                    b_m=b_m, h_m=h_m, L_m=L_m, recub=recub)
+    if not (b_m > 0 and L_m > 0 and h_m > recub):
+        raise ValueError(f"No hay viga de {b_m:g}×{h_m:g} m con {L_m:g} m de luz: va en metros.")
     d_m = max(h_m - recub, 0.1)
     d, b = d_m * 1000.0, b_m * 1000.0          # mm
-    luz = float(L_m or 4.0)
-    ln = max(luz, 1.0)                         # la del Ve, con un piso de 1 m
+    luz = float(L_m)
 
     Mpr_neg = momento_probable(As_sup, b_m, d_m, fc, fy, factor_fy)
     Mpr_pos = momento_probable(As_inf, b_m, d_m, fc, fy, factor_fy)
-    V_cap = (Mpr_neg + Mpr_pos) / ln           # cortante sísmico por capacidad (kN)
-    Vg_abs = abs(float(Vg_kN or 0.0))
+    V_cap = (Mpr_neg + Mpr_pos) / luz          # cortante sísmico por capacidad (kN)
+    Vg_abs = abs(float(Vg_kN))
     Ve = V_Mn = V_cap + Vg_abs                 # en DES, con Mpr: más que con Mn
     ruta = "capacidad"
     Ve_2E = None

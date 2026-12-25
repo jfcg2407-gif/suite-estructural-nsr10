@@ -133,6 +133,7 @@ def empuje_activo(H: float, gamma: float, phi_grados: float = 0.0,
         hw:          nivel del agua sobre el fondo de H [m]; 0 = sin agua
         gamma_sat:   peso específico del relleno saturado [Tn/m³]; obligatorio con agua
     """
+    flexion.revisar_numeros(H=H, gamma=gamma, q=q, hw=hw)
     if H <= 0:
         raise ValueError("H debe ser > 0")
     _validar_agua(H, hw, gamma, gamma_sat)
@@ -207,6 +208,11 @@ def pesos_muro(H: float, t_zapata: float, L_base: float, a_punta: float,
         altura_agua: nivel del agua sobre el fondo de la zapata [m]; 0 = sin agua
         gamma_sat:   peso específico del relleno saturado [Tn/m³]; obligatorio con agua
     """
+    flexion.revisar_numeros(H=H, t_zapata=t_zapata, L_base=L_base, a_punta=a_punta,
+                            t_pantalla=t_pantalla, gamma_relleno=gamma_relleno,
+                            gamma_concreto=gamma_concreto, q=q)
+    if min(t_zapata, t_pantalla) <= 0:
+        raise ValueError("t_zapata y t_pantalla deben ser > 0")
     h_pantalla = H - t_zapata
     if h_pantalla <= 0:
         raise ValueError("t_zapata no puede ser mayor o igual que H")
@@ -298,10 +304,18 @@ def _validar_agua(H: float, hw: float, gamma: float, gamma_sat: float | None) ->
                              f"({gamma}) ni que el del agua ({GAMMA_AGUA})")
 
 
-def _exigir_cimentacion(d_llave: float, phi: float | None, gamma: float | None) -> None:
+def _exigir_cimentacion(d_llave: float, phi: float | None, gamma: float | None,
+                        **suelo) -> None:
+    """Los datos del suelo de cimentación (`suelo`), y los de la llave si la hay."""
+    flexion.revisar_numeros(d_llave=d_llave, **suelo)
     if d_llave > 0 and (phi is None or gamma is None):
         raise ValueError("la llave empuja contra el suelo de cimentación: faltan "
                          "phi_cimentacion y gamma_cimentacion")
+
+
+def _revisar_kh(kh: float, kv: float) -> None:
+    """`kh` va sin signo, porque el sismo empuja hacia afuera; `kv` sí lo lleva."""
+    flexion.revisar_numeros({"kv": kv}, kh=kh)
 
 
 def _sin_sismo_con_agua(kh: float, hw: float) -> None:
@@ -385,7 +399,9 @@ def verificar(H: float, t_zapata: float, L_base: float, a_punta: float,
                           está bajo el agua); `cohesion` también es la de ese suelo
     """
     _validar_agua(H, altura_agua, gamma_relleno, gamma_sat)
-    _exigir_cimentacion(d_llave, phi_cimentacion, gamma_cimentacion)
+    _exigir_cimentacion(d_llave, phi_cimentacion, gamma_cimentacion, sigma_adm=sigma_adm,
+                        mu_friccion=mu_friccion, D_empotramiento=D_empotramiento,
+                        cohesion=cohesion, q=q)
     llave = llave_cortante(d_llave, 0.0, gamma_cimentacion, phi_cimentacion, cohesion)
     act = empuje_activo(H, gamma_relleno, phi_grados, q=q, ka=ka,
                         hw=altura_agua, gamma_sat=gamma_sat)
@@ -945,6 +961,7 @@ def kae_mononobe_okabe(phi_grados: float, kh: float, kv: float = 0.0,
     if kv >= 1.0:
         raise ValueError("kv >= 1 no tiene sentido físico")
 
+    _revisar_kh(kh, kv)
     theta = math.atan(kh / (1.0 - kv))
     phi = math.radians(phi_grados)
     delta = math.radians(delta_grados)
@@ -981,6 +998,7 @@ def kpe_mononobe_okabe(phi_grados: float, kh: float, kv: float = 0.0) -> dict:
     if kv >= 1.0:
         raise ValueError("kv >= 1 no tiene sentido físico")
 
+    _revisar_kh(kh, kv)
     theta = math.atan(kh / (1.0 - kv))
     phi = math.radians(phi_grados)
     if phi < theta:
@@ -1071,7 +1089,9 @@ def verificar_sismo(H: float, t_zapata: float, L_base: float, a_punta: float,
         raise ValueError("con sismo no hay empuje del agua (Mononobe-Okabe no lo incluye): "
                          "no se calcula con altura_agua > 0")
     kpe = None
-    _exigir_cimentacion(d_llave, phi_cimentacion, gamma_cimentacion)
+    _exigir_cimentacion(d_llave, phi_cimentacion, gamma_cimentacion, sigma_adm=sigma_adm,
+                        mu_friccion=mu_friccion, D_empotramiento=D_empotramiento,
+                        cohesion=cohesion, q=q)
     if d_llave > 0:
         pasivo = kpe_mononobe_okabe(phi_cimentacion, kh, kv)
         kpe = pasivo["kpe"]

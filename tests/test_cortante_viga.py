@@ -401,6 +401,26 @@ class TestPhiDeLaVigaFragil(unittest.TestCase):
             self.assertEqual((r["phi"], round(1000 * r["s_resto_m"])), (phi, s))
 
 
+class TestDatosDeLaViga(unittest.TestCase):
+    BIEN = dict(As_sup=11.0, As_inf=6.0, b_m=0.30, h_m=0.50, L_m=5.0, fc=28, fy=420, Vg_kN=30.0)
+
+    def test_un_hueco_o_un_signo_no_pasan(self):
+        """Con `Vg_kN` en NaN, que es como llega una celda vacía, la gravedad no se contaba y salía
+        «cumple». Con `L_m` en 0 tomaba 4 m."""
+        for k, malos in (("Vg_kN", (float("nan"), None)), ("As_sup", (float("nan"), -11.0)),
+                         ("As_inf", (float("nan"), -6.0)), ("b_m", (0, -0.3, float("nan"))),
+                         ("h_m", (0, 0.05, float("nan"))), ("L_m", (0, None, -5.0, float("nan"))),
+                         ("V2max_kN", (float("nan"),))):
+            for v in malos:
+                with self.assertRaises(ValueError, msg=(k, v)):
+                    disenar_cortante(**{**self.BIEN, "nivel": "DMO", k: v})
+
+    def test_una_luz_de_menos_de_un_metro_cuenta_como_es(self):
+        """El cortante de los momentos se partía por 1 m aunque la luz fuera de 0.60."""
+        a, b = (disenar_cortante(**{**self.BIEN, "L_m": L, "Vg_kN": 0.0}) for L in (0.6, 1.2))
+        self.assertAlmostEqual(a["V_cap"], 2 * b["V_cap"], delta=0.2)
+
+
 class TestRuta2E(unittest.TestCase):
     """DMO C.21.3.3: Ve = MENOR entre (a) capacidad con Mn y (b) combos con el
     sismo DUPLICADO (2·V2max − Vg). La (b) salva las vigas de LUZ CORTA, donde

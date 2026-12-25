@@ -21,7 +21,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from engine import flexion
+import numpy as np
+
+from engine import flexion, muro_contencion, zapatas
 from engine.muro_contencion import _as_flexion as as_muro
 from engine.zapatas import _as_flexion as as_zapata
 
@@ -243,6 +245,61 @@ class TestChequeoConLasDosCaras(unittest.TestCase):
                                       As_comp_cm2=5.0, d_comp_cm=6.0)["As_max_cm2"]
         self.assertAlmostEqual(sola, 31212 / 4200, places=2)
         self.assertAlmostEqual(con, (31212 - 5100) / 4200, places=2)
+
+
+class TestDatosQueNoSonNumeros(unittest.TestCase):
+    """Un dato imposible se rechaza diciendo cuál es. Antes, un desplante de −1.50 m le sumaba
+    capacidad al suelo y un NaN se perdía en un `max`, y salía «cumple»."""
+
+    def test_no_es_un_numero(self):
+        for v in (None, float("nan"), float("inf"), "50", "1,5"):
+            for k in (dict(hf=v), dict(libres={"hf": v})):
+                with self.assertRaisesRegex(ValueError, "hf = .*hace falta un número"):
+                    flexion.revisar_numeros(**k)
+
+    def test_el_signo(self):
+        with self.assertRaisesRegex(ValueError, "hf = -1.5: va sin signo"):
+            flexion.revisar_numeros(hf=-1.5)
+        flexion.revisar_numeros({"Mx": -3.0, "P": 0}, hf=0, q=np.float64(2.0), n=np.int64(3))
+
+    def test_en_las_zapatas(self):
+        suelo = dict(sigma_t=2.0, hf=1.5, gamma_m=1.8, s_piso=0.4)
+        aislada = dict(PD=50.0, PL=20.0, t1=0.4, t2=0.4, Mx=3.0, My=2.0, **suelo)
+        conectada = dict(PD1=30.0, PL1=10.0, PD2=50.0, PL2=20.0, L=5.0, t1=0.4, t2=0.4, M1x=1.0,
+                         M1y=1.0, M2x=1.0, M2y=1.0, **suelo)
+        esquinera = dict(PD=15.0, PL=5.0, PDx=50.0, PLx=20.0, Lx=5.0, t_x=0.4, PDy=50.0, PLy=20.0,
+                         Ly=5.0, t_y=0.4, t_esq=0.4, Mex=1.0, Mey=1.0, Mxx=1.0, Mxy=1.0, Myx=1.0,
+                         Myy=1.0, **suelo)
+        for funcion, base in ((zapatas.zapata_aislada, aislada), (zapatas.zapata_conectada, conectada),
+                              (zapatas.zapata_esquinera, esquinera)):
+            self.assertTrue(funcion(**base)["cumple_todo"])
+            for k in base:
+                with self.assertRaises(ValueError, msg=(funcion.__name__, k)) as e:
+                    funcion(**{**base, k: float("nan")})
+                self.assertRegex(str(e.exception), "hace falta un número|lados de la columna")
+                if not k.startswith("M"):                       # los momentos sí llevan signo
+                    with self.assertRaises(ValueError, msg=(funcion.__name__, k)):
+                        funcion(**{**base, k: -base[k]})
+
+    def test_la_muerta_que_tira_no_se_tapa_con_la_viva(self):
+        with self.assertRaisesRegex(ValueError, "hacia arriba"):
+            zapatas.zapata_aislada(-5.0, 20.0, sigma_t=2.0, hf=1.5, gamma_m=1.8)
+
+    def test_en_los_muros(self):
+        base = dict(H=4.0, t_zapata=0.5, L_base=3.8, a_punta=0.8, t_pantalla=0.35, gamma_relleno=1.8,
+                    phi_grados=30.0, sigma_adm=20.0, mu_friccion=0.45, q=1.0, gamma_concreto=2.4,
+                    D_empotramiento=1.0, cohesion=0.0)
+        for funcion, k0 in ((muro_contencion.verificar, {}), (muro_contencion.verificar_sismo, {"kh": 0.1})):
+            caso = {**base, **k0}
+            self.assertTrue(funcion(**caso)["cumple_todo"], msg=funcion.__name__)
+            for k in caso:
+                for v in (float("nan"), -1.0) + ((0.0,) if k in ("t_zapata", "t_pantalla") else ()):
+                    with self.assertRaises(ValueError, msg=(funcion.__name__, k, v)):
+                        funcion(**{**caso, k: v})
+        with self.assertRaisesRegex(ValueError, "q = -1"):
+            muro_contencion.empuje_activo(4.0, 1.8, 30.0, q=-1.0)
+        with self.assertRaisesRegex(ValueError, "kh = -0.1"):
+            muro_contencion.kpe_mononobe_okabe(30.0, -0.1)
 
 
 if __name__ == "__main__":

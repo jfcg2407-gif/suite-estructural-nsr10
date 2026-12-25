@@ -71,6 +71,7 @@ def presion_neta(sigma_t: float, hf: float, gamma_m: float,
 def _sigma_n(sigma_t: float, hf: float, gamma_m: float, s_piso: float, *cargas) -> float:
     """σn para dimensionar. Sin suelo que alcance o con una columna que tira hacia arriba no
     hay zapata que calcular."""
+    flexion.revisar_numeros({"sigma_t": sigma_t}, hf=hf, gamma_m=gamma_m, s_piso=s_piso)
     sn = presion_neta(sigma_t, hf, gamma_m, s_piso)
     if sn < 1e-6:
         raise ValueError(f"el suelo no aguanta ni el relleno y el piso: σn = {sn:.1f} Tn/m²")
@@ -462,8 +463,10 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
     revisa cómo pasa la carga a la zapata y el alto crece hasta que se desarrollan (C.15.8)."""
     mem: list[str] = []
     cd, cl = combo
+    flexion.revisar_numeros({"PD": PD, "Mx": Mx, "My": My}, PL=PL)
+    t1, t2 = _lados((t1, t2))
     P = PD + PL
-    sn = _sigma_n(sigma_t, hf, gamma_m, s_piso, P)
+    sn = _sigma_n(sigma_t, hf, gamma_m, s_piso, PD, P)
     Pu = cd * PD + cl * PL
     mem.append(f"σn = {sigma_t:g}·10 − {hf:g}·{gamma_m:g} − {s_piso:g} = "
                f"{sn:.1f} Tn/m² · P = {P:.1f} Tn · Pu = {cd}·{PD:g}+{cl}·{PL:g}"
@@ -614,7 +617,7 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
 def _lados(t) -> tuple[float, float]:
     """(en X, en Y) [m] de una columna: un número es una cuadrada y un par, una rectangular."""
     lados = tuple(map(float, t)) if isinstance(t, (tuple, list)) else (float(t), float(t))
-    if len(lados) != 2 or min(lados) <= 0:
+    if len(lados) != 2 or not all(0 < lado < math.inf for lado in lados):
         raise ValueError(f"Los lados de la columna van en metros, uno o dos (en X y en Y): {t}")
     return lados
 
@@ -871,11 +874,13 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     """
     mem: list[str] = []
     cd, cl = combo
+    flexion.revisar_numeros({"PD1": PD1, "PD2": PD2, "L": L, "M1x": M1x, "M1y": M1y,
+                             "M2x": M2x, "M2y": M2y}, PL1=PL1, PL2=PL2)
     P1, P2 = PD1 + PL1, PD2 + PL2
     t2 = _lados(t2)
     # lados de cada columna a lo largo de la viga, y el de la exterior a lo largo del lindero
     (a1, l1), a2 = (_lados(t1), t2[0]) if eje_t1 == "x" else (_lados(t1)[::-1], t2[1])
-    sn = _sigma_n(sigma_t, hf, gamma_m, s_piso, P1, P2)
+    sn = _sigma_n(sigma_t, hf, gamma_m, s_piso, PD1, P1, PD2, P2)
     sn_chk = sn * factor_sismo                      # σn admisible (×factor bajo sismo)
     if L <= (a1 + a2) / 2:
         raise ValueError(_MUY_JUNTAS)
@@ -1164,8 +1169,11 @@ def zapata_esquinera(PD: float, PL: float,
     Aa             como en `zapata_conectada`.
     """
     cd, cl = combo
+    flexion.revisar_numeros({"PD": PD, "PDx": PDx, "PDy": PDy, "Lx": Lx, "Ly": Ly, "Mex": Mex,
+                             "Mey": Mey, "Mxx": Mxx, "Mxy": Mxy, "Myx": Myx, "Myy": Myy},
+                            PL=PL, PLx=PLx, PLy=PLy)
     t, t_x, t_y = _lados(t_esq), _lados(t_x), _lados(t_y)
-    sn = _sigma_n(sigma_t, hf, gamma_m, s_piso, PD + PL, PDx + PLx, PDy + PLy)
+    sn = _sigma_n(sigma_t, hf, gamma_m, s_piso, PD, PD + PL, PDx, PDx + PLx, PDy, PDy + PLy)
     sn_chk = sn * factor_sismo
     P, Pu = PD + PL, cd * PD + cl * PL
     M = (abs(Mey), abs(Mex))                          # lo que flexiona a lo largo de cada viga
@@ -1189,6 +1197,8 @@ def zapata_esquinera(PD: float, PL: float,
     # van sobre el lindero: arrancan del ancho de la columna, no del de la hoja. El de la viga
     # en X es el lado de la columna en Y, y al revés
     libres = (Lx - (t[0] + t_x[0]) / 2, Ly - (t[1] + t_y[1]) / 2)
+    if min(libres) <= 0:
+        raise ValueError(_MUY_JUNTAS)
     vigas = [_seccion_viga(P, L, ln, b_max=ancho)
              for L, ln, ancho in zip(luces, libres, t[::-1], strict=True)]
     A, B = (_ceil5(ti + VUELO_MIN, 0.80) for ti in t)

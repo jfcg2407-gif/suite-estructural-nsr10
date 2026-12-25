@@ -110,7 +110,7 @@ def _av_por_capacidad(Av_m2m: float, caras: list[tuple[float, float]], b_cm: flo
     Vc = 0.17 * raiz_fc_mpa(fc) * b * d * 1000                    # kN
     por_kN = 1 / (min(fy, 420.0) * 1000 * d)                      # m²/m de estribo por kN
     Vs = Av_m2m / por_kN
-    if Vg_kN is not None:
+    if Vg_kN is not None and not math.isnan(Vg_kN):           # NaN: un hueco en la tabla
         Vg = abs(Vg_kN)
         return max(Vs, (puesto + Vg) / PHI_V - (Vc if Vg > puesto else 0.0)) * por_kN
     piden = [Vs + max(puesto - pedido, 0.0) / PHI_V, min(puesto / PHI_V, 2 * puesto / PHI_V - Vc)]

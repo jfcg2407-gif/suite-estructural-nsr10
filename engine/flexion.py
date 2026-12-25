@@ -20,6 +20,7 @@ Módulo PURO.
 from __future__ import annotations
 
 import math
+from numbers import Real
 
 PHI_FLEX = 0.9
 PHI_CORTE = 0.75
@@ -44,6 +45,17 @@ def revisar_materiales(fc: float | None = None, fy: float | None = None,
     if fy is not None and not 200.0 <= fy * en_mpa <= 551.0:
         raise ValueError(f"fy = {fy:g} {unidad}: la norma deja hasta 550 MPa (C.9.4). "
                          f"Acá va en {unidad}.")
+
+
+def revisar_numeros(libres: dict | None = None, **no_negativos) -> None:
+    """ValueError si un dato no es un número: falta, es NaN (como llega un hueco de una tabla),
+    infinito o texto. Y si uno de los `no_negativos` viene con signo menos: un desplante de
+    −1.50 m, como cota, le sumaba capacidad al suelo. `libres` = los que pueden llevar signo."""
+    for nombre, v in {**(libres or {}), **no_negativos}.items():
+        if not isinstance(v, Real) or not math.isfinite(v):
+            raise ValueError(f"{nombre} = {v!r}: hace falta un número.")
+        if v < 0 and nombre in no_negativos:
+            raise ValueError(f"{nombre} = {v:g}: va sin signo, no puede ser negativo.")
 
 
 def cuantia_retraccion(fy: float) -> float:

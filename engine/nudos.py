@@ -25,7 +25,7 @@ import re
 from engine.cortante_viga import (PHI_V, PHI_V_FRAGIL, es_nivel_des, raiz_fc_mpa, vn_necesario,
                                   vs_maximo)
 from engine.despiece import BARRAS, DB_CM, ESTRIBOS, NUM_BARRA, _dims_cm, _largo_m
-from engine.flexion import ECU, KGCM2_POR_MPA, beta1, revisar_materiales
+from engine.flexion import ECU, KGCM2_POR_MPA, beta1, revisar_materiales, revisar_numeros
 
 ES_MPA = 200_000.0         # C.8.5.2
 PHI_NUDO = 0.85            # C.9.3.4(c)
@@ -124,20 +124,29 @@ def _columna(fila: dict, direccion: str) -> dict:
                       for i in range(n_prof)]}
 
 
+def _dato(fila: dict, clave: str) -> float | None:
+    """El dato de la fila, o None si no está o es un hueco de la tabla (NaN)."""
+    v = fila.get(clave)
+    if v is None or v != v:
+        return None
+    revisar_numeros(**{clave: v})
+    return float(v)
+
+
 def _viga(fila: dict, fc: float, fy: float) -> dict:
     """Resistencia de la viga en la cara del nudo: `neg` con tracción arriba y `pos`, abajo."""
     b, h = _dims_cm(fila.get("seccion", ""))
     barras = [_leer_barras(fila.get(k)) for k in ("sup_propuesta", "inf_propuesta")]
     sup, inf = (n * BARRA[num][0] for n, num in barras)
-    sup += float(fila.get("As_losa_cm2") or 0.0)
+    sup += _dato(fila, "As_losa_cm2") or 0.0
     r, alto = CENTRO_VIGA_CM / 100, h / 100
-    bf, hf = (float(fila.get(k) or 0.0) / 100 for k in ("bf_cm", "hf_cm"))
+    bf, hf = ((_dato(fila, k) or 0.0) / 100 for k in ("bf_cm", "hf_cm"))
     ala = [(bf, hf), (b / 100, alto - hf)] if bf and hf else [(b / 100, alto)]
     M = {(cara, k): momento_nominal(0.0, *seccion, fc, fy, k) for k in (1.0, FY_PROBABLE)
          for cara, seccion in (("neg", ([(b / 100, alto)], [(r, inf), (alto - r, sup)])),
                                ("pos", (ala, [(r, sup), (alto - r, inf)])))}
     return {"b": b, "h": h, "As": {"neg": sup, "pos": inf}, "M": M,
-            "db": max(BARRA[num][1] for _, num in barras), "borde": fila.get("borde_cm")}
+            "db": max(BARRA[num][1] for _, num in barras), "borde": _dato(fila, "borde_cm")}
 
 
 def _rango(Pu) -> tuple[float, float]:
@@ -223,7 +232,7 @@ def revisar_nudo(columna: dict, izq: dict | None, der: dict | None, Pu_kN, Pu_su
         T = suma(lambda v, cara, k: k * fy * v["As"][cara] / 10, FY_PROBABLE)              # kN
         V_col = 0.0 if Pu_sup_kN is None or H_sup_m is None else Mpr / _largo_m({"L": H_sup_m}, 0)
         b_ef = min(col["ancho"] if v["b"] >= col["ancho"] else
-                   min(col["ancho"], v["b"] + col["prof"], 2 * float(v["borde"] or col["ancho"] / 2))
+                   min(col["ancho"], v["b"] + col["prof"], 2 * (v["borde"] or col["ancho"] / 2))
                    for v in vigas if v)
         gamma, caras = _gamma(col, vigas, transversales)
         phiVn = PHI_NUDO * gamma * raiz_fc_mpa(fc) * b_ef * col["prof"] / 10              # kN
@@ -237,7 +246,7 @@ def revisar_nudo(columna: dict, izq: dict | None, der: dict | None, Pu_kN, Pu_su
               "ancho_efectivo_cm": round(b_ef, 1), "barras_pasan": pasa,
               "pide_barra_cm": round(pide, 1), "hay_barra_cm": round(hay, 2)}
     no_cumple = [k for k, ok in revisado.items() if not ok]
-    falta = ["acero de la losa"] if any(v is not None and v.get("As_losa_cm2") is None
+    falta = ["acero de la losa"] if any(v is not None and _dato(v, "As_losa_cm2") is None
                                         for v in (izq, der)) else []
     return r | {"no_cumple": no_cumple, "falta": falta,
                 "cumple_todo": False if no_cumple else None if falta else True}
@@ -278,6 +287,9 @@ def cortante_columna(columna: dict, L_m: float, Pu_kN, *, fc: float, fy: float,
     L = _largo_m({"L": L_m, "seccion": columna.get("seccion")}, 0)
     Mn = _mayor_momento(col, Pu_kN, fc, fy, 1.0)
     M = _mayor_momento(col, Pu_kN, fc, fy, FY_PROBABLE) if des else Mn
+    revisar_numeros({"Vu_kN": Vu_kN, "V_omega_kN": V_omega_kN or 0.0,
+                     "M_vigas_kNm (arriba)": M_vigas_kNm[0] or 0.0,
+                     "M_vigas_kNm (abajo)": M_vigas_kNm[1] or 0.0})
     topes = M_vigas_kNm if des else (None, None)
     V_cap = sum(M if tope is None else min(M, abs(tope)) for tope in topes) / L
     Vu = abs(float(Vu_kN))
