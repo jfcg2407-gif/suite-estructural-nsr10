@@ -23,8 +23,8 @@ import math
 import re
 
 from engine import flexion
-from engine.despiece import (BARRAS, NUM_BARRA, _n_barras, barras_viga,
-                             cumple_cuantia_viga, proponer_barras, ramas_viga)
+from engine.despiece import (BARRAS, DB_CM, NUM_BARRA, _n_barras, barras_viga,
+                             cumple_cuantia_viga, ramas_viga)
 
 COMBO_NSR10 = (1.2, 1.6)
 COMBO_E060 = (1.4, 1.7)
@@ -84,12 +84,6 @@ def _as_flexion(Mu_Tnm: float, b_cm: float, d_cm: float,
     return round(flexion.as_flexion(Mu_Tnm, b_cm, d_cm, fc, fy), 2)
 
 
-def _cabe_flexion(Mu_Tnm: float, b_m: float, h_m: float, fc: float, fy: float) -> bool:
-    """¿Esa zapata toma el momento con εt ≥ 0.004 (C.10.3.5)?"""
-    return flexion.as_flexion(Mu_Tnm, b_m * 100, _d_util(h_m), fc, fy,
-                              detalle=True)["permitida"]
-
-
 def _vc_uni(b_cm: float, d_cm: float, fc: float) -> float:
     """Vc unidireccional [Tn] — envoltorio sobre `flexion.vc_unidireccional`.
 
@@ -99,8 +93,8 @@ def _vc_uni(b_cm: float, d_cm: float, fc: float) -> float:
     return flexion.vc_unidireccional(b_cm, d_cm, fc)
 
 
-def _d_util(h_m: float, db_cm: float = 1.91) -> float:
-    """d [cm] = h − 7.5 cm (recubrimiento a fondo) − db/2 (como la hoja)."""
+def _d_util(h_m: float, db_cm: float) -> float:
+    """d [cm] = h − 7.5 cm (recubrimiento a fondo) − db/2."""
     return h_m * 100 - 7.5 - db_cm / 2
 
 
@@ -152,16 +146,59 @@ def _estribos_cortante(Vu: float, b_cm: float, d_cm: float, fc: float, fy: float
             "Vc": round(Vc, 2), "seccion_ok": seccion_ok}
 
 
-def _barras_texto(As_cm2: float, n_min: int, ancho: float, s_max: float = 0.45,
-                  s_min: float = 0.10, rec: float = 0.075) -> dict:
-    """Barras de una PARRILLA de zapata para As. `ancho` (m) es el lado en que se REPARTEN, no
-    el que recorren. Entre barras quedan a lo sumo s_max (NSR-10 C.7.6.5 / C.10.5.4:
-    s ≤ min(3h, 450 mm)) y al menos s_min, que no es de la norma: es para poder vaciar. Si ni
-    las #8 alcanzan a esa separación, van las que hagan falta."""
-    util = ancho - 2 * rec
-    n = max(n_min, math.ceil(util / s_max) + 1)
-    return proponer_barras(max(As_cm2, 0.0), n_min=n,
-                           n_max=max(n, math.floor(util / s_min + 1e-6) + 1))
+def _capa(Mu: float, ancho: float, h: float, fc: float, fy: float,
+          debajo: float | None = 0.0) -> dict:
+    """Una capa de la PARRILLA de una zapata: las barras que toman Mu [Tn·m], repartidas en
+    `ancho` [m], que es el lado que cruzan y no el que recorren. `debajo` es el diámetro [cm]
+    de la capa en que se apoya: 0 si va contra el suelo, None si es de la misma barra.
+
+    Cada diámetro se prueba con su propio d y queda el que menos acero gasta. Entre barras hay
+    a lo sumo 45 cm (C.7.6.5 y C.10.5.4: s ≤ mín(3h; 450 mm)) y al menos 10, que no es de la
+    norma: es para poder vaciar. Si ni las #8 alcanzan así, van las que hagan falta."""
+    util = ancho - 0.15
+    n_min = max(4, math.ceil(util / 0.45) + 1)
+    n_max = max(n_min, math.floor(util / 0.10 + 1e-6) + 1)
+    capas = []
+    for nombre, area in BARRAS:
+        db = DB_CM[nombre]
+        d = _d_util(h, db) - (db if debajo is None else debajo)
+        As = max(_as_flexion(Mu, ancho * 100, d, fc, fy), RHO_TEMP * ancho * 100 * h * 100)
+        n = max(n_min, math.ceil(As / area)) if As < math.inf else 0
+        cuantia = flexion.chequeo_cuantia(n * area, ancho * 100, d, fc, fy)
+        capas.append({
+            "texto": f"{n}{nombre} (#{NUM_BARRA[nombre]})" if n else "sección insuficiente",
+            "n": n, "As": As, "As_prop": n * area, "d": d, "db": db,
+            "permitida": n > 0 and cuantia["seccion_suficiente"]})
+    entran = [c for c in capas if 0 < c["n"] <= n_max]
+    return min(entran, key=lambda c: c["As_prop"]) if entran else capas[-1]
+
+
+def _parrilla(x: tuple, y: tuple, h: float, fc: float, fy: float) -> tuple[dict, dict]:
+    """Las dos capas de la parrilla, (x, y). Cada una se pide con (Mu, ancho, voladizo): contra
+    el suelo va la del voladizo mayor. Si piden lo mismo llevan la misma barra, la que hace
+    falta arriba."""
+    if x == y:
+        arriba = _capa(*x[:2], h, fc, fy, None)
+        return {**arriba, "d": arriba["d"] + arriba["db"]}, arriba
+    if x[2] < y[2]:
+        return _parrilla(y, x, h, fc, fy)[::-1]
+    abajo = _capa(*x[:2], h, fc, fy)
+    return abajo, _capa(*y[:2], h, fc, fy, abajo["db"])
+
+
+def _peralte(h_min: float, h_max: float, con) -> tuple[float, dict]:
+    """(h, con(h)) con el menor h, de 5 en 5 cm, en que pasan "corte" y "flexion"; si no pasa
+    con ninguno, el tope. `con(h)` hace los chequeos."""
+    h, chk = h_min, con(h_min)
+    while h < h_max and not (chk["corte"] and chk["flexion"]):
+        h = round(h + 0.05, 2)
+        chk = con(h)
+    return h, chk
+
+
+def _pasa_uni(q: float, b: float, lv: float, d: float, fc: float) -> bool:
+    """¿Pasa el cortante en una dirección, a d [cm] de la columna? Presión q y voladizo lv."""
+    return q * b * max(lv - d / 100, 0) <= PHI_CORTE * _vc_uni(b * 100, d, fc)
 
 
 def presion_biaxial(P: float, Mx: float, My: float, Bx: float, By: float) -> dict:
@@ -378,8 +415,6 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
     if not cumple_presion:
         mem.append(f"⚠ {_NO_PRESION}")
 
-    # Peralte: crece hasta pasar punzonamiento y corte unidireccional (ambas dir.). La
-    # flexión no hace falta en el bucle: centrada, el punzonamiento siempre pide más
     lv_x = (Bx - t1) / 2                         # volado en X (franja de ancho By)
     lv_y = (By - t2) / 2                         # volado en Y (franja de ancho Bx)
     Mu_x = wnu * By * lv_x ** 2 / 2
@@ -389,43 +424,27 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
     q_media = Pu / Az_prov if contacto == 1 else 0.0
     f_u = Pu / P if P > 0 else 0.0
 
-    def _cortantes(h_v: float) -> dict:
-        d_ = _d_util(h_v)
-        bo_ = 2 * ((t1 + d_ / 100) + (t2 + d_ / 100)) * 100    # cm
-        return {"d": d_,
-                "Vup": _vp_con_momento(Pu - q_media * (t1 + d_ / 100) * (t2 + d_ / 100),
-                                       Mx * f_u, My * f_u, t1, t2, d_),
-                "Vcp": flexion.vc_punzonamiento(bo_, d_, fc,
-                                                t1 * 100, t2 * 100),
-                "Vu1x": wnu * By * max(lv_x - d_ / 100, 0),
-                "Vc1x": _vc_uni(By * 100, d_, fc),
-                "Vu1y": wnu * Bx * max(lv_y - d_ / 100, 0),
-                "Vc1y": _vc_uni(Bx * 100, d_, fc)}
+    def _con(h_v: float) -> dict:
+        x, y = _parrilla((Mu_x, By, lv_x), (Mu_y, Bx, lv_y), h_v, fc, fy)
+        d = (x["d"] + y["d"]) / 200                  # m: el punzonamiento corta las dos capas
+        Vup = _vp_con_momento(Pu - q_media * (t1 + d) * (t2 + d), Mx * f_u, My * f_u, t1, t2,
+                              d * 100)
+        phiVcp = PHI_CORTE * flexion.vc_punzonamiento(200 * (t1 + t2 + 2 * d), d * 100, fc,
+                                                      t1 * 100, t2 * 100)
+        return {"x": x, "y": y, "Vup": Vup, "phiVcp": phiVcp,
+                "corte": (Vup <= phiVcp and _pasa_uni(wnu, By, lv_x, x["d"], fc)
+                          and _pasa_uni(wnu, Bx, lv_y, y["d"], fc)),
+                "flexion": x["permitida"] and y["permitida"]}
 
-    def _pasa(c: dict) -> bool:
-        return (c["Vup"] <= PHI_CORTE * c["Vcp"]
-                and c["Vu1x"] <= PHI_CORTE * c["Vc1x"]
-                and c["Vu1y"] <= PHI_CORTE * c["Vc1y"])
-
-    h = H_MIN_AISLADA
-    while h < H_MAX_AISLADA and not _pasa(_cortantes(h)):
-        h = round(h + 0.05, 2)
-    # Se reevalúa SIEMPRE en la h que se devuelve. Antes los Vu/φVc de la
-    # memoria eran los de la última vuelta del bucle: al agotarse el tope
-    # quedaban una vuelta atrás (h−0.05) pero el renglón los rotulaba con la h
-    # final, y el tope mismo nunca se llegaba a probar.
-    chk = _cortantes(h)
-    cumple_cortante = _pasa(chk)
-    cumple_flexion = (_cabe_flexion(Mu_x, By, h, fc, fy)
-                      and _cabe_flexion(Mu_y, Bx, h, fc, fy))
-    d, Vup, Vcp = chk["d"], chk["Vup"], chk["Vcp"]
+    h, chk = _peralte(H_MIN_AISLADA, H_MAX_AISLADA, _con)
+    cumple_cortante, cumple_flexion = chk["corte"], chk["flexion"]
+    Vup, phiVcp = chk["Vup"], chk["phiVcp"]
     # El símbolo se EVALÚA. Estaba escrito a mano como «≤», así que una zapata
     # que no daba imprimía «Vu 1635.5 ≤ φVc 1016.5 Tn» — una desigualdad falsa
     # en la memoria que se firma.
     mem.append(f"h = {h*100:.0f} cm (punz.: Vu {Vup:.1f} "
                f"{_CON_MOMENTO if Mx or My else ''}"
-               f"{'≤' if Vup <= PHI_CORTE * Vcp else '>'} "
-               f"φVc {PHI_CORTE*Vcp:.1f} Tn)")
+               f"{'≤' if Vup <= phiVcp else '>'} φVc {phiVcp:.1f} Tn)")
     if not cumple_cortante:
         mem.append(
             f"⚠ NO CUMPLE cortante con h = {H_MAX_AISLADA*100:.0f} cm, que es el "
@@ -435,14 +454,12 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
     if not cumple_flexion:
         mem.append(f"{_NO_FLEXION} h = {h*100:.0f} cm.")
 
-    # Acero por dirección: la franja en X tiene ancho By (y viceversa).
-    As_x = max(_as_flexion(Mu_x, By * 100, d, fc, fy), RHO_TEMP * By * 100 * h * 100)
-    As_y = max(_as_flexion(Mu_y, Bx * 100, d, fc, fy), RHO_TEMP * Bx * 100 * h * 100)
-    prop_x = _barras_texto(As_x, n_min=4, ancho=By)   # barras en X repartidas a lo largo de By
-    prop_y = _barras_texto(As_y, n_min=4, ancho=Bx)   # barras en Y repartidas a lo largo de Bx
-    if rect:
+    prop_x, prop_y = chk["x"], chk["y"]
+    As_x, As_y = prop_x["As"], prop_y["As"]
+    if rect or prop_x["texto"] != prop_y["texto"]:
         mem.append(f"Acero: dir X (volado {lv_x:.2f} m) {prop_x['texto']} · "
-                   f"dir Y (volado {lv_y:.2f} m) {prop_y['texto']}")
+                   f"dir Y (volado {lv_y:.2f} m) {prop_y['texto']} · contra el suelo las de "
+                   f"{'X' if lv_x >= lv_y else 'Y'}")
     else:
         mem.append(f"Volado lv = {lv_x:.2f} m → As = {As_x:.1f} → "
                    f"{prop_x['texto']} (ambos sentidos)")
@@ -587,30 +604,21 @@ def _zapata_interior(nombre: str, formula: str, P2ef: float, P2uef: float, M2x: 
     q_media = P2uef / (B2 * B2) if contacto2 == 1 else 0.0
     f_u = P2uef / P2ef if P2ef > 0 else 0.0
 
-    def _corte2(h_v: float) -> dict:
-        d_ = _d_util(h_v)
-        bo_ = 4 * (t2 + d_ / 100) * 100
-        return {"d": d_,
-                "Vup": _vp_con_momento(P2uef - q_media * (t2 + d_ / 100) ** 2,
-                                       M2x * f_u, M2y * f_u, t2, t2, d_),
-                "phiVcp": PHI_CORTE * flexion.vc_punzonamiento(
-                    bo_, d_, fc, t2 * 100, t2 * 100),
-                "Vu1": wnu2 * B2 * max(lv2 - d_ / 100, 0),
-                "phiVc1": PHI_CORTE * _vc_uni(B2 * 100, d_, fc)}
-
-    def _pasa2(c: dict) -> bool:
-        return c["Vup"] <= c["phiVcp"] and c["Vu1"] <= c["phiVc1"]
-
     Mu2 = wnu2 * B2 * lv2 ** 2 / 2
-    h2 = H_MIN_CONECTADA
-    while h2 < H_MAX_CONECTADA and not _pasa2(_corte2(h2)):
-        h2 = round(h2 + 0.05, 2)
-    chk2 = _corte2(h2)                   # reevaluado en la h que se devuelve
-    cumple_h2 = _pasa2(chk2)
-    flexion_2 = _cabe_flexion(Mu2, B2, h2, fc, fy)
-    As2 = max(_as_flexion(Mu2, B2 * 100, chk2["d"], fc, fy),
-              RHO_TEMP * B2 * 100 * h2 * 100)
-    prop2 = _barras_texto(As2, n_min=4, ancho=B2)     # zapata interior cuadrada B2×B2
+
+    def _con(h_v: float) -> dict:
+        abajo, arriba = _parrilla((Mu2, B2, lv2), (Mu2, B2, lv2), h_v, fc, fy)
+        d = (abajo["d"] + arriba["d"]) / 200         # m: el punzonamiento corta las dos capas
+        Vup = _vp_con_momento(P2uef - q_media * (t2 + d) ** 2, M2x * f_u, M2y * f_u, t2, t2,
+                              d * 100)
+        phiVcp = PHI_CORTE * flexion.vc_punzonamiento(400 * (t2 + d), d * 100, fc, t2 * 100,
+                                                      t2 * 100)
+        return {"capa": arriba, "Vup": Vup, "phiVcp": phiVcp, "flexion": arriba["permitida"],
+                "corte": Vup <= phiVcp and _pasa_uni(wnu2, B2, lv2, arriba["d"], fc)}
+
+    h2, chk2 = _peralte(H_MIN_CONECTADA, H_MAX_CONECTADA, _con)
+    cumple_h2, flexion_2, prop2 = chk2["corte"], chk2["flexion"], chk2["capa"]
+    As2 = prop2["As"]
     memo = [f"{nombre}: P2ef = {formula} = {P2ef:.1f} Tn (servicio) / "
             f"{P2uef:.1f} Tn (última) → Az = {Az2:.3f} m² → "
             f"B×B = {B2:.2f}×{B2:.2f} · h = {h2*100:.0f} cm "
@@ -766,41 +774,35 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
         w_T1 *= smax1 * S1 * T1 / RN                  # el momento amplifica la presión
     lv1 = T1 / 2 - t1 / 2
 
-    def _corte1(h_v: float) -> dict:
-        d_ = _d_util(h_v)
-        x = t1 + d_ / 100                             # a d de la columna, sobre la viga
-        Vup, phiVcp = _punz_lindero(P1u + wvu * (t1 + d_ / 200), RNU / (S1 * T1), t1, h_v,
-                                    S1, T1, fc)
-        return {"Vut": w_T1 * max(lv1 - d_ / 100, 0),
-                "phiVct": PHI_CORTE * _vc_uni(S1 * 100, d_, fc),
-                "Vul": abs(P1u - (RNU / S1 - wvu) * x) if x < S1 else 0.0,
-                "phiVcl": PHI_CORTE * _vc_uni(T1 * 100, d_, fc),
-                "Vup": Vup, "phiVcp": phiVcp}
-
-    def _pasa1(c: dict) -> bool:
-        return all(c["Vu" + k] <= c["phiVc" + k] for k in "tlp")
-
     Mu1 = w_T1 * lv1 ** 2 / 2
-    h1 = H_MIN_CONECTADA
-    while h1 < H_MAX_CONECTADA and not (_pasa1(_corte1(h1))
-                                        and _cabe_flexion(Mu1, S1, h1, fc, fy)):
-        h1 = round(h1 + 0.05, 2)
-    chk1, d1 = _corte1(h1), _d_util(h1)  # reevaluado en la h que se devuelve
-    cumple_h1 = _pasa1(chk1)
-    flexion_1 = _cabe_flexion(Mu1, S1, h1, fc, fy)
-    As1 = max(_as_flexion(Mu1, S1 * 100, d1, fc, fy),
-              RHO_TEMP * S1 * 100 * h1 * 100)
-    As1t = RHO_TEMP * T1 * 100 * h1 * 100             # transversal (retracción)
-    prop1 = _barras_texto(As1, n_min=4, ancho=S1)     # a lo largo de T1, repartidas en S1
-    prop1t = _barras_texto(As1t, n_min=4, ancho=T1)
+
+    def _con(h_v: float) -> dict:
+        # a lo largo de T1, contra el suelo; a lo largo de S1, encima y con el mínimo
+        en_T1, en_S1 = _parrilla((Mu1, S1, lv1), (0.0, T1, 0.0), h_v, fc, fy)
+        d = (en_T1["d"] + en_S1["d"]) / 2             # el punzonamiento corta las dos capas
+        x = t1 + en_S1["d"] / 100                     # a d de la columna, sobre la viga
+        Vup, phiVcp = _punz_lindero(P1u + wvu * (t1 + d / 200), RNU / (S1 * T1), t1, d,
+                                    S1, T1, fc)
+        c = {"Vut": w_T1 * max(lv1 - en_T1["d"] / 100, 0),
+             "phiVct": PHI_CORTE * _vc_uni(S1 * 100, en_T1["d"], fc),
+             "Vul": abs(P1u - (RNU / S1 - wvu) * x) if x < S1 else 0.0,
+             "phiVcl": PHI_CORTE * _vc_uni(T1 * 100, en_S1["d"], fc),
+             "Vup": Vup, "phiVcp": phiVcp}
+        return {**c, "en_T1": en_T1, "en_S1": en_S1, "flexion": en_T1["permitida"],
+                "corte": all(c["Vu" + k] <= c["phiVc" + k] for k in "tlp")}
+
+    h1, chk1 = _peralte(H_MIN_CONECTADA, H_MAX_CONECTADA, _con)
+    cumple_h1, flexion_1 = chk1["corte"], chk1["flexion"]
+    prop1, prop1t = chk1["en_T1"], chk1["en_S1"]
+    As1 = prop1["As"]
     mem.append(f"Z.ext: volado {lv1:.2f} m → Mu = {Mu1:.1f} Tn·m → h = {h1*100:.0f} cm ("
                + " · ".join(f"{n}: Vu {chk1['Vu' + k]:.1f} "
                             f"{'≤' if chk1['Vu' + k] <= chk1['phiVc' + k] else '>'} "
                             f"φVc {chk1['phiVc' + k]:.1f}"
                             for n, k in (("corte en T1", "t"), ("en S1", "l"),
                                          ("punz. de borde", "p")))
-               + f" Tn) · As = {As1:.1f} → {prop1['texto']} a lo largo de T1 + "
-               f"{prop1t['texto']} a lo largo de S1")
+               + f" Tn) · As = {As1:.1f} → {prop1['texto']} a lo largo de T1, contra el suelo, "
+               f"y {prop1t['texto']} encima, a lo largo de S1")
     if not cumple_h1:
         mem.append(f"⚠ Z.ext NO CUMPLE cortante con h = {H_MAX_CONECTADA*100:.0f} cm "
                    f"(tope del dimensionador) — revisar tipología.")
@@ -867,12 +869,12 @@ def _equilibrio_esquina(P: float, A: float, B: float, Lx: float, Ly: float, t: f
     return (R, (R * ex - Wx * (Lx / 2 - t / 4)) / Lx, (R * ey - Wy * (Ly / 2 - t / 4)) / Ly)
 
 
-def _punz_lindero(Pu: float, q: float, t: float, h: float, S: float, T: float, fc: float,
+def _punz_lindero(Pu: float, q: float, t: float, d: float, S: float, T: float, fc: float,
                   esquina: bool = False) -> tuple[float, float]:
     """(Vu, φVc) [Tn] de punzonamiento de una columna t×t pegada al lindero, a d/2 de sus caras
     (C.11.11.1.2): tres caras y αs = 30, o dos y αs = 20 si está en la esquina. La zapata mide
-    S desde el lindero y T a lo largo; `q` es la presión última. No cuenta la viga."""
-    d = _d_util(h)
+    S desde el lindero y T a lo largo; `q` es la presión última y `d` va en cm. No cuenta la
+    viga."""
     a, b = t + d / 200, t + d / (200 if esquina else 100)
     caras = (1 if esquina else 2) * min(a, S) * (b < T) + min(b, T) * (a < S)
     if not caras:                                 # el perímetro cae fuera de la zapata
@@ -972,31 +974,23 @@ def zapata_esquinera(PD: float, PL: float,
     Mu_x, Mu_y = qu_losa * B * vx ** 2 / 2, qu_losa * A * vy ** 2 / 2
 
     def _losa(h_: float) -> dict:
-        d_ = _d_util(h_)
-        Vup, phiVcp = _punz_lindero(Pu + cd * sum(w) * (t + d_ / 200), qu, t, h_, A, B, fc,
+        x, y = _parrilla((Mu_x, B, vx), (Mu_y, A, vy), h_, fc, fy)
+        d = (x["d"] + y["d"]) / 2                     # el punzonamiento corta las dos capas
+        Vup, phiVcp = _punz_lindero(Pu + cd * sum(w) * (t + d / 200), qu, t, d, A, B, fc,
                                     esquina=True)
-        return {"Vux": qu_losa * B * max(vx - d_ / 100, 0),
-                "phiVcx": PHI_CORTE * _vc_uni(B * 100, d_, fc),
-                "Vuy": qu_losa * A * max(vy - d_ / 100, 0),
-                "phiVcy": PHI_CORTE * _vc_uni(A * 100, d_, fc),
-                "Vup": Vup, "phiVcp": phiVcp,
-                "flexion": (_cabe_flexion(Mu_x, B, h_, fc, fy)
-                            and _cabe_flexion(Mu_y, A, h_, fc, fy))}
+        c = {"Vux": qu_losa * B * max(vx - x["d"] / 100, 0),
+             "phiVcx": PHI_CORTE * _vc_uni(B * 100, x["d"], fc),
+             "Vuy": qu_losa * A * max(vy - y["d"] / 100, 0),
+             "phiVcy": PHI_CORTE * _vc_uni(A * 100, y["d"], fc),
+             "Vup": Vup, "phiVcp": phiVcp}
+        return {**c, "x": x, "y": y, "flexion": x["permitida"] and y["permitida"],
+                "corte": all(c["Vu" + k] <= c["phiVc" + k] for k in "xyp")}
 
-    def _corte_ok(c: dict) -> bool:
-        return all(c["Vu" + k] <= c["phiVc" + k] for k in "xyp")
-
-    h_z = H_MIN_CONECTADA
-    while h_z < H_MAX_CONECTADA and not (_corte_ok(_losa(h_z)) and _losa(h_z)["flexion"]):
-        h_z = round(h_z + 0.05, 2)
-    chk = _losa(h_z)
-    corte_z, d_z = _corte_ok(chk), _d_util(h_z)
-    As_x = max(_as_flexion(Mu_x, B * 100, d_z, fc, fy), RHO_TEMP * B * 100 * h_z * 100)
-    As_y = max(_as_flexion(Mu_y, A * 100, d_z, fc, fy), RHO_TEMP * A * 100 * h_z * 100)
-    barras_x = _barras_texto(As_x, n_min=4, ancho=B)["texto"]     # en X, repartidas en B
-    barras_y = _barras_texto(As_y, n_min=4, ancho=A)["texto"]
-    sup_x, sup_y = (_barras_texto(RHO_TEMP * s * 100 * h_z * 100, n_min=4, ancho=s)["texto"]
-                    for s in (B, A))
+    h_z, chk = _peralte(H_MIN_CONECTADA, H_MAX_CONECTADA, _losa)
+    corte_z = chk["corte"]
+    As_x, As_y = chk["x"]["As"], chk["y"]["As"]
+    barras_x, barras_y = chk["x"]["texto"], chk["y"]["texto"]
+    sup_x, sup_y = (_capa(0.0, s, h_z, fc, fy)["texto"] for s in (B, A))
 
     mem = [
         "ESQUINERA (doble excéntrica): columna en la esquina, centrada por DOS vigas de "
@@ -1020,7 +1014,8 @@ def zapata_esquinera(PD: float, PL: float,
                      f"{'≤' if chk['Vu' + k] <= chk['phiVc' + k] else '>'} "
                      f"φVc {chk['phiVc' + k]:.1f} Tn"
                      for n, k in (("corte X", "x"), ("corte Y", "y"), ("punz. de esquina", "p")))
-        + f" · acero abajo X {barras_x} · Y {barras_y} · arriba, mínimo, X {sup_x} · Y {sup_y}")
+        + f" · acero abajo X {barras_x} · Y {barras_y}, contra el suelo las de "
+        f"{'X' if vx >= vy else 'Y'} · arriba, mínimo, X {sup_x} · Y {sup_y}")
     if not corte_z:
         mem.append(f"⚠ Losa NO CUMPLE cortante con h = {H_MAX_CONECTADA*100:.0f} cm "
                    f"(tope del dimensionador) — revisar tipología.")
