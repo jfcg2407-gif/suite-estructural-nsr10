@@ -327,9 +327,12 @@ def barras_por_metro(As_cm2_m: float, s_max_cm: float = 30.0,
     prueba cada diámetro y se toma el de menor exceso cuya separación quepa
     entre s_min y s_max, redondeando el paso hacia abajo a múltiplos de 2.5 cm
     (que es como se replantea en obra).
+
+    Con As infinito (`flexion.as_flexion`: el momento no cabe) no propone ninguna.
     """
-    if As_cm2_m <= 0:
-        return {"texto": "—", "barra": "", "s_cm": 0.0, "As_prov_cm2_m": 0.0}
+    if As_cm2_m <= 0 or math.isinf(As_cm2_m):
+        return {"texto": "—" if As_cm2_m <= 0 else "sección insuficiente",
+                "barra": "", "s_cm": 0.0, "As_prov_cm2_m": 0.0}
 
     mejor = None
     for nombre, area in BARRAS:

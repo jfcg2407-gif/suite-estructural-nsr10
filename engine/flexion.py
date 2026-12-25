@@ -23,7 +23,6 @@ import math
 
 PHI_FLEX = 0.9
 PHI_CORTE = 0.75
-ITERACIONES = 12     # ahora convergen a la vez el bloque 'a' y el φ
 
 ES_ACERO = 2.04e6    # módulo del acero (kg/cm²) — C.8.5.2
 ECU = 0.003          # deformación última del concreto — C.10.2.3
@@ -47,30 +46,56 @@ def phi_flexion(eps_t: float, fy: float) -> float:
     return 0.65 + (eps_t - ey) * 0.25 / (EPS_T_TC - ey)
 
 
+def _acero_con_phi(Mu: float, b: float, d: float, fc: float, fy: float,
+                   phi: float) -> float:
+    """As con φ fijo: la raíz menor de Mu = φ·As·fy·(d − a/2). Infinito si no hay raíz."""
+    u = 2.0 * Mu * 1e5 / (phi * 0.85 * fc * b * d * d)
+    if u > 1.0:
+        return math.inf
+    return Mu * 1e5 / (phi * fy * d * (1.0 + math.sqrt(1.0 - u)) / 2.0)
+
+
+def _acero_en_transicion(Mu: float, b: float, d: float, fc: float,
+                         fy: float) -> float | None:
+    """As con 0.004 ≤ εt < 0.005, donde φ cambia con la deformación (C.9.3.2).
+
+    Con x = c/d queda φ = A + B/x, y (A·x + B)·(1 − β₁·x/2) = m vuelve a ser de segundo
+    grado. None si no hay raíz en ese tramo: con fy alto φ baja más rápido de lo que
+    sube Mn, y más acero ya no da más momento.
+    """
+    ey, medio_b1 = fy / ES_ACERO, beta1(fc) / 2.0
+    if ey >= EPS_T_TC:
+        return None
+    k = 0.25 / (EPS_T_TC - ey)
+    A, B = 0.65 - (ECU + ey) * k, ECU * k
+    m = Mu * 1e5 / (0.85 * fc * beta1(fc) * b * d * d)
+    p, q = A * medio_b1, A - B * medio_b1
+    raiz = q * q - 4.0 * p * (m - B)
+    if p <= 0 or raiz < 0:
+        return None
+    x = (q - math.sqrt(raiz)) / (2.0 * p)
+    x_tc, x_max = (ECU / (ECU + eps) for eps in (EPS_T_TC, EPS_T_MIN))
+    if not x_tc - 1e-9 <= x <= x_max + 1e-9:
+        return None
+    return 0.85 * fc * beta1(fc) * x * b * d / fy
+
+
 def as_flexion(Mu_Tnm: float, b_cm: float, d_cm: float, fc: float, fy: float,
-               phi: float | None = None, iteraciones: int = ITERACIONES,
-               detalle: bool = False):
-    """As [cm²] por flexión, iterando el bloque de compresión.
+               phi: float | None = None, detalle: bool = False):
+    """As [cm²] por flexión simple: el menor acero que da φ·Mn = Mu.
 
-        As = Mu·10⁵ / (φ·fy·(d − a/2))      con  a = As·fy/(0.85·f'c·b)
+        Mu = φ·As·fy·(d − a/2)      con  a = As·fy/(0.85·f'c·b)
 
-    Se arranca con a = d/5 y se itera: cada vuelta usa el 'a' de la anterior.
-    Es el método de las hojas de cálculo de obra.
+    Es una ecuación de segundo grado y se resuelve cerrada, sin vueltas.
 
-    ⚠ φ ya NO es 0.90 fijo. Con `phi=None` (lo normal) se calcula
-    εt = 0.003·(d−c)/c con c = a/β₁ y se aplica la transición de C.9.3.2,
-    convergiendo φ y el bloque a la vez. Pasar un número lo fuerza, que sirve
-    para reproducir una hoja que trabajó con φ constante.
+    ⚠ φ no es 0.90 fijo. Con `phi=None` (lo normal), si la sección no llega a εt = 0.005
+    entra la transición de C.9.3.2. Pasar un número lo fuerza, que sirve para reproducir
+    una hoja que trabajó con φ constante.
 
-    El φ fijo subestimaba el acero en toda sección que no estuviera controlada
-    por tracción, y este motor lo comparten zapatas, muro de contención y
-    cabezal de pilotes — los tres a la vez. Las cinco secciones calibradas
-    contra hojas reales no se mueven: todas dan εt entre 0.016 y 0.069, muy por
-    encima del 0.005, así que su φ ya era 0.90.
-
-    φ nunca baja del valor en εt = 0.004: por debajo la sección NO está
-    permitida (C.10.3.5) y seguir bajando φ solo realimenta el bucle —más acero
-    → menos εt → menos φ— y escupe un As que la sección no puede desarrollar.
+    ⚠ Si el momento no cabe en la sección devuelve INFINITO: ningún acero a tracción
+    alcanza. Quien toma el mayor con el mínimo lo conserva, y `chequeo_cuantia` lo
+    rechaza. Entre ese caso y εt = 0.004 devuelve el acero con el φ de 0.004, que pasa
+    del máximo de C.10.3.5 y tampoco está permitido.
 
     Devuelve 0.0 si el momento o el canto útil no son positivos — un voladizo
     sin momento no necesita acero por flexión, lo cubre el mínimo.
@@ -81,31 +106,28 @@ def as_flexion(Mu_Tnm: float, b_cm: float, d_cm: float, fc: float, fy: float,
         return ({"As_cm2": 0.0, "phi": PHI_FLEX, "eps_t": None, "rho": 0.0,
                  "avisos": [], "permitida": True} if detalle else 0.0)
 
-    b1 = beta1(fc)
-    fijo = phi is not None
-    phi_piso = phi_flexion(EPS_T_MIN, fy)
-    ph = float(phi) if fijo else PHI_FLEX
-    a, As, eps_t = d_cm / 5.0, 0.0, EPS_T_TC
-    for _ in range(iteraciones):
-        previo = As
-        As = Mu * 1e5 / (ph * fy * (d_cm - a / 2.0))
-        a = As * fy / (0.85 * fc * b_cm)
-        c = a / b1
-        eps_t = ECU * (d_cm - c) / c if c > 1e-9 else EPS_T_TC
-        if not fijo:
-            ph = max(phi_flexion(eps_t, fy), phi_piso)
-        # Se sale cuando converge el ACERO, no cuando converge φ. Cortar por φ
-        # deja el bloque 'a' en su valor de arranque (d/5) en cuanto φ se queda
-        # quieto —que es SIEMPRE en sección controlada por tracción, porque
-        # arranca y termina en 0.90— y el As sale un 3.5-7.5 % alto.
-        if abs(As - previo) < 1e-6:
-            break
+    def deformacion(As: float) -> float:
+        c = As * fy / (0.85 * fc * b_cm * beta1(fc))
+        return ECU * (d_cm / c - 1.0)
 
+    seccion = (Mu, b_cm, d_cm, fc, fy)
+    ph = PHI_FLEX if phi is None else float(phi)
+    As = _acero_con_phi(*seccion, ph)
+    if phi is None and deformacion(As) < EPS_T_TC:
+        phi_piso = phi_flexion(EPS_T_MIN, fy)
+        As = _acero_en_transicion(*seccion) or _acero_con_phi(*seccion, phi_piso)
+        ph = max(phi_flexion(deformacion(As), fy), phi_piso)
     if not detalle:
         return As
 
+    eps_t = deformacion(As)
+    permitida = eps_t >= EPS_T_MIN - 1e-9
     avisos = []
-    if eps_t < EPS_T_MIN:
+    if math.isinf(As):
+        avisos.append(
+            "ningún acero a tracción da ese momento: la sección NO alcanza "
+            "(C.10.3.5) — subir el peralte, ensanchar o ir a doble armadura.")
+    elif not permitida:
         avisos.append(
             f"εt = {eps_t:.4f} < 0.004: la sección NO está permitida por "
             f"C.10.3.5 — subir el peralte, ensanchar o ir a doble armadura.")
@@ -115,7 +137,7 @@ def as_flexion(Mu_Tnm: float, b_cm: float, d_cm: float, fc: float, fy: float,
             f"El acero ya sale con ese φ.")
     return {"As_cm2": As, "phi": round(ph, 3), "eps_t": round(eps_t, 5),
             "rho": round(As / (b_cm * d_cm), 5), "avisos": avisos,
-            "permitida": eps_t >= EPS_T_MIN}
+            "permitida": permitida}
 
 
 # El Título C escribe las expresiones de cortante SOLO en MPa. Los coeficientes

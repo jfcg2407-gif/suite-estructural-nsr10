@@ -144,6 +144,28 @@ class TestProponerBarras(unittest.TestCase):
         self.assertEqual(despiece._n_barras(p["texto"]), p["n"])
 
 
+class TestSeccionQueNoAlcanza(unittest.TestCase):
+
+    def test_no_propone_ninguna_barra(self):
+        """`flexion.as_flexion` da infinito cuando el momento no cabe en la sección."""
+        p = despiece.proponer_barras(math.inf)
+        self.assertEqual((p["texto"], p["n"], p["cabe"]), ("sección insuficiente", 0, False))
+        for cara in despiece.barras_viga(math.inf, math.inf, 30.0, n_max=12):
+            self.assertFalse(cara["cabe"])
+
+    def test_cuantia_de_las_barras_propuestas(self):
+        """V30x50, d = 44: sola admite 20.39 cm² con εt = 0.004 (C.10.3.5), y con otro
+        tanto en la cara comprimida, hasta el 2.5 % (C.21.5.2.1): 33 cm²."""
+        def cumple(sup, inf):
+            return despiece.cumple_cuantia_viga({"As_prop_cm2": sup}, {"As_prop_cm2": inf},
+                                                30.0, 50.0, 44.0, 210.0, 4200.0)
+        self.assertTrue(cumple(20.3, 0.0))
+        self.assertFalse(cumple(20.5, 0.0))
+        self.assertFalse(cumple(0.0, 20.5))
+        self.assertTrue(cumple(32.9, 32.9))
+        self.assertFalse(cumple(33.1, 33.1))
+
+
 class TestEstribosViga(unittest.TestCase):
     """Zona confinada de 2h, según el nivel de disipación:
       DES, C.21.5.3.2 (Decreto 092 de 2011): s ≤ mín(d/4; 6·db; 15 cm)

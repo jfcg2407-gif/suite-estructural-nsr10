@@ -334,10 +334,14 @@ def proponer_barras(As_cm2: float, n_min: int = 2, n_max: int = 20,
     ancho de una viga, cuentan solo las que entran en una capa.
     Devuelve {texto, n, barra, As_prop_cm2, cabe}. Si ninguna alcanza dentro del
     tope van las #8 que hagan falta, y `cabe` en False avisa que no entran: van en
-    2 capas o en otra sección.
+    2 capas o en otra sección. Con As infinito (`flexion.as_flexion`: el momento no cabe
+    en la sección) no propone ninguna.
     """
     if As_cm2 <= 0:
         return {"texto": "—", "n": 0, "barra": "", "As_prop_cm2": 0.0, "cabe": True}
+    if math.isinf(As_cm2):
+        return {"texto": "sección insuficiente", "n": 0, "barra": "",
+                "As_prop_cm2": 0.0, "cabe": False}
     mejor = None
     for nombre, area in BARRAS:
         n = max(n_min, math.ceil(As_cm2 / area))
@@ -397,6 +401,17 @@ def barras_viga(As_sup_cm2: float, As_inf_cm2: float, b_cm: float,
         if sup["As_prop_cm2"] >= minimas[0] and inf["As_prop_cm2"] >= minimas[1]:
             return sup, inf
         areas = tuple(map(max, areas, minimas))     # otras barras: se recuentan las ramas
+
+
+def cumple_cuantia_viga(sup: dict, inf: dict, b: float, h: float, d: float,
+                        fc: float, fy: float) -> bool:
+    """¿Las barras propuestas de cada cara dejan εt ≥ 0.004 (`flexion.chequeo_cuantia`,
+    contando las de la otra) y no pasan de `RHO_MAX_VIGA`? En cm y kg/cm²."""
+    return all(
+        traccion["As_prop_cm2"] <= RHO_MAX_VIGA * b * d + 1e-6
+        and chequeo_cuantia(traccion["As_prop_cm2"], b, d, fc, fy, comp["As_prop_cm2"],
+                            h - d)["seccion_suficiente"]
+        for traccion, comp in ((sup, inf), (inf, sup)))
 
 
 def renombrar_por_dims(datos: dict) -> dict:
@@ -521,12 +536,8 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
         luz = float(v.get("L", 5.0))
         cumple_luz = luz >= luz_libre_minima(d * 10.0, nivel) / 1000.0 - 1e-9
         cumple_ancho = b * 10.0 >= ancho_minimo(h * 10.0, nivel) - 1e-6
-        cumple_cuantia = all(
-            traccion["As_prop_cm2"] <= RHO_MAX_VIGA * b * d + 1e-6
-            and chequeo_cuantia(traccion["As_prop_cm2"], b, d, fc * KGCM2_POR_MPA,
-                                fy * KGCM2_POR_MPA, comp["As_prop_cm2"],
-                                h - d)["seccion_suficiente"]
-            for traccion, comp in ((sup, inf), (inf, sup)))
+        cumple_cuantia = cumple_cuantia_viga(sup, inf, b, h, d, fc * KGCM2_POR_MPA,
+                                             fy * KGCM2_POR_MPA)
         est = estribos_viga(float(v.get("Av_m2m", 0)), b, h, db_min, luz,
                             nivel=nivel, fc=fc, fyt=fy, n_cara=max(sup["n"], inf["n"]))
         if not (est["cumple_cortante"] and cumple_luz and cumple_ancho and cumple_cuantia):

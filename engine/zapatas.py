@@ -24,7 +24,7 @@ import re
 
 from engine import flexion
 from engine.despiece import (BARRAS, NUM_BARRA, _n_barras, barras_viga,
-                             proponer_barras, ramas_viga)
+                             cumple_cuantia_viga, proponer_barras, ramas_viga)
 
 COMBO_NSR10 = (1.2, 1.6)
 COMBO_E060 = (1.4, 1.7)
@@ -40,6 +40,8 @@ from engine.flexion import PHI_CORTE, PHI_FLEX, RHO_TEMP  # noqa: F401
 # devolver un peralte que no cumple como si cumpliera.
 H_MIN_AISLADA, H_MAX_AISLADA = 0.30, 1.50
 H_MIN_CONECTADA, H_MAX_CONECTADA = 0.40, 1.20
+
+_NO_FLEXION = "⚠ NO CUMPLE flexión (εt ≥ 0.004, C.10.3.5) con"
 
 
 def _ceil5(v: float, minimo: float = 0.0) -> float:
@@ -59,6 +61,12 @@ def _as_flexion(Mu_Tnm: float, b_cm: float, d_cm: float,
     (fórmula ÚNICA del repo); acá se conserva el redondeo a 2 decimales que
     esperan las pruebas de regresión contra la hoja de Jorge."""
     return round(flexion.as_flexion(Mu_Tnm, b_cm, d_cm, fc, fy), 2)
+
+
+def _cabe_flexion(Mu_Tnm: float, b_m: float, h_m: float, fc: float, fy: float) -> bool:
+    """¿Esa zapata toma el momento con εt ≥ 0.004 (C.10.3.5)?"""
+    return flexion.as_flexion(Mu_Tnm, b_m * 100, _d_util(h_m), fc, fy,
+                              detalle=True)["permitida"]
 
 
 def _vc_uni(b_cm: float, d_cm: float, fc: float) -> float:
@@ -344,9 +352,12 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
             f"({'sin despegue ✓' if pb['sin_despegue'] else '⚠ DESPEGUE: agranda'})"
             f" · Wnu ×{k_mom:.2f} por momento")
 
-    # Peralte: crece hasta pasar punzonamiento y corte unidireccional (ambas dir.)
+    # Peralte: crece hasta pasar punzonamiento y corte unidireccional (ambas dir.). La
+    # flexión no hace falta en el bucle: centrada, el punzonamiento siempre pide más
     lv_x = (Bx - t1) / 2                         # volado en X (franja de ancho By)
     lv_y = (By - t2) / 2                         # volado en Y (franja de ancho Bx)
+    Mu_x = wnu * By * lv_x ** 2 / 2
+    Mu_y = wnu * Bx * lv_y ** 2 / 2
     def _cortantes(h_v: float) -> dict:
         d_ = _d_util(h_v)
         bo_ = 2 * ((t1 + d_ / 100) + (t2 + d_ / 100)) * 100    # cm
@@ -373,6 +384,8 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
     # final, y el tope mismo nunca se llegaba a probar.
     chk = _cortantes(h)
     cumple_cortante = _pasa(chk)
+    cumple_flexion = (_cabe_flexion(Mu_x, By, h, fc, fy)
+                      and _cabe_flexion(Mu_y, Bx, h, fc, fy))
     d, Vup, Vcp = chk["d"], chk["Vup"], chk["Vcp"]
     # El símbolo se EVALÚA. Estaba escrito a mano como «≤», así que una zapata
     # que no daba imprimía «Vu 1635.5 ≤ φVc 1016.5 Tn» — una desigualdad falsa
@@ -386,10 +399,10 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
             f"tope del dimensionador: la zapata aislada NO da para esta carga. "
             f"Pasar a zapata combinada, losa de cimentación o pilotes — no "
             f"seguir subiendo el peralte.")
+    if not cumple_flexion:
+        mem.append(f"{_NO_FLEXION} h = {h*100:.0f} cm.")
 
     # Acero por dirección: la franja en X tiene ancho By (y viceversa).
-    Mu_x = wnu * By * lv_x ** 2 / 2
-    Mu_y = wnu * Bx * lv_y ** 2 / 2
     As_x = max(_as_flexion(Mu_x, By * 100, d, fc, fy), RHO_TEMP * By * 100 * h * 100)
     As_y = max(_as_flexion(Mu_y, Bx * 100, d, fc, fy), RHO_TEMP * Bx * 100 * h * 100)
     prop_x = _barras_texto(As_x, n_min=4, ancho=By)   # barras en X repartidas a lo largo de By
@@ -410,7 +423,7 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
             "smax": round(smax_dis, 3), "smin": pb["smin"], "ex": pb["ex"],
             "ey": pb["ey"], "sin_despegue": pb["sin_despegue"],
             "contacto": round(contacto, 3),
-            "cumple_cortante": cumple_cortante,
+            "cumple_cortante": cumple_cortante, "cumple_flexion": cumple_flexion,
             "memoria": mem, "combo": combo}
 
 
@@ -527,12 +540,16 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     As_inf = max(As_min_v, As_sup / 2)                # C.21.5.2.2 (la hoja: un tercio)
     prop_sup, prop_inf = barras_viga(max(As_sup, As_min_v), As_inf, b_v * 100, n_max=24)
     cabe_v = prop_sup["cabe"] and prop_inf["cabe"]
+    flexion_v = math.isfinite(As_sup) and cumple_cuantia_viga(
+        prop_sup, prop_inf, b_v * 100, h_v * 100, d_v, fc, fy)
     mem.append(f"RNU = {RNU:.2f} Tn → WNU = {WNU:.1f} Tn/m · Xo = {Xo:.2f} m "
                f"{'≤' if Xo <= S1 else '> ⚠'} S1")
     mem.append(f"Mu viga = {Mu_v:.1f} Tn·m (negativo → refuerzo principal "
                f"ARRIBA): As sup = {As_sup:.1f} cm² → {prop_sup['texto']} · "
                f"inf {prop_inf['texto']}"
                f"{'' if cabe_v else _NO_CABE}")
+    if not flexion_v:
+        mem.append(f"{_NO_FLEXION} esa viga: agrandar la sección.")
 
     # cortante de la viga (en la cara interior de la zapata exterior) → DISEÑO de estribos
     V2u = (WNU - wvu) * S1 - P1u
@@ -553,12 +570,14 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
         return (d_, w_T1 * max(lv1 - d_ / 100, 0),
                 PHI_CORTE * _vc_uni(S1 * 100, d_, fc))
 
+    Mu1 = w_T1 * lv1 ** 2 / 2
     h1 = H_MIN_CONECTADA
-    while h1 < H_MAX_CONECTADA and _corte1(h1)[1] > _corte1(h1)[2]:
+    while h1 < H_MAX_CONECTADA and (_corte1(h1)[1] > _corte1(h1)[2]
+                                    or not _cabe_flexion(Mu1, S1, h1, fc, fy)):
         h1 = round(h1 + 0.05, 2)
     d1, Vud1, phiVc1 = _corte1(h1)       # reevaluado en la h que se devuelve
     cumple_h1 = Vud1 <= phiVc1
-    Mu1 = w_T1 * lv1 ** 2 / 2
+    flexion_1 = _cabe_flexion(Mu1, S1, h1, fc, fy)
     As1 = max(_as_flexion(Mu1, S1 * 100, d1, fc, fy),
               RHO_TEMP * S1 * 100 * h1 * 100)
     As1t = RHO_TEMP * T1 * 100 * h1 * 100             # transversal (retracción)
@@ -571,6 +590,8 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     if not cumple_h1:
         mem.append(f"⚠ Z.ext NO CUMPLE cortante con h = {H_MAX_CONECTADA*100:.0f} cm "
                    f"(tope del dimensionador) — revisar tipología.")
+    if not flexion_1:
+        mem.append(f"Z.ext: {_NO_FLEXION} h = {h1*100:.0f} cm.")
 
     # ── 5. Zapata interior: P2 efectivo (la viga le descarga RN−P1) ─────────
     P2ef = P1 + P2 + wv * Lv - RN
@@ -616,13 +637,14 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     def _pasa2(c: dict) -> bool:
         return c["Vup"] <= c["phiVcp"] and c["Vu1"] <= c["phiVc1"]
 
+    Mu2 = wnu2 * B2 * lv2 ** 2 / 2
     h2 = H_MIN_CONECTADA
     while h2 < H_MAX_CONECTADA and not _pasa2(_corte2(h2)):
         h2 = round(h2 + 0.05, 2)
     chk2 = _corte2(h2)                   # reevaluado en la h que se devuelve
     cumple_h2 = _pasa2(chk2)
+    flexion_2 = _cabe_flexion(Mu2, B2, h2, fc, fy)
     d2 = chk2["d"]
-    Mu2 = wnu2 * B2 * lv2 ** 2 / 2
     As2 = max(_as_flexion(Mu2, B2 * 100, d2, fc, fy),
               RHO_TEMP * B2 * 100 * h2 * 100)
     prop2 = _barras_texto(As2, n_min=4, ancho=B2)     # zapata interior cuadrada B2×B2
@@ -636,15 +658,18 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     if not cumple_h2:
         mem.append(f"⚠ Z.int NO CUMPLE cortante con h = {H_MAX_CONECTADA*100:.0f} cm "
                    f"(tope del dimensionador) — revisar tipología.")
+    if not flexion_2:
+        mem.append(f"Z.int: {_NO_FLEXION} h = {h2*100:.0f} cm.")
 
     return {
         "tipo": "conectada", "sigma_n": round(sn, 2), "combo": combo,
         "sin_despegue": pb1["sin_despegue"] and pb2["sin_despegue"],
         "cumple_cortante": cumple_h1 and cumple_h2 and est_v["seccion_ok"],
+        "cumple_flexion": flexion_v and flexion_1 and flexion_2,
         "viga": {"b": b_v, "h": h_v, "Mu": round(Mu_v, 2), "Xo": round(Xo, 3),
                  "As_sup": As_sup, "barras_sup": prop_sup["texto"],
                  "As_inf": round(As_inf, 2), "barras_inf": prop_inf["texto"],
-                 "cabe": cabe_v,
+                 "cabe": cabe_v, "cumple_flexion": flexion_v,
                  "Vu": round(abs(V2u), 2), "phiVc": round(PHI_CORTE * Vc_v, 2),
                  "corte_ok": ok_corte, "barras_transv": est_v["texto"],
                  "Vs": est_v["Vs"]},
@@ -653,13 +678,13 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
                      "Mu": round(Mu1, 2), "As": As1,
                      "barras": prop1["texto"], "barras_transv": prop1t["texto"],
                      "sin_despegue": pb1["sin_despegue"],
-                     "cumple_cortante": cumple_h1,
+                     "cumple_cortante": cumple_h1, "cumple_flexion": flexion_1,
                      "contacto": round(contacto1, 3)},
         "interior": {"B": B2, "h": h2, "P2ef": round(P2ef, 2),
                      "P2uef": round(P2uef, 2), "Az_req": round(Az2, 3),
                      "Mu": round(Mu2, 2), "As": As2, "barras": prop2["texto"],
                      "sin_despegue": pb2["sin_despegue"],
-                     "cumple_cortante": cumple_h2,
+                     "cumple_cortante": cumple_h2, "cumple_flexion": flexion_2,
                      "contacto": round(contacto2, 3)},
         "memoria": mem,
     }
@@ -741,6 +766,7 @@ def zapata_esquinera(PD: float, PL: float,
         "tipo": "esquinera", "sigma_n": rx["sigma_n"], "combo": combo,
         "sin_despegue": rx["sin_despegue"] and ry["sin_despegue"],
         "cumple_cortante": rx["cumple_cortante"] and ry["cumple_cortante"],
+        "cumple_flexion": rx["cumple_flexion"] and ry["cumple_flexion"],
         "esquinera": {"Lx": Lx_z, "Ly": Ly_z, "h": h_z,
                       "barras_x": ex["barras"], "barras_y": ey["barras"],
                       "RN_x": ex["RN"], "RN_y": ey["RN"]},

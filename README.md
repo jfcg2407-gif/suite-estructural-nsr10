@@ -10,7 +10,7 @@ This repository is the **public, self-contained core** of a larger desktop
 application: the pure NSR-10 calculation modules and their test suite. The full
 app (Streamlit UI, live ETABS COM integration, Revit/BIM export, and client
 projects) is private. Everything here runs standalone with `numpy` and the
-standard library — **617 unit tests, all green**.
+standard library — **628 unit tests, all green**.
 
 > Built solo as an engineering + software portfolio by a civil engineer who
 > codes. Domain: earthquake-resistant design of concrete frames (NSR-10 Title A
@@ -127,7 +127,7 @@ python -m unittest discover -s tests -v
 ```
 
 ```
-Ran 617 tests ... OK
+Ran 628 tests ... OK
 ```
 
 ## Tech stack (full application)

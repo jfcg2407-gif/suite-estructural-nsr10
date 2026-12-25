@@ -286,6 +286,12 @@ class TestAceroCabezal(unittest.TestCase):
         with self.assertRaises(ValueError):
             acero_cabezal(50.0, 2.5, h_cabezal=0.05, fc=210.0, fy=4200.0)
 
+    def test_el_momento_no_cabe_en_la_seccion(self):
+        """Pedía −1.144 cm² por flexión, ponía el mínimo y decía «sección suficiente»."""
+        r = acero_cabezal(60.0, B_cabezal=0.5, h_cabezal=0.30, fc=210.0, fy=4200.0)
+        self.assertEqual(r["As_req_cm2"], math.inf)
+        self.assertFalse(r["cuantia"]["seccion_suficiente"])
+
 
 class TestBordeMinimo(unittest.TestCase):
 

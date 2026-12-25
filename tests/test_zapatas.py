@@ -9,6 +9,7 @@ import re
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -629,6 +630,67 @@ class TestPeralteQueNoAlcanza(unittest.TestCase):
             sigma_t=2.0, hf=1.2, gamma_m=1.8)
         self.assertIn("cumple_cortante", e)
         self.assertIsInstance(e["cumple_cortante"], bool)
+
+
+class TestLaFlexionTambienDecide(unittest.TestCase):
+    """C.10.3.5: εt ≥ 0.004. Solo se miraba el cortante."""
+
+    ALTA = dict(PD1=168, PL1=72, PD2=168, PL2=72, L=8.0, hf=1.0, gamma_m=1.8, h_viga=0.40)
+
+    def test_viga_de_conexion_a_la_que_no_le_cabe_el_momento(self):
+        """V100x40 con 136.7 Tn·m: salían 5 #6, que resisten 17.3, y «cumple»."""
+        r = zapata_conectada(**self.ALTA, t1=0.3, t2=0.3, sigma_t=10)
+        self.assertAlmostEqual(r["viga"]["Mu"], -136.73, places=2)
+        self.assertEqual(r["viga"]["barras_sup"], "sección insuficiente")
+        self.assertFalse(r["viga"]["cumple_flexion"] or r["cumple_flexion"])
+        self.assertIn("⚠ NO CUMPLE flexión", " ".join(r["memoria"]))
+
+    def test_viga_de_conexion_con_demasiado_acero(self):
+        """15 #8 en V100x40 resisten el momento, pero con εt = 0.0032."""
+        r = zapata_conectada(**self.ALTA, t1=0.5, t2=0.5, sigma_t=20)
+        self.assertEqual(r["viga"]["barras_sup"], '15Ø1" (#8)')
+        self.assertFalse(r["viga"]["cumple_flexion"] or r["cumple_flexion"])
+
+    def test_las_vigas_validadas_cumplen(self):
+        for kw in (HOJA, TestGanchosVigaConexion.V30):
+            r = zapata_conectada(**kw)
+            self.assertTrue(r["viga"]["cumple_flexion"] and r["cumple_flexion"])
+            self.assertNotIn("NO CUMPLE", " ".join(r["memoria"]))
+        kw = TestEsquinera.KW
+        self.assertTrue(zapata_esquinera(**kw)["cumple_flexion"])
+
+    def test_el_peralte_crece_tambien_por_flexion(self):
+        """Suelo muy blando: 40 cm pasaban por cortante y no por flexión."""
+        r = zapata_conectada(56.0, 24.0, 80.0, 32.0, L=6.0, t1=0.3, t2=0.3, sigma_t=0.5,
+                             hf=1.0, gamma_m=1.8)["exterior"]
+        self.assertGreater(r["h"], 0.40)
+        self.assertTrue(r["cumple_flexion"])
+        d = zapatas._d_util(r["h"])
+        self.assertTrue(flexion.chequeo_cuantia(r["As"], r["S1"] * 100, d, 210.0,
+                                                4200.0)["seccion_suficiente"])
+
+    def _con_tope(self, h, funcion, *args, **kw):
+        """La zapata sin poder pasar de ese peralte, para que falle una sola pieza."""
+        with patch.multiple(zapatas, H_MAX_AISLADA=h, H_MAX_CONECTADA=h):
+            r = funcion(*args, hf=1.0, gamma_m=1.8, sigma_t=0.5, **kw)
+        self.assertEqual("⚠ NO CUMPLE flexión" in " ".join(r["memoria"]),
+                         not r["cumple_flexion"] and r["tipo"] != "esquinera")
+        return r
+
+    def test_si_ni_el_tope_alcanza_se_dice(self):
+        for t1, t2, cumple in ((3.0, 3.0, True), (3.0, 0.3, False), (0.3, 3.0, False)):
+            r = self._con_tope(0.30, zapata_aislada, 112.0, 48.0, t1=t1, t2=t2)
+            self.assertEqual(r["cumple_flexion"], cumple, msg=(t1, t2))
+        for cargas, falla in (((56.0, 24.0, 80.0, 32.0), "exterior"),
+                              ((14.0, 6.0, 210.0, 90.0), "interior")):
+            r = self._con_tope(0.40, zapata_conectada, *cargas, L=6.0, t1=0.3, t2=0.3)
+            self.assertFalse(r["cumple_flexion"])
+            self.assertEqual([k for k in ("viga", "exterior", "interior")
+                              if not r[k]["cumple_flexion"]], [falla])
+        for Lx, Ly in ((4.0, 6.0), (6.0, 4.0)):        # falla la dirección corta
+            r = self._con_tope(0.40, zapata_esquinera, 42.0, 18.0, 40.0, 20.0, Lx, 0.3,
+                               40.0, 20.0, Ly, 0.3, t_esq=0.3)
+            self.assertFalse(r["cumple_flexion"], msg=(Lx, Ly))
 
 
 class TestPresionBiaxialFormula(unittest.TestCase):

@@ -13,6 +13,7 @@ Los tres hallazgos de esa verificación, que están fijados abajo como pruebas:
   · Gaviones                → declara φ=25° pero usa Ka=0.51; Rankine da 0.406.
                               Por eso el módulo acepta `ka` explícito.
 """
+import math
 import sys
 import unittest
 from pathlib import Path
@@ -342,6 +343,7 @@ class TestBarrasPorMetro(unittest.TestCase):
         self.assertLessEqual(barras_por_metro(1.0)["s_cm"], 30.0)
 
     def test_as_cero(self):
+        self.assertEqual(barras_por_metro(math.inf)["texto"], "sección insuficiente")
         r = barras_por_metro(0.0)
         self.assertEqual(r["As_prov_cm2_m"], 0.0)
 

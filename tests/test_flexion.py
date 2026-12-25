@@ -13,6 +13,7 @@ unidades. Esta batería exige que TODOS den el mismo número sobre la misma
 entrada física. Si alguien vuelve a implementar la fórmula por su cuenta, acá
 se cae.
 """
+import itertools
 import math
 import sys
 import unittest
@@ -96,12 +97,55 @@ class TestAsFlexion(unittest.TestCase):
         gruesa = flexion.as_flexion(30.0, 100.0, 60.0, 210.0, 4200.0)
         self.assertLess(gruesa, delgada)
 
-    def test_converge_con_mas_iteraciones(self):
-        """4 vueltas ya converge: pasar a 20 no mueve el As ni 0.01 cm²."""
-        for Mu, b, d, fc, fy in CASOS:
-            corto = flexion.as_flexion(Mu, b, d, fc, fy, iteraciones=4)
-            largo = flexion.as_flexion(Mu, b, d, fc, fy, iteraciones=20)
-            self.assertLess(abs(largo - corto), 0.01, msg=f"Mu={Mu}")
+    def test_contra_la_seccion_por_deformaciones(self):
+        """Los valores salen de buscar el eje neutro, sin usar la fórmula del acero. El
+        segundo, el cuarto y el último están en transición (φ < 0.90)."""
+        for caso, As in (((24.0, 30, 45, 210, 4200), 16.4746),
+                         ((26.3, 30, 45, 210, 4200), 20.4009),
+                         ((20.0, 30, 45, 210, 2800), 19.9487),
+                         ((13.8, 20, 40, 210, 4200), 11.2108),
+                         ((33.5, 30, 45, 280, 5600), 17.4131),
+                         ((36.0, 100, 25, 280, 4200), 48.2835)):
+            r = flexion.as_flexion(*caso, detalle=True)
+            self.assertAlmostEqual(r["As_cm2"], As, places=3, msg=caso)
+            self.assertTrue(r["permitida"], msg=caso)
+        r = flexion.as_flexion(26.3, 30, 45, 210, 4200, detalle=True)
+        self.assertEqual((r["phi"], r["eps_t"]), (0.83, 0.00417))
+
+    def test_el_momento_maximo_de_la_seccion(self):
+        """Hasta εt = 0.004 (C.10.3.5). Con acero de 5600 el máximo está antes, en 0.005:
+        de ahí en adelante φ baja más rápido de lo que sube Mn."""
+        for b, d, fc, fy, maximo in ((30, 45, 210, 4200, 26.3307), (30, 45, 280, 5600, 34.8673)):
+            for Mu, cabe in ((maximo - 0.001, True), (maximo + 0.001, False)):
+                r = flexion.as_flexion(Mu, b, d, fc, fy, detalle=True)
+                self.assertEqual(r["permitida"], cabe, msg=(fy, Mu))
+        # si el acero ni fluye con εt = 0.005 no hay transición que resolver
+        self.assertFalse(flexion.as_flexion(26.3, 30, 45, 210, 10200, detalle=True)["permitida"])
+
+    def test_si_el_momento_no_cabe_ningun_acero_alcanza(self):
+        """Daba −73.686 cm² y «permitida»; quien toma el mayor con el mínimo armaba el
+        mínimo. En la segunda sección oscilaba sin avisar."""
+        for caso in ((200.0, 30, 10, 210, 4200), (8.0, 20, 20, 210, 4200)):
+            self.assertEqual(flexion.as_flexion(*caso), math.inf)
+            r = flexion.as_flexion(*caso, detalle=True)
+            self.assertFalse(r["permitida"])
+            self.assertIn("ningún acero", r["avisos"][0])
+
+    def test_en_todo_el_rango_equilibra_o_avisa(self):
+        b, d = 30.0, 45.0
+        for fc, fy, k in itertools.product((175, 210, 350, 490), (2800, 4200, 5600), range(1, 56)):
+            Mu = 0.01 * k * fc * b * d * d / 1e5
+            r = flexion.as_flexion(Mu, b, d, fc, fy, detalle=True)
+            As, caso = r["As_cm2"], (fc, fy, k)
+            cuantia = flexion.chequeo_cuantia(As, b, d, fc, fy)
+            if r["permitida"]:
+                self.assertTrue(cuantia["seccion_suficiente"], msg=caso)
+                c = As * fy / (0.85 * fc * b * flexion.beta1(fc))
+                phi = flexion.phi_flexion(flexion.ECU * (d - c) / c, fy)
+                Mn = As * fy * (d - flexion.beta1(fc) * c / 2) / 1e5
+                self.assertAlmostEqual(phi * Mn / Mu, 1.0, places=9, msg=caso)
+            else:
+                self.assertFalse(cuantia["seccion_suficiente"], msg=caso)
 
     def test_equilibrio_de_la_seccion(self):
         """Comprobación física: con el As calculado, el momento resistente
