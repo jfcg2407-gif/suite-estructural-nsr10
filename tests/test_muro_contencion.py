@@ -21,10 +21,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from engine import estabilidad_global
 from engine.muro_contencion import (acero_pantalla, acero_punta, acero_talon,
-                                     barras_por_metro, disenar, empuje_activo,
+                                     barras_por_metro, coeficiente_sismico,
+                                     disenar, empuje_activo,
                                      empuje_pasivo, empuje_sismico,
                                      kae_mononobe_okabe, ka_rankine,
-                                     kp_rankine, llave_cortante,
+                                     kp_rankine, kpe_mononobe_okabe,
+                                     llave_cortante,
                                      presiones_base, pesos_muro,
                                      sobrecarga_equivalente, verificar,
                                      verificar_estabilidad_global,
@@ -460,8 +462,26 @@ class TestMononobeOkabe(unittest.TestCase):
         self.assertIn("talud", r["motivo"])
 
     def test_kv_invalido(self):
-        with self.assertRaises(ValueError):
-            kae_mononobe_okabe(30.0, kh=0.1, kv=1.0)
+        for coeficiente in (kae_mononobe_okabe, kpe_mononobe_okabe):
+            with self.assertRaises(ValueError):
+                coeficiente(30.0, kh=0.1, kv=1.0)
+
+    def test_contra_el_equilibrio_de_la_cuna(self):
+        """Los valores salen de buscar el plano de falla más desfavorable con el peso,
+        la fricción y la inercia de la cuña, sin usar estas fórmulas."""
+        for phi, kh, kv, kae, kpe in ((30.0, 0.20, 0.0, 0.47326, 2.62913),
+                                      (35.0, 0.20, 0.0, 0.39559, 3.28549),
+                                      (30.0, 0.20, 0.1, 0.49266, 2.58408),
+                                      (22.27, 0.15, 0.0, 0.56942, 1.97854)):
+            self.assertAlmostEqual(kae_mononobe_okabe(phi, kh, kv)["kae"], kae, places=5)
+            self.assertAlmostEqual(kpe_mononobe_okabe(phi, kh, kv)["kpe"], kpe, places=5)
+
+    def test_kpe_sin_sismo_es_rankine_y_baja_con_el(self):
+        for phi in (15.0, 22.27, 30.0, 40.0):
+            self.assertAlmostEqual(kpe_mononobe_okabe(phi, 0.0)["kpe"] / kp_rankine(phi),
+                                   1.0, places=12)
+            self.assertLess(kpe_mononobe_okabe(phi, 0.1)["kpe"], kp_rankine(phi))
+        self.assertEqual(kpe_mononobe_okabe(10.0, 0.3)["valido"], False)
 
 
 class TestEmpujeSismico(unittest.TestCase):
@@ -484,6 +504,42 @@ class TestEmpujeSismico(unittest.TestCase):
         self.assertAlmostEqual(r["delta_Pae"], 0.0, places=9)
         self.assertAlmostEqual(r["M_volcador"], r["Pa"] * 5.0 / 3.0, places=9)
 
+    def test_sin_sismo_no_hay_incremento_con_friccion_ni_con_talud(self):
+        """La parte estática sale con el mismo talud y la misma fricción; con el Ka de
+        Rankine, el talud de 15° dejaba un «incremento» sin sismo."""
+        for otros in (dict(i_grados=15.0), dict(delta_grados=20.0), dict(beta_grados=5.0)):
+            r = empuje_sismico(5.0, 2.03, 30.0, kh=0.0, **otros)
+            self.assertAlmostEqual(r["delta_Pae"], 0.0, places=9, msg=otros)
+
+    def test_la_componente_vertical_va_en_el_empuje(self):
+        """Pae = ½·Kae·γ·H²·(1 − kv) = 0.5·0.49266·1.8·16·0.9."""
+        r = empuje_sismico(4.0, 1.8, 30.0, kh=0.2, kv=0.1)
+        self.assertAlmostEqual(r["Pae"], 0.5 * 0.49266 * 1.8 * 16 * 0.9, places=3)
+
+    def test_la_sobrecarga_tambien_se_amplifica(self):
+        """Ka·q·H a H/2 y (Kae − Ka)·q·H a 0.6·H."""
+        sin_q, con_q = (empuje_sismico(4.0, 1.8, 30.0, kh=0.2, q=q) for q in (0.0, 1.5))
+        self.assertAlmostEqual(con_q["E"] - sin_q["E"], 0.47326 * 1.5 * 4, places=3)
+        self.assertAlmostEqual(con_q["M_volcador"] - sin_q["M_volcador"],
+                               1.5 * 4 * (2.0 / 3 + (0.47326 - 1 / 3) * 2.4), places=3)
+        self.assertEqual(con_q["Pae"], sin_q["Pae"])
+
+
+class TestCoeficienteSismico(unittest.TestCase):
+    """H.6.8 manda a H.5.2.5: kh ≥ 0.80·a_máx en suelos, con a_máx = Aa·Fa·I."""
+
+    def test_ibague_suelo_c(self):
+        self.assertAlmostEqual(coeficiente_sismico(0.20, 1.2), 0.192, places=12)
+        self.assertAlmostEqual(coeficiente_sismico(0.20, 1.2, I=1.5), 0.288, places=12)
+
+    def test_relaciones_de_la_tabla(self):
+        for analisis, relacion in (("ninguno", 0.80), ("ninguno, en roca", 1.00),
+                                   ("unidimensional", 0.67), ("bidimensional", 0.50)):
+            self.assertAlmostEqual(coeficiente_sismico(0.25, 1.0, amplificacion=analisis),
+                                   0.25 * relacion, places=12, msg=analisis)
+        with self.assertRaises(ValueError):
+            coeficiente_sismico(0.25, 1.0, amplificacion="espectral")
+
 
 class TestVerificacionSismica(unittest.TestCase):
 
@@ -495,18 +551,20 @@ class TestVerificacionSismica(unittest.TestCase):
         return verificar_sismo(**self.GEOM, **base, **extra)
 
     def test_sismo_exige_menos_pero_da_menos(self):
-        """H.4.6 baja los factores (1.5 y 1.2) porque el sismo es transitorio,
-        pero el empuje sube: el margen se achica por los dos lados."""
+        """La tabla H.6.9-1 baja los mínimos (2.00, 1.05 y 1/4) porque el sismo es
+        transitorio, pero el empuje sube: el margen se achica por los dos lados."""
         est = verificar(**self.GEOM, gamma_relleno=2.03, phi_grados=30.0,
                         sigma_adm=15.0, mu_friccion=0.65, D_empotramiento=1.0)
         sis = self._correr(kh=0.15)
-        self.assertEqual(sis["volcamiento"]["minimo"], 1.5)
-        self.assertEqual(sis["deslizamiento"]["minimo"], 1.2)
+        self.assertEqual(sis["volcamiento"]["minimo"], 2.0)
+        self.assertEqual(sis["deslizamiento"]["minimo"], 1.05)
+        self.assertEqual(sis["excentricidad"]["maximo"], 0.25)
         self.assertLess(sis["volcamiento"]["FS"], est["volcamiento"]["FS"])
 
     def test_la_llave_mejora_el_deslizamiento(self):
         sin_llave = self._correr(kh=0.15)
-        con_llave = self._correr(kh=0.15, d_llave=0.6)
+        con_llave = self._correr(kh=0.15, d_llave=0.6, phi_cimentacion=25.0,
+                                 gamma_cimentacion=1.8)
         self.assertGreater(con_llave["deslizamiento"]["FS"],
                            sin_llave["deslizamiento"]["FS"])
         self.assertGreater(con_llave["deslizamiento"]["aporte_llave"], 0.0)
@@ -522,6 +580,71 @@ class TestVerificacionSismica(unittest.TestCase):
         self.assertFalse(r["valido"])
         self.assertIn("motivo", r)
 
+
+class TestSismoContraLaCuentaAparte(unittest.TestCase):
+    """Muro de 4.0 m, base de 3.5 m, kh = 0.2. Pesos: zapata 3.36, pantalla 2.592 y
+    relleno 15.552 Tn/m, a 0.2, 2.2 y 2.2 m de altura. La inercia es 0.2·21.504 = 4.30
+    Tn/m contra 6.82 del empuje, y no se contaba."""
+
+    MURO = dict(H=4.0, t_zapata=0.4, L_base=3.5, a_punta=0.8, t_pantalla=0.3,
+                gamma_relleno=1.8, phi_grados=30.0, sigma_adm=20.0)
+
+    def _ver(self, r, fs_vol, fs_desl, e_B, sigma_max):
+        self.assertAlmostEqual(r["volcamiento"]["FS"], fs_vol, places=4)
+        self.assertAlmostEqual(r["deslizamiento"]["FS"], fs_desl, places=4)
+        self.assertAlmostEqual(r["excentricidad"]["e_B"], e_B, places=4)
+        self.assertAlmostEqual(r["presiones"]["sigma_max"], sigma_max, places=3)
+
+    def test_sin_sobrecarga(self):
+        """Volcamiento: 44.112/(6.40 + 2.015·2.4 + 0.2·40.589) = 2.279. Deslizamiento:
+        0.6·21.504/(6.815 + 4.301) = 1.161."""
+        r = verificar_sismo(**self.MURO, mu_friccion=0.6, kh=0.2)
+        self._ver(r, 2.27924, 1.16073, 0.17105, 12.4517)
+        self.assertTrue(r["cumple_todo"])
+
+    def test_con_sobrecarga_manda_la_peor(self):
+        """Completa: empuja, pesa y tiene inercia a la altura H."""
+        r = verificar_sismo(**self.MURO, mu_friccion=0.6, kh=0.2, q=1.0)
+        self._ver(r, 1.96300, 1.06328, 0.20898, 15.6453)
+        self.assertEqual((r["volcamiento"]["cumple"], r["deslizamiento"]["cumple"],
+                          r["cumple_todo"]), (False, True, False))
+        self.assertEqual(set(r["casos"]), {"sin sobrecarga", "en todo el relleno"})
+
+    def test_puede_mandar_el_caso_sin_sobrecarga(self):
+        """Punta de 2.5 m: sin ella, la resultante queda más lejos del centro."""
+        r = verificar_sismo(**{**self.MURO, "a_punta": 2.5, "L_base": 4.0},
+                            mu_friccion=0.6, kh=0.05, q=1.0)
+        self.assertEqual(r["excentricidad"]["sobrecarga"], "sin sobrecarga")
+        self.assertEqual(r["volcamiento"]["sobrecarga"], "en todo el relleno")
+
+    def test_con_componente_vertical(self):
+        r = verificar_sismo(**self.MURO, mu_friccion=0.6, kh=0.2, kv=0.1, q=1.0)
+        self._ver(r, 1.86395, 0.99760, 0.22503, 14.9031)
+
+    def test_la_llave_empuja_contra_el_suelo_de_cimentacion(self):
+        """Solo bajo la base y con Kpe: ½·1.756·1.7·0.8² + 2·1.8·√1.756·0.8 = 4.77 Tn/m."""
+        r = verificar_sismo(**self.MURO, mu_friccion=0.35, kh=0.2, q=1.0, d_llave=0.8,
+                            phi_cimentacion=20.0, gamma_cimentacion=1.7, cohesion=1.8,
+                            D_empotramiento=1.0)
+        self._ver(r, 1.96300, 0.96866, 0.20898, 15.6453)
+        r = verificar_sismo(**self.MURO, mu_friccion=0.35, kh=0.2, kv=0.1, d_llave=0.8,
+                            phi_cimentacion=20.0, gamma_cimentacion=1.7, cohesion=1.8)
+        self.assertAlmostEqual(r["deslizamiento"]["FS"], 1.05835, places=4)
+        with self.assertRaises(ValueError):
+            verificar_sismo(**self.MURO, mu_friccion=0.35, kh=0.2, d_llave=0.8)
+
+    def test_excentricidad_de_un_cuarto(self):
+        """Sin punta, volcamiento 2.028 y deslizamiento 1.424 cumplen, y e/B = 0.253 no."""
+        r = verificar_sismo(**{**self.MURO, "a_punta": 0.0, "L_base": 3.0, "sigma_adm": 21.0},
+                            mu_friccion=0.6, kh=0.15)
+        self.assertEqual((r["volcamiento"]["cumple"], r["deslizamiento"]["cumple"],
+                          r["capacidad_portante"]["cumple"], r["excentricidad"]["cumple"],
+                          r["cumple_todo"]), (True, True, True, False, False))
+
+    def test_desplante_de_un_metro(self):
+        for D, todo in ((0.0, True), (0.8, False), (1.0, True)):
+            r = verificar_sismo(**self.MURO, mu_friccion=0.6, kh=0.2, D_empotramiento=D)
+            self.assertEqual(r["cumple_todo"], todo, msg=D)
 
 
 GEOM_GLOBAL = dict(H=5.0, t_zapata=0.6, L_base=4.1, a_punta=0.9,

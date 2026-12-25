@@ -121,18 +121,19 @@ def empuje_activo(H: float, gamma: float, phi_grados: float = 0.0,
 
 
 def empuje_pasivo(D: float, gamma: float, phi_grados: float,
-                  c: float = 0.0) -> dict:
+                  c: float = 0.0, kp: float | None = None) -> dict:
     """Empuje pasivo delante de la punta, sobre la profundidad de empotramiento D.
 
         Ep = ½·Kp·γ·D²  +  2·c·√Kp·D
 
     El segundo término es el aporte de la cohesión. Se devuelve aparte porque
     muchos diseñadores lo desprecian: la cohesión de un relleno superficial no
-    es confiable en el tiempo.
+    es confiable en el tiempo. Con `kp` explícito no se usa `phi_grados`: sirve para el
+    Kpe del sismo.
     """
     if D < 0:
         raise ValueError("D no puede ser negativo")
-    kp = kp_rankine(phi_grados)
+    kp = kp_rankine(phi_grados) if kp is None else kp
     Ep_friccion = 0.5 * kp * gamma * D * D
     Ep_cohesion = 2.0 * c * math.sqrt(kp) * D
     return {"kp": kp, "Ep_friccion": Ep_friccion, "Ep_cohesion": Ep_cohesion,
@@ -149,7 +150,8 @@ def pesos_muro(H: float, t_zapata: float, L_base: float, a_punta: float,
                q: float = 0.0) -> dict:
     """Pesos estabilizadores y sus momentos respecto de la PUNTA (x=0).
 
-    Se divide en tres piezas, cada una con su centroide medido desde la punta:
+    Se divide en tres piezas, cada una con su centroide medido desde la punta (`brazo`) y
+    desde el fondo de la zapata (`altura`):
         zapata     todo el ancho L_base
         pantalla   rectángulo de espesor t_pantalla, arranca en a_punta
         relleno    lo que queda sobre el talón, hasta la altura libre
@@ -170,17 +172,20 @@ def pesos_muro(H: float, t_zapata: float, L_base: float, a_punta: float,
         raise ValueError("la punta y la pantalla no caben en L_base")
 
     piezas = [
-        ("zapata",   L_base * t_zapata * gamma_concreto,     L_base / 2.0),
+        ("zapata",   L_base * t_zapata * gamma_concreto,     L_base / 2.0,
+                     t_zapata / 2.0),
         ("pantalla", t_pantalla * h_pantalla * gamma_concreto,
-                     a_punta + t_pantalla / 2.0),
+                     a_punta + t_pantalla / 2.0, t_zapata + h_pantalla / 2.0),
         ("relleno",  L_talon * h_pantalla * gamma_relleno,
-                     a_punta + t_pantalla + L_talon / 2.0),
+                     a_punta + t_pantalla + L_talon / 2.0,
+                     t_zapata + h_pantalla / 2.0),
     ]
     if q > 0 and L_talon > 0:
         piezas.append(("sobrecarga", q * L_talon,
-                       a_punta + t_pantalla + L_talon / 2.0))
+                       a_punta + t_pantalla + L_talon / 2.0, H))
 
-    detalle = [{"pieza": n, "W": w, "brazo": b, "M": w * b} for n, w, b in piezas]
+    detalle = [{"pieza": n, "W": w, "brazo": b, "altura": h, "M": w * b}
+               for n, w, b, h in piezas]
     W = sum(d["W"] for d in detalle)
     M = sum(d["M"] for d in detalle)
     return {"W": W, "M_estabilizador": M, "x_resultante": (M / W if W else 0.0),
@@ -521,7 +526,8 @@ def disenar(resultado_verificar: dict, t_pantalla: float, a_punta: float,
 # ══════════════════════════════════════════════════════════════════════════════
 
 def llave_cortante(d_llave: float, D_empotramiento: float, gamma: float,
-                   phi_grados: float, c: float = 0.0) -> dict:
+                   phi_grados: float, c: float = 0.0,
+                   kp: float | None = None) -> dict:
     """Resistencia adicional al deslizamiento que aporta una llave bajo la zapata.
 
     Cuando la fricción base-suelo no alcanza, se baja un diente de concreto que
@@ -534,10 +540,15 @@ def llave_cortante(d_llave: float, D_empotramiento: float, gamma: float,
     Se resta el pasivo que ya existía a la cota de la punta porque ese no es
     nuevo: si ya se estaba contando, contarlo otra vez es duplicarlo.
 
+    La llave empuja contra el suelo de CIMENTACIÓN: `gamma`, `phi_grados` y `c` son los
+    de ese estrato, no los del relleno.
+
     Args:
         d_llave:          altura de la llave por debajo del fondo de zapata [m]
-        D_empotramiento:  profundidad de la punta bajo el terreno [m]
+        D_empotramiento:  profundidad de la punta bajo el terreno [m]. Con 0 no cuenta el
+                          peso del suelo de enfrente, que se puede excavar después
         c:                cohesión del suelo delante de la llave [Tn/m²]
+        kp:               coeficiente explícito (el Kpe del sismo); si no, Rankine
     """
     if d_llave <= 0:
         return {"aplica": False, "delta_Ep": 0.0, "d_llave": 0.0}
@@ -545,8 +556,8 @@ def llave_cortante(d_llave: float, D_empotramiento: float, gamma: float,
         raise ValueError("D no puede ser negativo")
 
     prof_total = D_empotramiento + d_llave
-    ep_con = empuje_pasivo(prof_total, gamma, phi_grados, c)
-    ep_sin = empuje_pasivo(D_empotramiento, gamma, phi_grados, c)
+    ep_con = empuje_pasivo(prof_total, gamma, phi_grados, c, kp)
+    ep_sin = empuje_pasivo(D_empotramiento, gamma, phi_grados, c, kp)
     delta = ep_con["Ep"] - ep_sin["Ep"]
 
     return {"aplica": True, "d_llave": d_llave, "kp": ep_con["kp"],
@@ -559,8 +570,32 @@ def llave_cortante(d_llave: float, D_empotramiento: float, gamma: float,
 # SISMO — MONONOBE-OKABE
 # ══════════════════════════════════════════════════════════════════════════════
 
-FS_VOLCAMIENTO_SISMO_MIN = 1.5
-FS_DESLIZAMIENTO_SISMO_MIN = 1.2
+# Condición seudoestática (tabla H.6.9-1)
+FS_VOLCAMIENTO_SISMO_MIN = 2.0
+FS_DESLIZAMIENTO_SISMO_MIN = 1.05
+E_B_MAX_SISMO = 1.0 / 4.0
+
+# kh / a_máx mínimo según el análisis de amplificación del sitio (tabla H.5.2-1)
+RELACION_KH_AMAX = {
+    "ninguno": 0.80,            # suelos, enrocados y roca muy fracturada (RQD < 50 %)
+    "ninguno, en roca": 1.00,   # macizos rocosos (RQD > 50 %)
+    "unidimensional": 0.67,
+    "bidimensional": 0.50,
+}
+
+
+def coeficiente_sismico(Aa: float, Fa: float, I: float = 1.0,
+                        amplificacion: str = "ninguno") -> float:
+    """kh mínimo del análisis seudoestático (H.6.8, que manda a H.5.2.5).
+
+        kh = relación · a_máx,  con  a_máx = Aa·Fa·I  (el espectro de A.2.6 en T = 0)
+
+    La relación sale de la tabla H.5.2-1 y nunca pasa de 1. Con microzonificación, a_máx
+    es la de su espectro.
+    """
+    if amplificacion not in RELACION_KH_AMAX:
+        raise ValueError(f"amplificacion debe ser una de {list(RELACION_KH_AMAX)}")
+    return RELACION_KH_AMAX[amplificacion] * Aa * Fa * I
 
 
 def kae_mononobe_okabe(phi_grados: float, kh: float, kv: float = 0.0,
@@ -585,7 +620,7 @@ def kae_mononobe_okabe(phi_grados: float, kh: float, kv: float = 0.0,
     calculando. Se devuelve `valido: False` en vez de un número sin sentido.
 
     Args:
-        kh: coeficiente sísmico horizontal (A.2.x — típicamente 0.5·Aa)
+        kh: coeficiente sísmico horizontal; el mínimo sale de `coeficiente_sismico`
         kv: coeficiente sísmico vertical, positivo hacia arriba
         delta_grados: fricción muro-relleno
         beta_grados:  inclinación del respaldo respecto de la vertical
@@ -619,14 +654,41 @@ def kae_mononobe_okabe(phi_grados: float, kh: float, kv: float = 0.0,
             "kh": kh, "kv": kv}
 
 
+def kpe_mononobe_okabe(phi_grados: float, kh: float, kv: float = 0.0) -> dict:
+    """Coeficiente de empuje PASIVO con sismo, muro vertical y liso, terreno horizontal.
+
+        Kpe = cos²(φ − θ) / (cos²θ · [1 − √(senφ·sen(φ − θ)/cosθ)]²)
+
+    La inercia ayuda a la cuña a salir, así que Kpe < Kp; con kh = 0 es el Kp de Rankine.
+    Si φ < θ no hay solución y se devuelve `valido: False`.
+    """
+    if not 0 < phi_grados < 90:
+        raise ValueError(f"φ fuera de rango: {phi_grados}")
+    if kv >= 1.0:
+        raise ValueError("kv >= 1 no tiene sentido físico")
+
+    theta = math.atan(kh / (1.0 - kv))
+    phi = math.radians(phi_grados)
+    if phi < theta:
+        return {"valido": False, "kpe": None, "theta_grados": math.degrees(theta),
+                "motivo": "φ < θ: con ese sismo el suelo no da empuje pasivo."}
+    raiz = math.sqrt(math.sin(phi) * math.sin(phi - theta) / math.cos(theta))
+    kpe = math.cos(phi - theta) ** 2 / (math.cos(theta) * (1.0 - raiz)) ** 2
+    return {"valido": True, "kpe": kpe, "theta_grados": math.degrees(theta)}
+
+
 def empuje_sismico(H: float, gamma: float, phi_grados: float, kh: float,
                    kv: float = 0.0, delta_grados: float = 0.0,
-                   beta_grados: float = 0.0, i_grados: float = 0.0) -> dict:
+                   beta_grados: float = 0.0, i_grados: float = 0.0,
+                   q: float = 0.0) -> dict:
     """Empuje total sísmico y su incremento dinámico, con puntos de aplicación.
 
-        Pae  = ½·Kae·γ·H²          total (estático + dinámico)
-        Pa   = ½·Ka ·γ·H²          estático, actúa a H/3
-        ΔPae = Pae − Pa            incremento dinámico, actúa a 0.6H
+        Pae  = ½·Kae·γ·H²·(1 − kv)   total (estático + dinámico)
+        Pa   = ½·Ka ·γ·H²            estático, actúa a H/3
+        ΔPae = Pae − Pa              incremento dinámico, actúa a 0.6H
+
+    La sobrecarga `q` empuja igual, con brazo estático H/2: Eq = Ka·q·H y
+    ΔEq = Kae·q·H·(1 − kv) − Eq. `E` es la suma de todo.
 
     Lo del 0.6H es Seed-Whitman: el incremento dinámico NO se reparte como el
     estático, se concentra arriba. Poner todo a H/3 subestima el momento de
@@ -638,16 +700,21 @@ def empuje_sismico(H: float, gamma: float, phi_grados: float, kh: float,
         return {"valido": False, "motivo": mo["motivo"],
                 "theta_grados": mo["theta_grados"]}
 
-    ka = ka_rankine(phi_grados)
+    # La parte estática, con la misma fricción y el mismo talud que la sísmica
+    ka = kae_mononobe_okabe(phi_grados, 0.0, 0.0, delta_grados, beta_grados,
+                            i_grados)["kae"]
     Pa = 0.5 * ka * gamma * H * H
-    Pae = 0.5 * mo["kae"] * gamma * H * H
+    Pae = 0.5 * mo["kae"] * gamma * H * H * (1.0 - kv)
     dPae = Pae - Pa
+    Eq = ka * q * H
+    dEq = mo["kae"] * q * H * (1.0 - kv) - Eq
 
-    M = Pa * (H / 3.0) + dPae * (0.6 * H)
+    M = Pa * (H / 3.0) + Eq * (H / 2.0) + (dPae + dEq) * (0.6 * H)
 
-    return {"valido": True, "kae": mo["kae"], "ka": ka,
+    return {"valido": True, "kh": kh, "kv": kv, "kae": mo["kae"], "ka": ka,
             "theta_grados": mo["theta_grados"],
-            "Pa": Pa, "Pae": Pae, "delta_Pae": dPae,
+            "Pa": Pa, "Pae": Pae, "delta_Pae": dPae, "Eq": Eq, "delta_Eq": dEq,
+            "E": Pae + Eq + dEq,
             "brazo_estatico": H / 3.0, "brazo_dinamico": 0.6 * H,
             "M_volcador": M}
 
@@ -658,48 +725,84 @@ def verificar_sismo(H: float, t_zapata: float, L_base: float, a_punta: float,
                     kv: float = 0.0, q: float = 0.0,
                     d_llave: float = 0.0, D_empotramiento: float = 0.0,
                     cohesion: float = 0.0,
-                    gamma_concreto: float = GAMMA_CONCRETO) -> dict:
-    """Estabilidad del muro bajo sismo (H.4.6).
+                    gamma_concreto: float = GAMMA_CONCRETO,
+                    phi_cimentacion: float | None = None,
+                    gamma_cimentacion: float | None = None) -> dict:
+    """Estabilidad del muro con sismo, análisis seudoestático (H.6.8).
 
-    Los factores exigidos bajan respecto del caso estático —1.5 y 1.2 en vez de
-    2.0 y 1.5— porque el sismo es una condición transitoria. La capacidad
-    portante se suele admitir 30% mayor por la misma razón; acá se deja
-    explícito con `sigma_adm` mayorado por el llamador, no escondido adentro.
+    Actúan el empuje de Mononobe-Okabe y la inercia `kh·W` del muro, del relleno sobre
+    el talón y de la sobrecarga, cada una en su centroide. La sobrecarga puede no estar
+    o estar completa —empuja, pesa y tiene inercia— y cada chequeo sale con la peor.
+
+    Los mínimos bajan respecto del caso estático (2.00, 1.05 y e/B ≤ 1/4 en la tabla
+    H.6.9-1) porque el sismo es una condición transitoria. La capacidad portante también
+    puede subir por la misma razón (la tabla H.4.7-1 pasa de 3.0 a 1.5): eso va en el
+    `sigma_adm` que da el llamador, no escondido acá.
+
+    Args:
+        kh, kv:           coeficientes sísmicos; el mínimo de kh, en `coeficiente_sismico`.
+                          kv es positivo hacia arriba
+        d_llave:          altura de la llave bajo la zapata [m]. Pide `phi_cimentacion` y
+                          `gamma_cimentacion`, del suelo contra el que empuja
+        cohesion:         la del suelo de cimentación, para la llave [Tn/m²]
+        D_empotramiento:  profundidad de la base bajo el terreno del frente [m]. Es para
+                          el desplante de H.6.7(a); en la llave no cuenta
     """
-    sis = empuje_sismico(H, gamma_relleno, phi_grados, kh, kv)
-    if not sis["valido"]:
-        return {"valido": False, "motivo": sis["motivo"]}
+    kpe = None
+    if d_llave > 0:
+        if phi_cimentacion is None or gamma_cimentacion is None:
+            raise ValueError("la llave empuja contra el suelo de cimentación: faltan "
+                             "phi_cimentacion y gamma_cimentacion")
+        kpe = kpe_mononobe_okabe(phi_cimentacion, kh, kv)["kpe"]
+    llave = llave_cortante(d_llave if kpe else 0.0, 0.0,
+                           (gamma_cimentacion or 0.0) * (1.0 - kv),
+                           phi_cimentacion, cohesion, kp=kpe)
 
-    pes = pesos_muro(H, t_zapata, L_base, a_punta, t_pantalla, gamma_relleno,
-                     gamma_concreto, q=q)
-    llave = llave_cortante(d_llave, D_empotramiento, gamma_relleno,
-                           phi_grados, cohesion)
+    posiciones = {"sin sobrecarga": 0.0}
+    if q > 0:
+        posiciones["en todo el relleno"] = q
+    casos = {}
+    for nombre, q_caso in posiciones.items():
+        sis = empuje_sismico(H, gamma_relleno, phi_grados, kh, kv, q=q_caso)
+        if not sis["valido"]:
+            return {"valido": False, "motivo": sis["motivo"]}
+        pes = pesos_muro(H, t_zapata, L_base, a_punta, t_pantalla, gamma_relleno,
+                         gamma_concreto, q=q_caso)
+        # La componente vertical del sismo alivia el peso, no la inercia horizontal
+        W = pes["W"] * (1.0 - kv)
+        M_est = pes["M_estabilizador"] * (1.0 - kv)
+        inercia = {"F": kh * pes["W"],
+                   "M": kh * sum(d["W"] * d["altura"] for d in pes["detalle"])}
+        M_volc = sis["M_volcador"] + inercia["M"]
+        F_act = sis["E"] + inercia["F"]
+        F_res = W * mu_friccion + llave["delta_Ep"]
+        casos[nombre] = {**presiones_base(W, M_est - M_volc, L_base),
+                         "sismo": sis, "pesos": pes, "inercia": inercia,
+                         "M_estabilizador": M_est, "M_volcador": M_volc,
+                         "F_resistente": F_res, "F_actuante": F_act,
+                         "FS_volcamiento": M_est / M_volc,
+                         "FS_deslizamiento": F_res / F_act}
 
-    # La componente vertical del sismo alivia el peso estabilizador
-    W = pes["W"] * (1.0 - kv)
-    M_est = pes["M_estabilizador"] * (1.0 - kv)
-
-    fs_vol = M_est / sis["M_volcador"] if sis["M_volcador"] else float("inf")
-    F_res = W * mu_friccion + llave["delta_Ep"]
-    fs_desl = F_res / sis["Pae"] if sis["Pae"] else float("inf")
-
-    pres = presiones_base(W, M_est - sis["M_volcador"], L_base)
-
-    return {
-        "valido": True, "sismo": sis, "llave": llave, "pesos": pes,
-        "presiones": pres,
+    pres, exc = _peor_caso(casos, L_base, E_B_MAX_SISMO)
+    vol, des = (min(casos, key=lambda k: casos[k][fs])
+                for fs in ("FS_volcamiento", "FS_deslizamiento"))
+    fs_vol, fs_desl = casos[vol]["FS_volcamiento"], casos[des]["FS_deslizamiento"]
+    chequeos = {
         "volcamiento": {"FS": fs_vol, "minimo": FS_VOLCAMIENTO_SISMO_MIN,
-                        "cumple": fs_vol >= FS_VOLCAMIENTO_SISMO_MIN},
+                        "cumple": fs_vol >= FS_VOLCAMIENTO_SISMO_MIN,
+                        "sobrecarga": vol},
         "deslizamiento": {"FS": fs_desl, "minimo": FS_DESLIZAMIENTO_SISMO_MIN,
                           "cumple": fs_desl >= FS_DESLIZAMIENTO_SISMO_MIN,
-                          "aporte_llave": llave["delta_Ep"]},
+                          "aporte_llave": llave["delta_Ep"], "sobrecarga": des},
+        "excentricidad": exc,
         "capacidad_portante": {"sigma_max": pres["sigma_max"],
                                "sigma_adm": sigma_adm,
                                "cumple": pres["sigma_max"] <= sigma_adm},
-        "cumple_todo": (fs_vol >= FS_VOLCAMIENTO_SISMO_MIN
-                        and fs_desl >= FS_DESLIZAMIENTO_SISMO_MIN
-                        and pres["sigma_max"] <= sigma_adm),
+        "desplante": _desplante(D_empotramiento),
     }
+    return {"valido": True, "sismo": casos[vol]["sismo"], "llave": llave,
+            "pesos": casos[vol]["pesos"], "presiones": pres, "casos": casos, **chequeos,
+            "cumple_todo": all(c["cumple"] is not False for c in chequeos.values())}
 
 
 # ══════════════════════════════════════════════════════════════════════════════

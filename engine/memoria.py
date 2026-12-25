@@ -19,6 +19,8 @@ Módulo PURO.
 """
 from __future__ import annotations
 
+import textwrap
+
 ANCHO = 78
 
 
@@ -51,6 +53,20 @@ def _veredicto(nombre: str, valor: float, minimo: float, cumple: bool,
     marca = "CUMPLE" if cumple else "NO CUMPLE"
     return (f"  {nombre:<34}{valor:>12,.3f} {unidad:<6}"
             f" ≥ {minimo:>6,.2f}   {marca}")
+
+
+def _tope(nombre: str, valor: float, maximo: float, cumple: bool,
+          unidad: str = "", decimales: int = 2, nota: str = "") -> str:
+    marca = "CUMPLE" if cumple else "NO CUMPLE"
+    return (f"  {nombre:<34}{valor:>12,.3f} {unidad:<6}"
+            f" ≤ {maximo:>6,.{decimales}f}   {marca}{nota}")
+
+
+def _sin_solucion(analisis: dict) -> list[str]:
+    """Un análisis pedido que no se pudo hacer: se dice, no se omite."""
+    return ["  SIN SOLUCIÓN — esta verificación NO está hecha:",
+            *textwrap.wrap(analisis["motivo"], ANCHO - 4,
+                           initial_indent="  ", subsequent_indent="  ")]
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -142,14 +158,12 @@ def memoria_muro(resultado: dict, geometria: dict, suelo: dict,
     pre, exc = resultado["presiones"], resultado["excentricidad"]
     en_pre, en_exc = (f"   (sobrecarga {c['sobrecarga']})" if con_q else ""
                       for c in (pre, exc))
-    L.append(f"  {'σ máxima':<34}{pre['sigma_max']:>12,.3f} Tn/m²"
-             f"  ≤ {cap['sigma_adm']:>6,.2f}   "
-             f"{'CUMPLE' if cap['cumple'] else 'NO CUMPLE'}{en_pre}")
+    L.append(_tope("σ máxima", pre["sigma_max"], cap["sigma_adm"], cap["cumple"],
+                   "Tn/m²", nota=en_pre))
     L.append(_dato("σ mínima", pre["sigma_min"], "Tn/m²"))
     L.append(_dato("excentricidad", exc["e"], "m", "= L/2 − x_resultante"))
-    L.append(f"  {'e/B':<34}{exc['e_B']:>12,.3f} {'':<6}"
-             f" ≤ {exc['maximo']:>6,.3f}   "
-             f"{'CUMPLE' if exc['cumple'] else 'NO CUMPLE'}{en_exc}")
+    L.append(_tope("e/B", exc["e_B"], exc["maximo"], exc["cumple"], decimales=3,
+                   nota=en_exc))
     desplante = resultado["desplante"]
     if desplante["cumple"] is not None:
         L.append(_veredicto("desplante", desplante["D"], desplante["minimo"],
@@ -170,22 +184,48 @@ def memoria_muro(resultado: dict, geometria: dict, suelo: dict,
                  f"Tn/m² (solo concreto:")
         L.append(f"  el relleno ya está en el perfil del terreno).")
 
+    elif global_:
+        L += _seccion("6. estabilidad global")
+        L += _sin_solucion(global_)
+
     if sismo and sismo.get("valido"):
         L += _seccion("7. verificación sísmica (mononobe-okabe)")
-        s = sismo["sismo"]
+        vol, des, exc, cap = (sismo[k] for k in ("volcamiento", "deslizamiento",
+                                                 "excentricidad", "capacidad_portante"))
+        caso = sismo["casos"][vol["sobrecarga"]]
+        s, inercia = caso["sismo"], caso["inercia"]
+        hay_q = len(sismo["casos"]) > 1
+        en = {k: (f"   (sobrecarga {c['sobrecarga']})" if hay_q else "")
+              for k, c in (("vol", vol), ("des", des), ("exc", exc),
+                           ("pre", sismo["presiones"]))}
+        L.append(_dato("kh", s["kh"], "—"))
         L.append(_dato("θ", s["theta_grados"], "°", "= arctan(kh/(1−kv))"))
         L.append(_dato("Kae", s["kae"], "—"))
-        L.append(_dato("Pae", s["Pae"], "Tn/m", "= ½·Kae·γ·H²"))
+        L.append(_dato("Pae", s["Pae"], "Tn/m", "= ½·Kae·γ·H²·(1−kv)"))
         L.append(_dato("ΔPae dinámico", s["delta_Pae"], "Tn/m",
                        "actúa a 0.6H (Seed-Whitman)"))
-        L.append(_veredicto("FS volcamiento sismo",
-                            sismo["volcamiento"]["FS"],
-                            sismo["volcamiento"]["minimo"],
-                            sismo["volcamiento"]["cumple"]))
-        L.append(_veredicto("FS deslizamiento sismo",
-                            sismo["deslizamiento"]["FS"],
-                            sismo["deslizamiento"]["minimo"],
-                            sismo["deslizamiento"]["cumple"]))
+        L.append(_dato("E total", s["E"], "Tn/m",
+                       "relleno y sobrecarga" if hay_q else "= Pae"))
+        L.append(_dato("inercia kh·W", inercia["F"], "Tn/m",
+                       "muro, relleno del talón" + (" y sobrecarga" if hay_q else "")))
+        L.append(_dato("M volcador", caso["M_volcador"], "Tn·m/m",
+                       "empuje + inercia en cada centroide"))
+        L.append(_dato("M estabilizador", caso["M_estabilizador"], "Tn·m/m",
+                       "= (1−kv)·Σ W·brazo"))
+        if sismo["llave"]["aplica"]:
+            L.append(_dato("ΔEp de la llave", sismo["llave"]["delta_Ep"], "Tn/m",
+                           "suelo de cimentación, con Kpe"))
+        L.append(_veredicto("FS volcamiento sismo", vol["FS"], vol["minimo"],
+                            vol["cumple"]) + en["vol"])
+        L.append(_veredicto("FS deslizamiento sismo", des["FS"], des["minimo"],
+                            des["cumple"]) + en["des"])
+        L.append(_tope("e/B sismo", exc["e_B"], exc["maximo"], exc["cumple"],
+                       decimales=3, nota=en["exc"]))
+        L.append(_tope("σ máxima sismo", cap["sigma_max"], cap["sigma_adm"],
+                       cap["cumple"], "Tn/m²", nota=en["pre"]))
+    elif sismo:
+        L += _seccion("7. verificación sísmica (mononobe-okabe)")
+        L += _sin_solucion(sismo)
 
     if diseno:
         L += _seccion("8. refuerzo")
@@ -217,12 +257,11 @@ def memoria_muro(resultado: dict, geometria: dict, suelo: dict,
     L += _seccion("veredicto")
     L.append(f"  Estabilidad estática: "
              f"{'CUMPLE' if resultado['cumple_todo'] else 'NO CUMPLE'}")
-    if sismo and sismo.get("valido"):
-        L.append(f"  Estabilidad sísmica:  "
-                 f"{'CUMPLE' if sismo['cumple_todo'] else 'NO CUMPLE'}")
-    if global_ and global_.get("valido"):
-        L.append(f"  Estabilidad global:   "
-                 f"{'CUMPLE' if global_['cumple'] else 'NO CUMPLE'}")
+    for nombre, analisis, clave in (("Estabilidad sísmica:  ", sismo, "cumple_todo"),
+                                    ("Estabilidad global:   ", global_, "cumple")):
+        if analisis:
+            L.append(f"  {nombre}" + ("SIN SOLUCIÓN" if not analisis.get("valido")
+                                      else "CUMPLE" if analisis[clave] else "NO CUMPLE"))
     if diseno:
         L.append(f"  Secciones de concreto: "
                  f"{'CUMPLEN' if diseno.get('corte_cumple_todo') else 'NO CUMPLEN'}")

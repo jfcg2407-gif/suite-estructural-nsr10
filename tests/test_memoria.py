@@ -102,6 +102,47 @@ class TestMemoriaConSobrecarga(unittest.TestCase):
         self.assertNotIn("sobrecarga", _muro().lower())
 
 
+class TestMemoriaDelSismo(unittest.TestCase):
+
+    def _memoria(self, **otros):
+        datos = {**SUELO, "kh": 0.15, "D_empotramiento": 1.0, **otros}
+        s = verificar_sismo(**GEOM, **datos)
+        return s, memoria_muro(verificar(**GEOM, **SUELO, D_empotramiento=1.0), GEOM,
+                               SUELO, sismo=s)
+
+    def test_cada_chequeo_sale_con_su_minimo(self):
+        """Decía «NO CUMPLE» sin mostrar qué fallaba cuando era la presión."""
+        s, txt = self._memoria(sigma_adm=12.0, phi_grados=30.0)
+        self.assertFalse(s["capacidad_portante"]["cumple"])
+        for fila in (r"FS volcamiento sismo .*≥\s+2\.00", r"FS deslizamiento sismo .*≥\s+1\.05",
+                     r"e/B sismo .*≤\s+0\.250   CUMPLE",
+                     rf"σ máxima sismo +{s['presiones']['sigma_max']:.3f} .*≤\s+12\.00   NO"):
+            self.assertRegex(txt, fila)
+
+    def test_la_cuenta_se_puede_rehacer(self):
+        s, txt = self._memoria(q=1.0, d_llave=0.6, phi_cimentacion=25.0,
+                               gamma_cimentacion=1.8)
+        caso = s["casos"]["en todo el relleno"]
+        for etiqueta, valor in (("E total", caso["sismo"]["E"]),
+                                ("inercia kh·W", caso["inercia"]["F"]),
+                                ("M volcador", caso["M_volcador"]),
+                                ("M estabilizador", caso["M_estabilizador"]),
+                                ("ΔEp de la llave", s["llave"]["delta_Ep"])):
+            self.assertRegex(txt, rf"{etiqueta} .*{valor:,.3f}")
+        self.assertRegex(txt, r"FS volcamiento sismo .*sobrecarga en todo el relleno")
+
+    def test_un_analisis_sin_solucion_no_se_calla(self):
+        s, txt = self._memoria(kh=0.6)
+        self.assertFalse(s["valido"])
+        self.assertIn("SIN SOLUCIÓN", txt)
+        self.assertIn(s["motivo"], " ".join(txt.split()))
+        self.assertRegex(txt, r"Estabilidad sísmica: +SIN SOLUCIÓN")
+        txt = memoria_muro(verificar(**GEOM, **SUELO), GEOM, SUELO,
+                           global_={"valido": False, "motivo": "sin círculos"})
+        self.assertRegex(txt, r"Estabilidad global: +SIN SOLUCIÓN")
+        self.assertIn("sin círculos", txt)
+
+
 class TestAlcanceDeclarado(unittest.TestCase):
     """Lo que no se verificó tiene que aparecer dicho, no omitido."""
 
