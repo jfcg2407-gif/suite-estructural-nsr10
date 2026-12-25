@@ -163,29 +163,64 @@ def _capa(Mu: float, ancho: float, h: float, fc: float, fy: float,
     for nombre, area in BARRAS:
         db = DB_CM[nombre]
         d = _d_util(h, db) - (db if debajo is None else debajo)
-        As = veces * max(_as_flexion(Mu, ancho * 100, d, fc, fy),
-                         flexion.cuantia_retraccion(fy) * ancho * 100 * h * 100)
+        As_flexion = _as_flexion(Mu, ancho * 100, d, fc, fy)
+        As = veces * max(As_flexion, flexion.cuantia_retraccion(fy) * ancho * 100 * h * 100)
         n = max(n_min, math.ceil(As / area)) if As < math.inf else 0
         cuantia = flexion.chequeo_cuantia(n * area, ancho * 100, d, fc, fy)
         capas.append({
             "texto": f"{n}{nombre} (#{NUM_BARRA[nombre]})" if n else "sección insuficiente",
             "n": n, "As": As, "As_prop": n * area, "d": d, "db": db,
+            "uso": veces * As_flexion / (n * area) if n else math.inf,
             "permitida": n > 0 and cuantia["seccion_suficiente"]})
     entran = [c for c in capas if 0 < c["n"] <= n_max]
     return min(entran, key=lambda c: c["As_prop"]) if entran else capas[-1]
 
 
+def _anclaje(c: dict, Mu: float, ancho: float, lv: float, h: float, fc: float,
+             fy: float) -> dict:
+    """Cómo se desarrolla la capa `c` desde la cara de la columna hasta el borde (C.15.6), con
+    `lv` [m] de voladizo y 7.5 cm de recubrimiento. `forma`: «rectas»; «con gancho»; si el
+    vuelo es tan corto que ni así entran, «concreto simple» cuando el concreto solo aguanta Mu
+    (0.60·0.42·√f'c·S, C.22.5.1) y, si tampoco, «no alcanza». Largos en cm."""
+    hay = round(lv * 100 - 7.5, 6)                # 0.375 m daba 29.999999
+    cb = min(h * 100 - c["d"], (ancho * 100 - 15) / max(c["n"] - 1, 1) / 2)
+    recta = flexion.desarrollo_recto(c["db"], fc, fy, cb, c["uso"])
+    gancho = flexion.desarrollo_con_gancho(c["db"], fc, fy, c["uso"])
+    simple = 0.60 * 0.42 * flexion.raiz_fc(fc) * flexion._K * ancho * h ** 2 / 6 * 10     # Tn·m
+    forma = ("rectas" if recta <= hay or Mu <= 0 else "con gancho" if gancho <= hay
+             else "concreto simple" if Mu <= simple else "no alcanza")
+    return {"forma": forma, "hay": hay, "recta": recta, "gancho": gancho}
+
+
+def _dice_anclaje(*capas: tuple[str, dict]) -> str:
+    """Renglón de la memoria con el anclaje de cada (dirección, capa)."""
+    partes = []
+    for nombre, c in capas:
+        a = c["anclaje"]
+        pide = f"rectas piden {a['recta']:.0f} cm y hay {max(a['hay'], 0):.0f}"
+        partes.append(nombre + {
+            "rectas": "rectas", "con gancho": f"con gancho de 90° ({pide})",
+            "concreto simple": f"el vuelo es corto para anclar ({pide}); lo aguanta el concreto "
+                               "solo (C.22.5.1)",
+            "no alcanza": f"⚠ NO alcanzan a anclar ni con gancho ({pide})"}[a["forma"]])
+    return "Anclaje desde la cara de la columna (C.15.6): " + " · ".join(partes)
+
+
 def _parrilla(x: tuple, y: tuple, h: float, fc: float, fy: float) -> tuple[dict, dict]:
     """Las dos capas de la parrilla, (x, y). Cada una se pide con (Mu, ancho, voladizo[, veces]):
     contra el suelo va la del voladizo mayor. Si piden lo mismo llevan la misma barra, la que
-    hace falta arriba."""
+    hace falta arriba. Una capa que no se puede anclar no está `permitida`."""
     if x == y:
         arriba = _capa(*x[:2], h, fc, fy, None, *x[3:])
-        return {**arriba, "d": arriba["d"] + arriba["db"]}, arriba
-    if x[2] < y[2]:
+        capas = {**arriba, "d": arriba["d"] + arriba["db"]}, arriba
+    elif x[2] < y[2]:
         return _parrilla(y, x, h, fc, fy)[::-1]
-    abajo = _capa(*x[:2], h, fc, fy, 0.0, *x[3:])
-    return abajo, _capa(*y[:2], h, fc, fy, abajo["db"], *y[3:])
+    else:
+        abajo = _capa(*x[:2], h, fc, fy, 0.0, *x[3:])
+        capas = abajo, _capa(*y[:2], h, fc, fy, abajo["db"], *y[3:])
+    return tuple({**c, "anclaje": (a := _anclaje(c, *pide[:3], h, fc, fy)),
+                  "permitida": c["permitida"] and a["forma"] != "no alcanza"}
+                 for c, pide in zip(capas, (x, y), strict=True))
 
 
 def _peralte(h_min: float, h_max: float, con) -> tuple[float, dict]:
@@ -470,6 +505,9 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
     else:
         mem.append(f"Volado lv = {lv_x:.2f} m → As = {As_x:.1f} → "
                    f"{prop_x['texto']} (ambos sentidos)")
+    mem.append(_dice_anclaje(("X ", prop_x), ("Y ", prop_y))
+               if prop_x["anclaje"]["forma"] != prop_y["anclaje"]["forma"]
+               else _dice_anclaje(("", prop_x)))
     if rect:
         parejo = As_x if Bx < By else As_y
         pide = parejo * (beta + 1) / (2 * beta)
@@ -483,6 +521,7 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
             "As_x": round(As_x, 2), "As_y": round(As_y, 2),
             "barras": prop_x["texto"], "barras_x": prop_x["texto"],
             "barras_y": prop_y["texto"],
+            "anclaje_x": prop_x["anclaje"], "anclaje_y": prop_y["anclaje"],
             "smax": round(smax_dis, 3), "smin": pb["smin"], "ex": pb["ex"],
             "ey": pb["ey"], "sin_despegue": pb["sin_despegue"],
             "contacto": round(contacto, 3), "cumple_presion": cumple_presion,
@@ -662,9 +701,11 @@ def _zapata_interior(nombre: str, formula: str, P2ef: float, P2uef: float, M2x: 
                     f"(tope del dimensionador) — revisar tipología.")
     if not flexion_2:
         memo.append(f"{nombre}: {_NO_FLEXION} h = {h2*100:.0f} cm.")
+    memo.append(f"{nombre}: " + _dice_anclaje(("", prop2)))
     return {"B": B2, "h": h2, "P2ef": round(P2ef, 2),
             "P2uef": round(P2uef, 2), "Az_req": round(Az2, 3),
             "Mu": round(Mu2, 2), "As": As2, "barras": prop2["texto"],
+            "anclaje": prop2["anclaje"],
             "sin_despegue": sin_despegue, "cumple_presion": presion_2,
             "cumple_cortante": cumple_h2, "cumple_flexion": flexion_2,
             "contacto": round(contacto2, 3)}, memo
@@ -841,6 +882,7 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
                    f"(tope del dimensionador) — revisar tipología.")
     if not flexion_1:
         mem.append(f"Z.ext: {_NO_FLEXION} h = {h1*100:.0f} cm.")
+    mem.append("Z.ext: " + _dice_anclaje(("", prop1)))
 
     # ── 4. Zapata interior: P2 efectivo (la viga le descarga RN−P1) ─────────
     P2ef = P1 + P2 + wv * Lv - RN
@@ -866,6 +908,7 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
                      "RNU": round(RNU, 2), "Az_req": round(Az1, 3),
                      "Mu": round(Mu1, 2), "As": As1,
                      "barras": prop1["texto"], "barras_transv": prop1t["texto"],
+                     "anclaje": prop1["anclaje"],
                      "sin_despegue": pb1["sin_despegue"], "cumple_presion": presion_1,
                      "cumple_cortante": cumple_h1, "cumple_flexion": flexion_1,
                      "contacto": round(contacto1, 3)},
@@ -1090,6 +1133,7 @@ def zapata_esquinera(PD: float, PL: float,
                    f"(tope del dimensionador) — revisar tipología.")
     if not chk["flexion"]:
         mem.append(f"Losa: {_NO_FLEXION} h = {h_z*100:.0f} cm.")
+    mem.append("Losa: " + _dice_anclaje(("X ", chk["x"]), ("Y ", chk["y"])))
     vecinas, solape = [], 0.0
     for i, (eje, Pd2, Pl2, M2x, M2y, t2) in enumerate((("X", PDx, PLx, Mxx, Mxy, t_x),
                                                        ("Y", PDy, PLy, Myx, Myy, t_y))):
@@ -1117,6 +1161,7 @@ def zapata_esquinera(PD: float, PL: float,
         "esquinera": {"Lx": A, "Ly": B, "h": h_z, "RN": round(R, 2), "RNU": round(Ru, 2),
                       "As_x": round(As_x, 2), "As_y": round(As_y, 2),
                       "barras_x": barras_x, "barras_y": barras_y,
+                      "anclaje_x": chk["x"]["anclaje"], "anclaje_y": chk["y"]["anclaje"],
                       "barras_sup_x": sup_x, "barras_sup_y": sup_y,
                       "sin_despegue": sin_despegue, "cumple_presion": presion,
                       "cumple_cortante": corte_z, "cumple_flexion": chk["flexion"],

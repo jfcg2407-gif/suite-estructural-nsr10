@@ -528,6 +528,26 @@ class TestPunzonamientoTresTerminos(unittest.TestCase):
         self.assertNotAlmostEqual(flexion.K_VC_UNI, 0.53, places=3)
 
 
+class TestDesarrollo(unittest.TestCase):
+
+    def test_barra_recta(self):
+        """C.12.2.3 sin estribos: fy·ψs/(1.1·√f'c·cb/db)·db, con cb/db hasta 2.5 y ψs = 0.8
+        hasta la #6. f'c = 210 y fy = 4200, en cm."""
+        for datos, esperado in (((1.59, 210.0, 4200.0, 7.5), 41.98), ((2.54, 210.0, 4200.0, 7.5), 83.83),
+                                ((2.54, 210.0, 4200.0, 3.0), 177.43), ((1.91, 280.0, 4200.0, 4.0), 52.13),
+                                ((2.22, 280.0, 4200.0, 4.0), 88.04)):
+            self.assertAlmostEqual(flexion.desarrollo_recto(*datos), esperado, delta=0.02, msg=datos)
+        self.assertEqual(flexion.desarrollo_recto(1.59, 210.0, 4200.0, 7.5, uso=0.5), 30.0)       # C.12.2.1
+        self.assertAlmostEqual(flexion.desarrollo_recto(2.54, 210.0, 4200.0, 7.5, uso=0.5), 41.92, delta=0.02)
+
+    def test_con_gancho(self):
+        """C.12.5.2 (Decreto 945 de 2017): 0.24·fy/√f'c·db, por 0.7 con 5 cm o más de
+        recubrimiento en la punta; al menos 8·db y 15 cm."""
+        for datos, esperado in (((1.59, 210.0, 4200.0), 24.24), ((2.54, 210.0, 4200.0), 38.73),
+                                ((2.54, 210.0, 4200.0, 0.4), 20.32), ((1.27, 210.0, 4200.0, 0.3), 15.0)):
+            self.assertAlmostEqual(flexion.desarrollo_con_gancho(*datos), esperado, delta=0.02, msg=datos)
+
+
 class TestMateriales(unittest.TestCase):
     """Rangos de f'c y fy, y los límites que dependen de ellos."""
 

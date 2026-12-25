@@ -1032,9 +1032,9 @@ class TestCadaCapaConSuPeralte(unittest.TestCase):
             self.assertNotEqual(a["barras_x"], a["barras_y"])
             for dice in (f"{a['barras_x']} · dir Y", f"{a['barras_y']} · contra el suelo las de "
                          f"{abajo}"):
-                self.assertIn(dice, a["memoria"][-1])
+                self.assertIn(dice, " ".join(a["memoria"]))
         a = zapata_aislada(28.0, 12.0, sigma_t=1.0, **self.SUELO)
-        self.assertIn(f"{a['barras']} (ambos sentidos)", a["memoria"][-1])
+        self.assertIn(f"{a['barras']} (ambos sentidos)", " ".join(a["memoria"]))
         r = zapata_conectada(28.0, 12.0, 40.0, 15.0, L=5.0, t1=0.3, t2=0.3, sigma_t=1.0,
                              **self.SUELO)
         self.assertIn(f"{r['exterior']['barras']} a lo largo de T1, contra el suelo, y "
@@ -1627,6 +1627,84 @@ class TestColumnasRectangulares(unittest.TestCase):
             with self.assertRaises(ValueError, msg=t) as e:
                 zapata_conectada(**self.CON, t1=t, t2=0.4)
             self.assertIn("columna", str(e.exception))
+
+
+class TestAnclajeDeLaParrilla(unittest.TestCase):
+    """C.15.6: las barras se desarrollan desde la cara de la columna hasta el borde. No se
+    revisaba, y una de cada cinco zapatas aisladas chicas necesita gancho."""
+
+    def _formas(self, r, *claves):
+        return [r[k]["forma"] for k in claves]
+
+    def test_recta_o_con_gancho(self):
+        # 1.15×1.15 con columna de 0.50: vuela 0.325, quedan 25 cm y una recta pide 30
+        r = zapatas.zapata_aislada(10.5, 4.5, 1.5, 1.5, 1.8, 0.5, 0.5)
+        self.assertEqual(r["B"], 1.15)
+        self.assertEqual(self._formas(r, "anclaje_x", "anclaje_y"), ["con gancho", "con gancho"])
+        self.assertAlmostEqual(r["anclaje_x"]["hay"], 25.0, places=6)
+        self.assertEqual((r["anclaje_x"]["recta"], r["anclaje_x"]["gancho"]), (30.0, 15.0))
+        self.assertIn("con gancho de 90° (rectas piden 30 cm y hay 25)", " ".join(r["memoria"]))
+        # con columna de 0.40 vuela 0.375 y quedan los 30 cm justos
+        r = zapatas.zapata_aislada(10.5, 4.5, 1.5, 1.5, 1.8, 0.4, 0.4)
+        self.assertEqual((r["B"], r["anclaje_x"]["forma"]), (1.15, "rectas"))
+        # 0.40×0.60: en X vuela 0.375 y en Y, 0.275
+        r = zapatas.zapata_aislada(10.5, 4.5, 1.5, 1.5, 1.8, 0.4, 0.6)
+        self.assertEqual(self._formas(r, "anclaje_x", "anclaje_y"), ["rectas", "con gancho"])
+        self.assertIn("X rectas · Y con gancho de 90°", " ".join(r["memoria"]))
+        # con más vuelo entran rectas
+        r = zapatas.zapata_aislada(42.0, 18.0, 1.5, 1.5, 1.8, 0.3, 0.3)
+        self.assertEqual(self._formas(r, "anclaje_x", "anclaje_y"), ["rectas", "rectas"])
+        self.assertIn("Anclaje desde la cara de la columna (C.15.6): rectas", " ".join(r["memoria"]))
+
+    def test_cuenta_a_mano(self):
+        """Barras #5 cada 15 cm en 1.50 de ancho con 10 Tn·m: As 8.38 de 19.9 cm²
+        puestos, 0.42 de su resistencia. Recta: 41.98·0.42 = 17.7, y manda el mínimo de 30."""
+        c = dict(n=10, db=1.59, d=31.7, uso=0.42)
+        a = zapatas._anclaje(c, 10.0, 1.50, 0.80, 0.40, 210.0, 4200.0)
+        self.assertEqual((a["forma"], a["recta"]), ("rectas", 30.0))
+        self.assertAlmostEqual(a["hay"], 72.5, places=9)
+        # separadas 7.5 entre ejes manda la separación: cb = 3.75, 41.98·2.5/2.358 = 44.5
+        a = zapatas._anclaje({**c, "n": 19, "uso": 1.0}, 40.0, 1.50, 0.50, 0.40, 210.0, 4200.0)
+        self.assertAlmostEqual(a["recta"], 44.50, delta=0.05)
+        self.assertEqual(a["forma"], "con gancho")                              # hay 42.5
+        # y si el borde está más cerca, el recubrimiento: con d = 37, cb = 3
+        a = zapatas._anclaje({**c, "d": 37.0, "uso": 1.0}, 40.0, 1.50, 0.50, 0.40, 210.0, 4200.0)
+        self.assertAlmostEqual(a["recta"], 41.98 * 2.5 / (3.0 / 1.59), delta=0.05)
+
+    def test_cuanto_trabaja_la_capa(self):
+        """El acero que pide el momento sobre el que hay; el de la franja central, con su γs."""
+        c = zapatas._capa(20.0, 1.0, 0.50, 210.0, 4200.0, 0.0, 1.3)
+        As = flexion.as_flexion(20.0, 100.0, c["d"], 210.0, 4200.0)
+        self.assertAlmostEqual(c["uso"], 1.3 * As / c["As_prop"], places=3)
+
+    def test_vuelo_muy_corto(self):
+        """Ni con gancho entran los 15 cm. Si el concreto solo aguanta el momento
+        (C.22.5.1: 0.60·0.42·√f'c·S = 1.749 Tn·m en 1.00×0.30), sirve; si no, no."""
+        c = dict(n=4, db=1.27, d=21.9, uso=0.1)
+        for Mu, forma in ((0.0, "rectas"), (1.74, "concreto simple"), (1.76, "no alcanza")):
+            self.assertEqual(zapatas._anclaje(c, Mu, 1.0, 0.15, 0.30, 210.0, 4200.0)["forma"], forma, msg=Mu)
+        r = zapatas.zapata_aislada(10.5, 4.5, 4.0, 1.5, 1.8, 0.5, 0.5)
+        self.assertEqual(self._formas(r, "anclaje_x"), ["concreto simple"])
+        self.assertTrue(r["cumple_todo"])
+        self.assertIn("lo aguanta el concreto solo (C.22.5.1)", " ".join(r["memoria"]))
+
+    def test_si_no_se_puede_anclar_crece(self):
+        """Una capa que no se desarrolla cuenta como flexión que no cumple."""
+        corta = (3.0, 1.0, 0.18)
+        x, _ = zapatas._parrilla(corta, corta, 0.30, 210.0, 4200.0)
+        self.assertEqual((x["anclaje"]["forma"], x["permitida"]), ("no alcanza", False))
+        x, _ = zapatas._parrilla(corta, corta, 0.45, 210.0, 4200.0)
+        self.assertEqual((x["anclaje"]["forma"], x["permitida"]), ("concreto simple", True))
+
+    def test_todas_las_zapatas_lo_dicen(self):
+        con = zapatas.zapata_conectada(**TestColumnasRectangulares.CON, t1=0.4, t2=0.5)
+        esq = zapatas.zapata_esquinera(**TestColumnasRectangulares.ESQ, t_esq=0.4, t_x=0.5, t_y=0.5)
+        for r, claves in ((con["exterior"], ["anclaje"]), (con["interior"], ["anclaje"]),
+                          (esq["esquinera"], ["anclaje_x", "anclaje_y"]), (esq["interior_x"], ["anclaje"])):
+            for k in claves:
+                self.assertIn(r[k]["forma"], ("rectas", "con gancho"))
+        self.assertEqual(sum("Anclaje desde" in m for m in con["memoria"]), 2)
+        self.assertEqual(sum("Anclaje desde" in m for m in esq["memoria"]), 3)
 
 
 class TestSolapesZapatas(unittest.TestCase):
