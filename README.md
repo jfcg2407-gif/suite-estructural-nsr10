@@ -10,7 +10,7 @@ This repository is the **public, self-contained core** of a larger desktop
 application: the pure NSR-10 calculation modules and their test suite. The full
 app (Streamlit UI, live ETABS COM integration, Revit/BIM export, and client
 projects) is private. Everything here runs standalone with `numpy` and the
-standard library — **751 unit tests, all green**.
+standard library — **771 unit tests, all green**.
 
 > Built solo as an engineering + software portfolio by a civil engineer who
 > codes. Domain: earthquake-resistant design of concrete frames (NSR-10 Title A
@@ -65,7 +65,7 @@ flowchart LR
 | Module | What it computes | Code reference |
 |--------|------------------|----------------|
 | [`engine/fhe.py`](engine/fhe.py) | NSR-10 seismic spectrum + Equivalent Lateral Force (Cu·Ta period cap, base shear, storey distribution, when the method is allowed) | A.2.6 / A.3.4.2 / A.4 |
-| [`engine/nsr10_data.py`](engine/nsr10_data.py) | Code tables — 32 capital cities (Aa/Av), soil factors Fa/Fv, use groups | A.2.3 / A.2.4 |
+| [`engine/nsr10_data.py`](engine/nsr10_data.py) | Code tables — 32 capital cities (Aa/Av), soil factors Fa/Fv, use groups, structural systems with their zone and height limits, irregularities and design R | A.2.3 / A.2.4 / A.3.2 / A.3.3 |
 | [`engine/cortante_viga.py`](engine/cortante_viga.py) | Beam shear by capacity design (probable moments, stirrups), minimum clear span and width | C.21.5.4 / C.21.5.1 / C.21.3.4.1 |
 | [`engine/secciones.py`](engine/secciones.py) | Section grammar / parsing (`C75x40`, `V30x50`) | — |
 | [`engine/despiece.py`](engine/despiece.py) | Reinforcement detailing (bar selection, beam steel limits, splices) | C.12 / C.21.5.2 / C.21.3.4 |
@@ -127,7 +127,7 @@ python -m unittest discover -s tests -v
 ```
 
 ```
-Ran 751 tests ... OK
+Ran 771 tests ... OK
 ```
 
 ## Tech stack (full application)
