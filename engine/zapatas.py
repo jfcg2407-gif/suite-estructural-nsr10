@@ -175,9 +175,9 @@ def presion_biaxial(P: float, Mx: float, My: float, Bx: float, By: float) -> dic
     cae en el núcleo central (kern): ex/Bx + ey/By ≤ 1/6 → toda la zapata
     comprime (σmin ≥ 0). Si False, una esquina se despega (hay que agrandar)."""
     A = Bx * By
-    if P <= 0 or A <= 0:
+    if P <= 0 or A <= 0:                     # con momento y sin carga no hay equilibrio
         return {"smax": 0.0, "smin": 0.0, "ex": 0.0, "ey": 0.0,
-                "sin_despegue": True}
+                "sin_despegue": not (Mx or My)}
     ex = abs(My) / P
     ey = abs(Mx) / P
     base = P / A
@@ -225,7 +225,7 @@ def presion_biaxial_efectiva(P: float, Mx: float, My: float,
     ≥ 50%). PURO."""
     A = Bx * By
     if P <= 0 or A <= 0:
-        return {"smax": 0.0, "contacto": 1.0, "ex": 0.0, "ey": 0.0}
+        return {"smax": 0.0, "contacto": 0.0 if Mx or My else 1.0, "ex": 0.0, "ey": 0.0}
     ex, ey = abs(My) / P, abs(Mx) / P
     # camino rápido: resultante en el núcleo → contacto total, idéntico al lineal
     if ex / Bx + ey / By <= 1.0 / 6.0 + 1e-9:
@@ -282,6 +282,19 @@ def presion_biaxial_efectiva(P: float, Mx: float, My: float,
 # ══════════════════════════════════════════════════════════════════════════════
 # ZAPATA AISLADA
 # ══════════════════════════════════════════════════════════════════════════════
+
+def _vp_con_momento(Vp: float, Mx: float, My: float, t1: float, t2: float, d: float) -> float:
+    """Punzonamiento [Tn] de una columna interior de t1×t2 [m] que además le pasa momento a la
+    zapata (C.11.11.7). La parte γv de cada momento baja como cortante que crece hacia una cara,
+    y en la esquina se suman las dos direcciones. Devuelve la fuerza pareja que da ese mismo
+    esfuerzo, para comparar con φVc. Mx flexiona en Y y My en X, últimos; `d` en cm."""
+    bx, by, d = t1 + d / 100, t2 + d / 100, d / 100       # lados de la sección crítica
+    for M, b1, b2 in ((My, bx, by), (Mx, by, bx)):
+        gamma_v = 1 - 1 / (1 + 2 / 3 * math.sqrt(b1 / b2))            # C.11-37 y C.13-1
+        J_d = b1 ** 3 / 6 + b1 * d ** 2 / 6 + b2 * b1 ** 2 / 2        # Jc / d (CR11.11.7.2)
+        Vp += gamma_v * abs(M) * (b1 / 2) / J_d * 2 * (bx + by)
+    return Vp
+
 
 def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
                    gamma_m: float, t1: float = 0.30, t2: float = 0.30,
@@ -371,11 +384,17 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
     lv_y = (By - t2) / 2                         # volado en Y (franja de ancho Bx)
     Mu_x = wnu * By * lv_x ** 2 / 2
     Mu_y = wnu * Bx * lv_y ** 2 / 2
+    # Punzonamiento: descuenta lo que sube debajo de la columna, con la presión media y solo si
+    # la zapata apoya entera. El momento último guarda la proporción de la carga
+    q_media = Pu / Az_prov if contacto == 1 else 0.0
+    f_u = Pu / P if P > 0 else 0.0
+
     def _cortantes(h_v: float) -> dict:
         d_ = _d_util(h_v)
         bo_ = 2 * ((t1 + d_ / 100) + (t2 + d_ / 100)) * 100    # cm
         return {"d": d_,
-                "Vup": Pu - wnu * (t1 + d_ / 100) * (t2 + d_ / 100),
+                "Vup": _vp_con_momento(Pu - q_media * (t1 + d_ / 100) * (t2 + d_ / 100),
+                                       Mx * f_u, My * f_u, t1, t2, d_),
                 "Vcp": flexion.vc_punzonamiento(bo_, d_, fc,
                                                 t1 * 100, t2 * 100),
                 "Vu1x": wnu * By * max(lv_x - d_ / 100, 0),
@@ -404,6 +423,7 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
     # que no daba imprimía «Vu 1635.5 ≤ φVc 1016.5 Tn» — una desigualdad falsa
     # en la memoria que se firma.
     mem.append(f"h = {h*100:.0f} cm (punz.: Vu {Vup:.1f} "
+               f"{_CON_MOMENTO if Mx or My else ''}"
                f"{'≤' if Vup <= PHI_CORTE * Vcp else '>'} "
                f"φVc {PHI_CORTE*Vcp:.1f} Tn)")
     if not cumple_cortante:
@@ -445,6 +465,7 @@ def zapata_aislada(PD: float, PL: float, sigma_t: float, hf: float,
 # ZAPATA CONECTADA (viga de conexión) — método de la hoja de Jorge
 # ══════════════════════════════════════════════════════════════════════════════
 
+_CON_MOMENTO = "con el momento (C.11.11.7) "
 _NO_CABE = " ⚠ no cabe en una capa (C.7.6.1): agrandar sección o usar 2 capas"
 
 
@@ -563,11 +584,15 @@ def _zapata_interior(nombre: str, formula: str, P2ef: float, P2uef: float, M2x: 
     if (M2x or M2y) and P2ef > 0:
         wnu2 *= smax2 / (P2ef / (B2 * B2))   # el momento amplifica la presión
     lv2 = (B2 - t2) / 2
+    q_media = P2uef / (B2 * B2) if contacto2 == 1 else 0.0
+    f_u = P2uef / P2ef if P2ef > 0 else 0.0
+
     def _corte2(h_v: float) -> dict:
         d_ = _d_util(h_v)
         bo_ = 4 * (t2 + d_ / 100) * 100
         return {"d": d_,
-                "Vup": P2uef - wnu2 * (t2 + d_ / 100) ** 2,
+                "Vup": _vp_con_momento(P2uef - q_media * (t2 + d_ / 100) ** 2,
+                                       M2x * f_u, M2y * f_u, t2, t2, d_),
                 "phiVcp": PHI_CORTE * flexion.vc_punzonamiento(
                     bo_, d_, fc, t2 * 100, t2 * 100),
                 "Vu1": wnu2 * B2 * max(lv2 - d_ / 100, 0),
@@ -590,6 +615,7 @@ def _zapata_interior(nombre: str, formula: str, P2ef: float, P2uef: float, M2x: 
             f"{P2uef:.1f} Tn (última) → Az = {Az2:.3f} m² → "
             f"B×B = {B2:.2f}×{B2:.2f} · h = {h2*100:.0f} cm "
             f"(punz.: Vu {chk2['Vup']:.1f} "
+            f"{_CON_MOMENTO if M2x or M2y else ''}"
             f"{'≤' if chk2['Vup'] <= chk2['phiVcp'] else '>'} "
             f"φVc {chk2['phiVcp']:.1f} Tn) · "
             f"As = {As2:.1f} → {prop2['texto']} (ambos sentidos)"]
@@ -647,6 +673,8 @@ def zapata_conectada(PD1: float, PL1: float, PD2: float, PL2: float,
     toma cada momento. La viga va fundida con la zapata en todo S1: la columna punzona con
     su propia carga, y lo que la reacción tiene de más se lo lleva la viga. Si la viga llega
     al pedestal, por encima de la zapata, todo RNU baja por la columna y hace falta más h.
+    El momento a lo largo del lindero también lo reparte la viga en S1: entra en el cortante y
+    la flexión de la losa y no en el punzonamiento.
 
     `b_viga` y `h_viga` fijan un lado de la viga; el que no se da crece hasta que alcanza.
     """

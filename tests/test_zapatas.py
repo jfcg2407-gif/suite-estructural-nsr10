@@ -912,6 +912,91 @@ class TestCumpleTodo(unittest.TestCase):
         self.assertFalse(r["cumple_todo"])
 
 
+class TestPunzonamientoConMomento(unittest.TestCase):
+    """C.11.11.7: una parte del momento de la columna (γv) baja a la zapata como cortante, que
+    carga más una cara de la sección crítica. Se suma en las dos direcciones."""
+
+    SUELO = dict(sigma_t=1.0, hf=1.0, gamma_m=1.8, fc=280.0)
+
+    @staticmethod
+    def _equivalente(V, Mx, My, t1, t2, d):
+        """El mayor esfuerzo por bo·d, con J sumado pedacito a pedacito de cada cara."""
+        lados, n = (t1 + d, t2 + d), 200
+        fuerza = V
+        for M, b1, b2 in ((My, *lados), (Mx, *lados[::-1])):
+            gamma_f = 1 / (1 + 2 / 3 * (b1 / b2) ** 0.5)                      # C.13-1
+            x = [(i + 0.5) / n * b1 - b1 / 2 for i in range(n)]
+            z = [(i + 0.5) / n * d - d / 2 for i in range(n)]
+            J = 2 * b1 * d * (sum(v * v for v in x) + sum(v * v for v in z)) / n
+            J += 2 * b2 * d * (b1 / 2) ** 2
+            fuerza += (1 - gamma_f) * abs(M) * (b1 / 2) / J * 2 * sum(lados) * d
+        return fuerza
+
+    def _dice(self, memoria, empieza):
+        renglon = [m for m in memoria if empieza in m][0]
+        vu, vc = re.search(r"punz\.: Vu (\d+\.\d)[^≤>]*[≤>] φVc (\d+\.\d)", renglon).groups()
+        return float(vu), float(vc)
+
+    def test_cuenta_a_mano(self):
+        """Columna de 0.30×0.60 con d = 50 cm, 60 Tn, Mx = 8 y My = 5 Tn·m. La sección crítica
+        mide 0.80×1.10: γv = 0.3625 para My y 0.4388 para Mx, y salen 5.85 y 9.76 Tn más."""
+        v = zapatas._vp_con_momento(60.0, 8.0, 5.0, 0.30, 0.60, 50.0)
+        self.assertAlmostEqual(v, 75.612, places=2)
+        self.assertAlmostEqual(self._equivalente(60.0, 8.0, 5.0, 0.30, 0.60, 0.50), v, places=2)
+        self.assertEqual(zapatas._vp_con_momento(60.0, -8.0, -5.0, 0.30, 0.60, 50.0), v)
+        self.assertEqual(zapatas._vp_con_momento(60.0, 0.0, 0.0, 0.30, 0.60, 50.0), 60.0)
+
+    def test_la_aislada(self):
+        """50 Tn con 25 y 15 Tn·m en suelo de 1 kg/cm²: con h de 0.35 llegaba al 216 %."""
+        for t1, t2 in ((0.3, 0.3), (0.3, 0.6), (0.6, 0.3)):
+            with self.subTest(t1=t1, t2=t2):
+                a = zapata_aislada(35.0, 15.0, Mx=25.0, My=15.0, t1=t1, t2=t2, **self.SUELO)
+                self.assertTrue(a["cumple_todo"])
+                d, f = a["h"] - 0.08455, 66 / 50                    # Pu / P
+                bajo = (t1 + d) * (t2 + d) / (a["Bx"] * a["By"])    # con la presión media
+                Vu = self._equivalente(66 * (1 - bajo), 25 * f, 15 * f, t1, t2, d)
+                dice = self._dice(a["memoria"], "h = ")
+                self.assertAlmostEqual(dice[0], Vu, delta=0.06)
+                self.assertLessEqual(*dice)
+                self.assertIn("con el momento", " ".join(a["memoria"]))
+        sin = zapata_aislada(35.0, 15.0, t1=0.3, t2=0.3, **self.SUELO)
+        self.assertNotIn("con el momento", " ".join(sin["memoria"]))
+
+    def test_si_se_despega_no_descuenta_el_suelo(self):
+        """Debajo de la columna puede no haber presión: baja toda la carga."""
+        a = zapata_aislada(35.0, 15.0, Mx=30.0, My=0.0, t1=0.4, t2=0.4, factor_sismo=1.33,
+                           permite_despegue=True, **dict(self.SUELO, sigma_t=3.0))
+        self.assertLess(a["contacto"], 1)
+        self.assertTrue(a["cumple_todo"])
+        Vu = self._equivalente(66.0, 30 * 66 / 50, 0.0, 0.4, 0.4, a["h"] - 0.08455)
+        self.assertAlmostEqual(self._dice(a["memoria"], "h = ")[0], Vu, delta=0.06)
+
+    def test_la_interior(self):
+        firme = dict(self.SUELO, sigma_t=3.0, factor_sismo=1.33, permite_despegue=True)
+        for My, suelo, despega in ((0.0, self.SUELO, False), (20.0, self.SUELO, False),
+                                   (20.0, firme, True)):
+            with self.subTest(My=My, despega=despega):
+                r = zapata_conectada(7.0, 3.0, 71.0, 30.0, L=7.0, t1=0.3, t2=0.4, M2x=50.0,
+                                     M2y=My, **suelo)
+                i, d = r["interior"], r["interior"]["h"] - 0.08455
+                self.assertEqual(i["contacto"] < 1, despega)
+                f = i["P2uef"] / i["P2ef"]
+                bajo = (0.4 + d) ** 2 / i["B"] ** 2 if i["contacto"] == 1 else 0
+                Vu = self._equivalente(i["P2uef"] * (1 - bajo), 50 * f, My * f, 0.4, 0.4, d)
+                dice = self._dice(r["memoria"], "Z.int")
+                self.assertAlmostEqual(dice[0], Vu, delta=0.08)
+                self.assertLessEqual(*dice)
+                self.assertTrue(i["cumple_cortante"])
+
+    def test_sin_carga_y_con_momento_no_hay_equilibrio(self):
+        """0 Tn y 5 Tn·m daba una zapata de 0.80×0.80 que «cumplía»."""
+        for sismo in ({}, dict(factor_sismo=1.33, permite_despegue=True)):
+            for M in (dict(Mx=5.0), dict(My=5.0)):
+                self.assertFalse(zapata_aislada(0.0, 0.0, **M, **sismo,
+                                                **self.SUELO)["cumple_presion"])
+            self.assertTrue(zapata_aislada(0.0, 0.0, **sismo, **self.SUELO)["cumple_todo"])
+
+
 class TestSeccionDeLaVigaDeConexion(unittest.TestCase):
     """Arranca con la de la hoja y crece hasta que alcanza, sin bajar de lo que pide la DES."""
 
