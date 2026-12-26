@@ -57,7 +57,7 @@ def vn_necesario(Ve_kN, V_Mn_kN):
 
 
 def _redondea(s_mm, lo=50.0):
-    return max(lo, math.floor(s_mm / 25.0) * 25.0)   # múltiplo de 25 mm, ≥ lo
+    return max(lo, math.floor(s_mm / 25.0 + 1e-6) * 25.0)   # múltiplo de 25 mm, ≥ lo
 
 
 def es_nivel_des(nivel):

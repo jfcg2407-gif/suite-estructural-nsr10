@@ -63,5 +63,36 @@ class TestQuinceMurosDeLaUIS(unittest.TestCase):
             self.assertAlmostEqual(M / r.V / Lw, publicado, delta=0.105, msg=f"{n} pisos, {tw} × {Lw}")
 
 
+class TestCortanteEnLaBaseDeTresTesis(unittest.TestCase):
+    """Edificios de tesis colombianas, con la NSR-10. El cortante es el elástico, de la fuerza horizontal equivalente."""
+
+    def _fhe(self, Aa, Av, suelo, hn, W, sistema):
+        return calcular_fhe(Aa, Av, suelo, 1.0, 1.0, periodo_aproximado(sistema, hn), [StoreyInput("P", hn, W)], sistema=sistema)
+
+    def test_nueve_pisos_de_muros_en_rionegro(self):
+        """Tuberquia, U. de Medellín, 2025, capítulo 7: Ta 0.491 s, Sa 0.563 g, 3.415.587 kg y 18.847,6 kN."""
+        self.assertAlmostEqual(periodo_aproximado("Muro de concreto — DMO", 21.6), 0.491, places=3)
+        r = self._fhe(0.15, 0.20, "D", 21.6, 3415586.871 * 9.81 / 1000, "Muro de concreto — DMO")
+        self.assertEqual((r.Fa, r.Fv, round(r.SMS, 3), round(r.Ts, 3)), (1.5, 2.0, 0.562, 0.853))
+        self.assertAlmostEqual(r.V, 18847.6, delta=1.0)
+
+    def test_bogota_y_villavicencio_en_suelo_e(self):
+        """Barragán, U. Distrital, 2020, tablas 9 y 10: 18.887,92 kN con Sa 0.7875 y 22.453,48 con 0.9188. En la tabla 3 el Fv
+        de Bogotá sale 2.5 y es 3.2 (Tabla A.2.4-4); no cambia el cortante, que está en la meseta."""
+        for Aa, Av, Fa, Fv, W, V in ((0.15, 0.20, 2.10, 3.20, 23984.66, 18887.92), (0.35, 0.30, 1.05, 2.80, 24437.83, 22453.48)):
+            r = self._fhe(Aa, Av, "E", 24.5, W, "Muro de concreto — DES")
+            self.assertAlmostEqual(r.Fa, Fa, places=6)
+            self.assertAlmostEqual(r.Fv, Fv, places=6)
+            self.assertAlmostEqual(r.V, V, delta=1.5)
+
+
+class TestEspectroDeUnVideo(unittest.TestCase):
+    def test_villavicencio_suelo_d(self):
+        """«Como graficar un espectro de diseño de la NSR-10», Alexander Solarte (youtube R1SaSUQZCvA): Fa 1.15, Fv 1.8, meseta de
+        1.006 g, T0 0.134 s, TC 0.644 s y TL 4.32 s."""
+        r = calcular_fhe(0.35, 0.30, "D", 1.0, 1.0, 0.5, [StoreyInput("P", 3.0, 100.0)], sistema="Pórtico de concreto — DES")
+        self.assertEqual([round(x, 3) for x in (r.Fa, r.Fv, r.SMS, r.T0, r.Ts, r.TL)], [1.15, 1.8, 1.006, 0.134, 0.644, 4.32])
+
+
 if __name__ == "__main__":
     unittest.main()

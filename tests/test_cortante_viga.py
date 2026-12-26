@@ -660,6 +660,12 @@ class TestInvariantesFisicas(unittest.TestCase):
                 self.assertAlmostEqual(s / 25.0, round(s / 25.0), places=9,
                                        msg=f"As={As} s={s}")
 
+    def test_si_d_medios_es_justo_un_multiplo_va_ese(self):
+        """h = 60: d = 55 y d/2 = 27.5 cm. El decimal de la resta lo dejaba en 274.9999 mm y salía cada 25."""
+        for h, s in ((0.60, 0.275), (0.70, 0.325), (0.85, 0.40), (0.95, 0.45)):
+            r = disenar_cortante(6.0, 4.0, 0.30, h, 7.0, fc=21.0, fy=420.0, Vg_kN=10.0, nivel="DMO")
+            self.assertEqual(r["s_resto_m"], s, h)
+
     def test_sin_acero_no_hay_cortante_de_capacidad(self):
         r = self._r(As_sup=0.0, As_inf=0.0, Vg_kN=0.0)
         self.assertEqual(r["V_cap"], 0.0)
