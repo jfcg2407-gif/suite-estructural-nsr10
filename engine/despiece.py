@@ -703,6 +703,8 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
     estado «error». Si las barras de una cara son tantas que no llegan a εt = 0.004
     (`flexion.chequeo_cuantia`), se agrega acero en la otra; si no alcanza, o si pasan de
     `RHO_MAX_VIGA`, lo mismo en `cumple_cuantia`.
+    `n_corridas` = las barras de arriba que van de punta a punta; las demás son bastones de L/3 en
+    cada apoyo.
     `traslapo_sup_m` y `traslapo_inf_m` = lo que mide cada traslapo. Si no entra fuera de 2h
     (DES, C.21.5.2.3) o de los nudos (DMO, C.21.3.4.5) sale `cabe_traslapo` en False: las
     barras tienen que pasar corridas por esa luz.
@@ -734,6 +736,10 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
             if cumple_cuantia_viga(*otras, b, h, d, *materiales):
                 (sup, inf), cumple_cuantia = otras, True
         cabe = sup["cabe"] and inf["cabe"]
+        # En cualquier sección, arriba también va el mínimo (C.21.5.2.1 en DES, C.21.3.4.3 en DMO):
+        # corren las barras que lo dan, dos o más, y el resto son bastones
+        corridas = (min(max(2, math.ceil(sup["n"] * As_min / sup["As_prop_cm2"] - 1e-6)), sup["n"])
+                    if sup["As_prop_cm2"] > 0 else 0)
         estado = "ok" if cabe and not v.get("error") else "error"   # 2 capas u otra sección
         # C.21.5.3.2(b) / C.21.3.4.6(b): el db de la barra MÁS PEQUEÑA de las dos
         # caras. La superior sola suele ser la mayor y deja los estribos flojos.
@@ -758,6 +764,7 @@ def procesar_vigas(vigas: list[dict], fc: float = 21.0, fy: float = 414.0,
             "As_sup_req": round(As_sup, 2),
             "sup_propuesta": sup["texto"],
             "As_sup_prop": sup["As_prop_cm2"],
+            "n_corridas": corridas,
             "As_inf_req": round(As_inf, 2),
             "inf_propuesta": inf["texto"],
             "As_inf_prop": inf["As_prop_cm2"],
@@ -868,14 +875,14 @@ def resumen_acero(cols_proc: list[dict], vigas_proc: list[dict], fc: float = FC_
              float(c.get("L", 3.0)), n_laps=1)
     for v in vigas_proc:
         L = float(v.get("L", 5.0))
-        # SUP: perchas CORRIDAS (toda la luz) + bastones CORTADOS ~L/3 sobre cada apoyo —
+        # SUP: barras CORRIDAS (toda la luz) + bastones CORTADOS ~L/3 sobre cada apoyo —
         # IGUAL que el BIM (bim.refuerzo) y que la minuta. Antes corría TODO el As_sup a la
         # luz completa → sobrecontaba los bastones (~2% de más en el pórtico vs el modelo).
         sup_txt = v.get("sup_propuesta", "")
         n_sup = _n_barras(sup_txt)
         if n_sup >= 1:
-            n_per = min(2, n_sup); n_bas = n_sup - n_per                  # 2 perchas + resto bastones
-            acum(sup_txt, n_per, L, n_laps=1, superior=True)             # perchas corridas
+            n_per = min(int(v.get("n_corridas") or 2), n_sup); n_bas = n_sup - n_per
+            acum(sup_txt, n_per, L, n_laps=1, superior=True)             # corridas
             if n_bas > 0:
                 acum(sup_txt, n_bas, 2.0 * L / 3.0)                      # bastones (2 apoyos × L/3)
         acum(v.get("inf_propuesta", ""), _n_barras(v.get("inf_propuesta", "")), L, n_laps=1)

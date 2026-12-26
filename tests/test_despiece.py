@@ -1422,6 +1422,22 @@ class TestTraslaposPorCara(unittest.TestCase):
         esperado = despiece.kg_m_barra(8) * 2 * despiece.traslapo_clase_b(8, 21.0, 414.0, superior=True)
         self.assertAlmostEqual(r["kg_traslapos"], round(esperado, 1), places=6)
 
+    def test_en_toda_la_luz_queda_el_minimo_arriba(self):
+        """C.21.5.2.1 y C.21.3.4.3: en cualquier sección, la ecuación C.10-3. V30x65: 1.4/414·30·59 = 5.99 cm². Con 5 #4 (6.45)
+        corren las cinco, y antes el cuadro contaba dos; con 4 #6 (11.36), tres. V40x40 con 5 #8 (25.5) y 4.6 de mínimo, dos."""
+        def viga(seccion, As_cm2):
+            return despiece.procesar_vigas([{"seccion": seccion, "L": 6.0, "As_top_m2": As_cm2 * 1e-4,
+                                             "As_bot_m2": 0.5e-4 * As_cm2, "Av_m2m": 0.0}], nivel="DMO")[0]
+        for seccion, As, texto, corren in (("V30x65", 3.0, '5Ø1/2" (#4)', 5), ("V30x65", 11.0, '4Ø3/4" (#6)', 3),
+                                           ("V40x40", 25.0, '5Ø1" (#8)', 2)):
+            v = viga(seccion, As)
+            self.assertEqual((v["sup_propuesta"], v["n_corridas"]), (texto, corren))
+            b, h = despiece._dims_cm(seccion)
+            self.assertGreaterEqual(corren * v["As_sup_prop"] / int(texto[0]) * 1.002, 1.4 / 414 * b * (h - 6))
+            n, k = int(texto[0]), despiece.kg_m_barra(int(texto[-2]))
+            r = despiece.resumen_acero([], [{**v, "inf_propuesta": "—", "kg_estribos": 0.0}])
+            self.assertAlmostEqual(r["total_kg"], k * (corren * 6.0 + (n - corren) * 4.0), delta=0.06)
+
     def test_dos_corridas_arriba_son_la_norma(self):
         """C.21.5.2.1 y C.21.3.4.3: al menos dos barras continuas arriba y abajo. Con 2 barras
         arriba no hay bastones; con 4, dos corridas de toda la luz y dos bastones de 2L/3."""
