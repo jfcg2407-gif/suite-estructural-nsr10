@@ -10,7 +10,7 @@ This repository is the **public, self-contained core** of a larger desktop
 application: the pure NSR-10 calculation modules and their test suite. The full
 app (Streamlit UI, live ETABS COM integration, Revit/BIM export, and client
 projects) is private. Everything here runs standalone with `numpy` and the
-standard library — **1158 unit tests, all green**.
+standard library — **1162 unit tests, all green**.
 
 > Built solo as an engineering + software portfolio by a civil engineer who
 > codes. Domain: earthquake-resistant design of concrete frames (NSR-10 Title A
@@ -173,8 +173,12 @@ python -m unittest discover -s tests -v
 ```
 
 ```
-Ran 1158 tests ... OK
+Ran 1162 tests ... OK
 ```
+
+`tests/test_ejemplos_publicados.py` repeats designs other people already published: the beam in the
+ETABS verification manual (only the rules NSR-10 shares), the base shear of a four-storey building in
+Bucaramanga (DYNA, 2018) and the seismic loads of fifteen shear walls by UIS (Tecnura, 2016).
 
 ## Tech stack (full application)
 
